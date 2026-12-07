@@ -27,6 +27,7 @@ shares, with infrastructure plugged in through drivers.
 | `docs/ARCHITECTURE.md` | Any change that crosses a package or a service |
 | `docs/SECURITY.md` | Any change to auth, TLS, the gateway, secrets, or error handling |
 | `docs/WORKFLOW.md` | Branches, commits, the gate, reports |
+| `docs/COMPATIBILITY.md` | Any change to something a consumer depends on (exported API, env vars, HTTP, events, tokens, stored data, metrics) |
 | `docs/CI_CD_AND_HOOKS.md` | Changing scripts, hooks, workflows or tool versions |
 | `docs/adr/` | Before proposing a design change: check whether it is already decided |
 
@@ -69,8 +70,13 @@ If a doc and the code disagree, **stop and ask** rather than guessing which one 
     capability's conformance suite (`bustest`, `kvtest`, `pubsubtest`, `ratelimittest`).
 
 ### 3.3 Compatibility
-15. `kit` and every driver are versioned together (`kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`). Breaking an
-    exported API needs a minor bump before v1 and a CHANGELOG entry under "Breaking".
+15. `kit` and every driver are versioned together (`kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`).
+    [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) is the rulebook. Before v1.0.0, breaking an
+    exported API needs a minor bump and a CHANGELOG entry under "Breaking". From v1.0.0, nothing it
+    covers (Go API, environment variables, HTTP APIs, events, token claims, persisted data, file
+    formats, metrics, log fields) breaks in v1.x: a break is a new major version, and removing
+    something needs a `Deprecated:` notice in an earlier minor release. If a change might be
+    breaking, stop and ask.
 
 ## 4. Repo map
 

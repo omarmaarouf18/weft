@@ -9,5 +9,6 @@
 | [0005](0005-stack-neutral-core-and-drivers.md) | The core holds capability interfaces with memory implementations; databases, caches and brokers are driver modules | accepted |
 | [0006](0006-ed25519-tokens-with-key-rotation.md) | Ed25519 tokens: only the issuer signs, services verify with public keys or JWKS, key ids for rotation | accepted |
 | [0007](0007-service-identity-from-certificates.md) | Services identify each other by their mTLS certificates; per-route allow lists replace the shared token | accepted |
+| [0008](0008-v1-compatibility-policy.md) | What semver covers from v1.0.0, deprecation, supported versions and the `release/v1` branch (see [COMPATIBILITY](../COMPATIBILITY.md)) | accepted |
 
 New ADRs copy `0000-template.md`.
