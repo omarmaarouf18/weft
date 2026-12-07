@@ -41,10 +41,11 @@ type Options struct {
 	// connect from. Empty allows requests without an Origin header only
 	// (native mobile and server clients).
 	AllowedOrigins []string
-	// Subprotocols the server accepts, in preference order. When a client
-	// offers one of them in Sec-WebSocket-Protocol, the handshake selects it
-	// (browsers cannot set headers, so some clients carry credentials that
-	// way). Empty means no subprotocol is negotiated.
+	// Subprotocols the server accepts. When a client offers one of them in
+	// Sec-WebSocket-Protocol, the handshake selects it (browsers cannot set
+	// headers, so some clients carry credentials that way). If the client
+	// offers several accepted ones, the client's first choice wins, not the
+	// order of this list. Empty means no subprotocol is negotiated.
 	Subprotocols []string
 	// ChannelPrefix for the hub's pub/sub channels (default "ws:").
 	ChannelPrefix string

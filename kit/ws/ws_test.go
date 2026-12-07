@@ -154,6 +154,27 @@ func TestSubprotocolNegotiation(t *testing.T) {
 	}
 }
 
+// TestSubprotocolClientPreference pins how the WebSocket library chooses when
+// a client offers several subprotocols the server also accepts: the client's
+// order wins, not the order of Options.Subprotocols. The behaviour comes from
+// the pinned gorilla/websocket version (docs/DEPENDENCIES.md); the test makes
+// a bump that changes it fail the gate instead of surprising a deployment.
+func TestSubprotocolClientPreference(t *testing.T) {
+	h := NewHub(Options{Subprotocols: []string{"app-auth", "legacy-auth"}})
+	defer h.Close()
+	srv := serve(t, h)
+	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/?u=sp2"
+	d := websocket.Dialer{Subprotocols: []string{"legacy-auth", "app-auth"}}
+	c, resp, err := d.Dial(u, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "legacy-auth" {
+		t.Fatalf("negotiated %q, want legacy-auth (the client's first accepted choice)", got)
+	}
+}
+
 // brokenPubSub refuses every subscription.
 type brokenPubSub struct{ pubsub.PubSub }
 

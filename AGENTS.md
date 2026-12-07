@@ -57,7 +57,9 @@ If a doc and the code disagree, **stop and ask** rather than guessing which one 
    no reading `os.Getenv` outside `config` and `service`.
 9. Every exported identifier has a doc comment that says **why** and gives units, defaults and failure
    behaviour.
-10. New dependencies need a sentence of justification in the commit message; prefer the standard library.
+10. New dependencies need a sentence of justification in the commit message and a row in
+    `docs/DEPENDENCIES.md`; prefer the standard library. Direct dependencies of `kit` and the drivers
+    are pinned to tagged releases; an untagged pseudo-version needs a written reason there.
 11. Every behaviour change has a test. Bugs get a regression test that fails before the fix.
 12. Bus handlers are idempotent; HTTP handlers check ownership and answer 404 (not 403) for other
     users' resources.

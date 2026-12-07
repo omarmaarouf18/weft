@@ -135,4 +135,5 @@ go run ./tools/weft new service billing   # services/billing + compose + gateway
 | [Security](docs/SECURITY.md) | Trust boundaries, tokens, fail-closed rules |
 | [Operations](docs/OPERATIONS.md) | Ports, probes, metrics, production checklist |
 | [Decisions](docs/adr/) | Architecture decision records |
+| [Dependencies](docs/DEPENDENCIES.md) | Direct dependencies, why each, and the pin rules |
 | [Contributing](CONTRIBUTING.md), [Workflow](docs/WORKFLOW.md), [CI/CD](docs/CI_CD_AND_HOOKS.md) | Working on weft itself |

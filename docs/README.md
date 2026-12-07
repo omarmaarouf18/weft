@@ -16,6 +16,7 @@
 | [Operations](OPERATIONS.md) | Ports, probes, metrics, logs, production checklist |
 | [Decisions](adr/README.md) | Why things are the way they are |
 | Package documentation | `go doc github.com/omarmaarouf18/weft/kit/<package>` |
+| [Dependencies](DEPENDENCIES.md) | Every direct dependency: why, version policy, maintenance |
 
 | Working on weft | |
 |---|---|
