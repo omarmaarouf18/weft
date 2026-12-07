@@ -4,8 +4,9 @@
 # stages through the same scripts.
 #
 # Stages: versions, gofmt, go.mod tidiness, build + vet, tests (-race),
-# weft smoke, release dry run, gosec, govulncheck, gitleaks, actionlint and compose
-# validation (when those tools are installed locally; CI always has them).
+# weft smoke, release dry run, go-upgrade script tests, gosec, govulncheck,
+# gitleaks, actionlint and compose validation (the last two when those tools are
+# installed locally; CI always has them).
 #
 # A pass records a stamp for the exact tree checked (scripts/gate-stamp.sh);
 # `make commit` and the pre-commit hook refuse commits without one.
@@ -157,6 +158,7 @@ release_dry_run() {
 	return "$rc"
 }
 stage release-dry-run release_dry_run
+stage go-upgrade-tests bash scripts/go-upgrade_test.sh
 stage tools load_tools
 if [ -n "${GOSEC_BIN:-}" ]; then
 	stage gosec gosec_all

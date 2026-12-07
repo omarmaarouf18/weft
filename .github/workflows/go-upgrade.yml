@@ -1,0 +1,250 @@
+# Go upgrade — weekly check for a new stable Go toolchain (>= 14 days old).
+# Runs check-versions, the full gate (scripts/gate.sh), fail-closed tests (#35),
+# and interleaved benchstat benchmarks (#39) before opening a PR to dev.
+#
+# Least-privilege split: `evaluate` runs with contents:read; only `open-pr`
+# receives write permissions and runs only when evaluation passes, dry_run is
+# false and the run is on dev.
+#
+# Opening the PR needs the owner's GO_UPGRADE_TOKEN secret (fine-grained PAT or
+# GitHub App token with Contents, Pull requests and Workflows read/write on this
+# repository). The default GITHUB_TOKEN cannot be used: it is refused for any
+# push that changes .github/workflows/*, which this bump does (go-version).
+name: Go upgrade
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      go_version:
+        description: 'Candidate Go version (e.g. 1.27.4) to force instead of discovering'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Run checks without pushing a branch or opening a PR'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-upgrade
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    name: Evaluate Go candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_MONGO_URI: mongodb://localhost:27017
+    outputs:
+      should_run: ${{ steps.select.outputs.should_run }}
+      current: ${{ steps.select.outputs.current }}
+      candidate: ${{ steps.select.outputs.candidate }}
+      passed: ${{ steps.run.outputs.passed }}
+      dry_run: ${{ steps.mode.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve dry-run mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+          HAS_TOKEN: ${{ secrets.GO_UPGRADE_TOKEN != '' }}
+        run: |
+          # TODO(#35, #39): scheduled runs stay dry runs until the fail-closed and
+          # benchmark stages exist; then default them to false here and in the
+          # dry_run input. A non-dry run without those stages fails, never skips.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            dry_run="$INPUT_DRY_RUN"
+          else
+            dry_run=true
+          fi
+          if [ "$dry_run" != "true" ]; then
+            # Fail before the 45-minute evaluation, not after it.
+            if [ "$REF" != "refs/heads/dev" ]; then
+              echo "::error::dry_run=false is only allowed on dev (this run is on $REF); the PR is opened against dev from the evaluated commit"
+              exit 1
+            fi
+            if [ "$HAS_TOKEN" != "true" ]; then
+              echo "::error::dry_run=false needs the GO_UPGRADE_TOKEN secret (token with Contents, Pull requests and Workflows read/write). The default GITHUB_TOKEN cannot push workflow-file changes."
+              exit 1
+            fi
+          fi
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+
+      - name: Select Go candidate
+        id: select
+        env:
+          FORCED_VERSION: ${{ inputs.go_version }}
+        run: |
+          args=()
+          if [ -n "$FORCED_VERSION" ]; then
+            args+=(--version "$FORCED_VERSION")
+          fi
+          out="$(bash scripts/go-upgrade.sh select "${args[@]}")"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          should_run="$(printf '%s\n' "$out" | awk -F= '$1=="should_run"{print $2}')"
+          if [ "$should_run" != "true" ]; then
+            reason="$(printf '%s\n' "$out" | awk -F= '$1=="reason"{print $2}')"
+            {
+              echo "## Go toolchain upgrade check"
+              echo ""
+              echo "No upgrade needed: $reason"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.select.outputs.should_run == 'true'
+        with:
+          go-version: ${{ steps.select.outputs.current }}
+          cache-dependency-path: '**/go.sum'
+
+      - name: Pre-warm candidate toolchain and CI tools
+        if: steps.select.outputs.should_run == 'true'
+        env:
+          CANDIDATE: ${{ steps.select.outputs.candidate }}
+        run: |
+          GOTOOLCHAIN="go$CANDIDATE" go version
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          bash scripts/install-tools.sh benchstat
+
+      - name: Apply candidate toolchain
+        if: steps.select.outputs.should_run == 'true'
+        env:
+          CANDIDATE: ${{ steps.select.outputs.candidate }}
+        run: |
+          mkdir -p "${{ runner.temp }}/go-upgrade"
+          bash scripts/go-upgrade.sh apply "$CANDIDATE"
+          git diff > "${{ runner.temp }}/go-upgrade/upgrade.patch"
+
+      - name: Run upgrade gate
+        id: run
+        if: steps.select.outputs.should_run == 'true'
+        env:
+          CURRENT: ${{ steps.select.outputs.current }}
+          CANDIDATE: ${{ steps.select.outputs.candidate }}
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+        run: |
+          args=(--current "$CURRENT" --candidate "$CANDIDATE" --out-dir "${{ runner.temp }}/go-upgrade")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--allow-pending-stages)
+          fi
+          if bash scripts/go-upgrade.sh run "${args[@]}"; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish job summary
+        if: always() && steps.select.outputs.should_run == 'true'
+        run: |
+          if [ -f "${{ runner.temp }}/go-upgrade/summary.md" ]; then
+            cat "${{ runner.temp }}/go-upgrade/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload upgrade report artifact
+        if: always() && steps.select.outputs.should_run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-upgrade-report
+          path: ${{ runner.temp }}/go-upgrade
+          retention-days: 14
+
+      - name: Enforce upgrade gate
+        if: steps.select.outputs.should_run == 'true' && steps.run.outputs.passed != 'true'
+        run: |
+          echo "::error::Go upgrade gate failed at stage: $(cat "${{ runner.temp }}/go-upgrade/failed_stage.txt" 2>/dev/null || echo unknown)"
+          exit 1
+
+  open-pr:
+    name: Open Go upgrade PR
+    needs: evaluate
+    if: >-
+      github.ref == 'refs/heads/dev' &&
+      needs.evaluate.outputs.should_run == 'true' &&
+      needs.evaluate.outputs.passed == 'true' &&
+      needs.evaluate.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The commit that was evaluated, not whatever dev is now.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          token: ${{ secrets.GO_UPGRADE_TOKEN }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-upgrade-report
+          path: ${{ runner.temp }}/go-upgrade
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.evaluate.outputs.current }}
+
+      - name: Push branch and open PR
+        env:
+          GH_TOKEN: ${{ secrets.GO_UPGRADE_TOKEN }}
+          CURRENT: ${{ needs.evaluate.outputs.current }}
+          CANDIDATE: ${{ needs.evaluate.outputs.candidate }}
+        run: |
+          branch="auto/go-$CANDIDATE"
+          git checkout -B "$branch"
+          bash scripts/go-upgrade.sh apply "$CANDIDATE"
+          bash scripts/check-versions.sh
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          git commit -m "build: bump Go to $CANDIDATE"
+          # auto/go-* is owned by this workflow: a re-run replaces it.
+          git push --force origin "$branch"
+
+          {
+            echo "## What and why"
+            echo ""
+            echo "Automated Go toolchain bump from \`$CURRENT\` to \`$CANDIDATE\`."
+            echo ""
+            cat "${{ runner.temp }}/go-upgrade/summary.md"
+            echo ""
+            echo "## Checks"
+            echo ""
+            echo "Every stage in the table above passed (a real run never accepts a PENDING or skipped stage)."
+            echo "Thresholds are the ones in \`scripts/go-upgrade.sh\`; the benchstat table above is the evidence."
+            echo "- [x] \`bash scripts/check-versions.sh\` passes on this branch"
+            echo ""
+            echo "## For CHANGELOG"
+            echo ""
+            echo "- Changed: Go toolchain bumped from $CURRENT to $CANDIDATE"
+          } > "${{ runner.temp }}/go-upgrade/pr-body.md"
+
+          existing="$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[0].number')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "build: bump Go to $CANDIDATE" --body-file "${{ runner.temp }}/go-upgrade/pr-body.md"
+          else
+            gh pr create --base dev --head "$branch" --title "build: bump Go to $CANDIDATE" --body-file "${{ runner.temp }}/go-upgrade/pr-body.md"
+          fi

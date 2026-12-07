@@ -15,6 +15,7 @@ tree has no stamp); on GitHub it runs in `.github/workflows/ci.yml`. Both read t
 | test | `go test -race -count=1` | any failure or data race |
 | weft-smoke | generate a service in a temp copy, vet and test it | generator output that does not build or pass |
 | release-dry-run | `scripts/release-dry-run.sh --no-consumer`: `kit-version.sh` and `release.sh` in a throwaway clone with a local bare remote | a release that tags the wrong modules, a driver requirement the release script accepts or refuses wrongly (docs/WORKFLOW.md, Module versions) |
+| go-upgrade-tests | `scripts/go-upgrade_test.sh` | a regression in the Go upgrade gate scripts (needs benchstat; offline without it: skipped locally, CI always blocks) |
 | gosec | per module | any finding (justified exceptions use `#nosec <rule> -- reason`) |
 | govulncheck | `scripts/govulncheck-module.sh` | any vulnerability reachable from this repo's code, stdlib included (database unreachable locally: warning; CI always blocks) |
 | gitleaks | `scripts/gitleaks-scan.sh` | any secret (values are always redacted) |
@@ -32,6 +33,7 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with `RELEASE_TOKEN`), then dispatches `release.yml` with the version |
+| `go-upgrade.yml` | weekly cron, `workflow_dispatch` | discover stable Go (>= 14d old), run gate + fail-closed + `benchstat`, open PR |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
@@ -108,10 +110,67 @@ the tag push, to bypass the tag ruleset.
 pins it documents, tidies, and runs the version guard. Then `make check` and commit the go.mod and
 go.sum changes. Dependabot opens the same updates weekly as pull requests.
 
+## Go toolchain upgrades
+
+`.github/workflows/go-upgrade.yml` and `scripts/go-upgrade.sh` automate Go toolchain bumps:
+
+1. **Discovery (`select`)**: checks `https://go.dev/dl/?mode=json&include=all` for the newest stable
+   Go release at least `MIN_RELEASE_AGE_DAYS` (14) days old (using the `Last-Modified` header of the
+   source archive). A release whose archive has no `Last-Modified` header is skipped, never
+   accepted. If nothing newer than `GO_VERSION` qualifies, the workflow exits quietly. A network or
+   server error while checking is a failure, not "nothing to do".
+2. **Apply (`apply`)**: updates `GO_VERSION` in `tools/versions.env`, every `toolchain` directive in
+   `go.work` and all `go.mod` files, hardcoded `go-version:` entries in `.github/workflows/*.yml`, and
+   `FROM golang:...` in `Dockerfile`. The `go` directive of library modules (`kit`, `drivers/*`) is
+   never raised. Dependabot ignores the `golang` Docker image so unvetted bumps do not bypass this
+   gate.
+3. **Gate (`run`)**: runs four stages in order and stops on the first failure:
+   - `scripts/check-versions.sh`
+   - `scripts/gate.sh` under `GOTOOLCHAIN=go<candidate>` (a gate stage that reports `skipped`, for
+     example actionlint or compose without the tool, fails a real run; a dry run records it)
+   - fail-closed tests (`scripts/fail-closed.sh` or `TestFailClosed*`)
+   - interleaved benchmarks (`-count=10`, alternating current and candidate toolchains, and which
+     one goes first, on the same runner and commit) compared with `benchstat`
+4. **Regression threshold**: any benchmark statistically slower (`benchstat` `p < 0.05`) by more than
+   `10%` fails the upgrade. Tune `BENCH_MAX_SLOWDOWN_PCT`, `BENCH_ALPHA`, `BENCH_COUNT`, or
+   `MIN_RELEASE_AGE_DAYS` at the top of `scripts/go-upgrade.sh`.
+5. **Outcome**: if all stages pass (and `dry_run` is `false`), the `open-pr` job checks out the
+   evaluated commit, pushes `auto/go-X.Y.Z` and opens `build: bump Go to X.Y.Z` targeting `dev` for
+   human review. If any stage fails, no PR is opened, the failing stage and `benchstat` table are
+   written to the job summary, and the outputs are saved as the `go-upgrade-report` artifact.
+
+A missing stage never passes silently. Until the fail-closed (#35) and benchmark (#39) suites exist,
+only dry runs can succeed: scheduled runs are always dry runs, and a manual run with
+`dry_run=false` fails at the first missing stage. The stage table marks each missing stage `PENDING`.
+When those issues merge, change the scheduled mode in `go-upgrade.yml` (step "Resolve dry-run mode")
+and the `dry_run` input default.
+
+To force or dry-run a candidate manually, run the **Go upgrade** workflow via `workflow_dispatch`
+with `go_version` (e.g. `1.27.4`) and `dry_run` (`true` by default). `dry_run=false` is accepted only
+when run on `dev`.
+
+### One-time setup for the PR step
+
+Opening the PR needs a repository secret `GO_UPGRADE_TOKEN`: a fine-grained personal access token
+(or GitHub App token) limited to this repository with **Contents**, **Pull requests** and
+**Workflows** read and write. The default `GITHUB_TOKEN` cannot be used, because GitHub refuses any
+push that changes `.github/workflows/*` and this bump rewrites the `go-version` lines. A run with
+`dry_run=false` and no secret fails immediately with that message. As a bonus, a PR opened with this
+token triggers `ci.yml` like any other PR, so a required CI check can report on it.
+
+### Tests
+
+`scripts/go-upgrade_test.sh` runs as a gate stage. It covers discovery (14-day rule, missing dates,
+rc versions, network errors), `apply` (library `go` directives untouched), `bench-compare`
+(threshold, noise, package names) and `run` stopping at each failing stage with a stub gate and a
+fake `go`. It needs `benchstat`; offline without it, those tests print `SKIPPED` locally and fail in
+CI.
+
 ## Bumping a tool
 
-Edit `tools/versions.env` (pin rule: a release at least 14 days old). For `GO_VERSION`, also update the
-lines `scripts/check-versions.sh` then reports (go.mod files, workflows, Dockerfile).
+Edit `tools/versions.env` (pin rule: a release at least 14 days old) for `GOSEC_VERSION`,
+`GOSEC_XTOOLS_VERSION`, `GOVULNCHECK_VERSION`, `GITLEAKS_VERSION`, or `BENCHSTAT_VERSION`. Go
+toolchain upgrades are handled automatically by `go-upgrade.yml` above.
 
 ## Dry-running the beta publish
 

@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 #
-# scripts/install-tools.sh — install the pinned gate tools (gosec,
-# govulncheck, gitleaks). Used by scripts/gate.sh and by CI, so both scan
-# with the same versions. Versions come only from tools/versions.env.
+# scripts/install-tools.sh — install the pinned gate and upgrade tools
+# (gosec, govulncheck, gitleaks, and optionally benchstat). Used by
+# scripts/gate.sh, scripts/go-upgrade.sh, and CI, so all scan/compare with
+# the same versions. Versions come only from tools/versions.env.
+#
+# Usage: scripts/install-tools.sh [tool...]   (default: govulncheck gosec gitleaks; "all" adds benchstat)
 #
 # Each tool is built once into ${XDG_CACHE_HOME:-~/.cache}/weft-tools/
 # <name>-<version>/ and reused offline afterwards. A failed install is fatal:
 # there is no fallback to @latest and no "skip the scan" path.
 #
-# stdout: KEY=<absolute path> per tool (GOSEC_BIN, GOVULNCHECK_BIN, GITLEAKS_BIN).
+# stdout: KEY=<absolute path> per requested tool (GOSEC_BIN, GOVULNCHECK_BIN, GITLEAKS_BIN, BENCHSTAT_BIN).
 # stderr: progress.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../tools/versions.env
 . "$ROOT/tools/versions.env"
-for var in GO_VERSION GOSEC_VERSION GOSEC_XTOOLS_VERSION GOVULNCHECK_VERSION GITLEAKS_VERSION; do
+for var in GO_VERSION GOSEC_VERSION GOSEC_XTOOLS_VERSION GOVULNCHECK_VERSION GITLEAKS_VERSION BENCHSTAT_VERSION; do
 	[ -n "${!var:-}" ] || { echo "ERROR: $var is not set in tools/versions.env" >&2; exit 1; }
 done
 
@@ -57,9 +60,33 @@ install_gosec() {
 	echo "GOSEC_BIN=$bin"
 }
 
-install_go_tool govulncheck "$CACHE_ROOT/govulncheck-$GOVULNCHECK_VERSION-go$GO_VERSION" \
-	"golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
-install_gosec
-install_go_tool gitleaks "$CACHE_ROOT/gitleaks-$GITLEAKS_VERSION-go$GO_VERSION" \
-	-ldflags "-X github.com/zricethezav/gitleaks/v8/version.Version=$GITLEAKS_VERSION" \
-	"github.com/zricethezav/gitleaks/v8@$GITLEAKS_VERSION"
+if [ "$#" -eq 0 ]; then
+	set -- govulncheck gosec gitleaks
+elif [ "$#" -eq 1 ] && [ "$1" = "all" ]; then
+	set -- govulncheck gosec gitleaks benchstat
+fi
+
+for tool in "$@"; do
+	case "$tool" in
+	govulncheck)
+		install_go_tool govulncheck "$CACHE_ROOT/govulncheck-$GOVULNCHECK_VERSION-go$GO_VERSION" \
+			"golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+		;;
+	gosec)
+		install_gosec
+		;;
+	gitleaks)
+		install_go_tool gitleaks "$CACHE_ROOT/gitleaks-$GITLEAKS_VERSION-go$GO_VERSION" \
+			-ldflags "-X github.com/zricethezav/gitleaks/v8/version.Version=$GITLEAKS_VERSION" \
+			"github.com/zricethezav/gitleaks/v8@$GITLEAKS_VERSION"
+		;;
+	benchstat)
+		install_go_tool benchstat "$CACHE_ROOT/benchstat-$BENCHSTAT_VERSION-go$GO_VERSION" \
+			"golang.org/x/perf/cmd/benchstat@$BENCHSTAT_VERSION"
+		;;
+	*)
+		echo "ERROR: unknown tool $tool (expected govulncheck, gosec, gitleaks, benchstat, or all)" >&2
+		exit 2
+		;;
+	esac
+done
