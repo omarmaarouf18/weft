@@ -33,7 +33,13 @@ for ruleset_file in .github/rulesets/*.json; do
     echo "Processing $name..."
 
     # PUT updates in place; POST creates. Both are idempotent in effect.
-    existing_id=$(gh api "repos/$REPO/rulesets" --jq ".[] | select(.name == \"$name\") | .id" 2>/dev/null || true)
+    # A failed list request must abort; an empty result only means the ruleset
+    # does not exist yet.
+    if ! existing_id=$(gh api --paginate "repos/$REPO/rulesets" \
+        --jq ".[] | select(.name == \"$name\") | .id"); then
+        echo "ERROR: could not list rulesets for $REPO (API error)" >&2
+        exit 1
+    fi
 
     if [ -n "$existing_id" ]; then
         echo "  Updating existing ruleset (ID: $existing_id)"
@@ -80,5 +86,6 @@ echo "NOTE: bypass_actors use RepositoryRole:Admin (actor_id 5)."
 echo "For production prefer a dedicated GitHub App: use actor_type 'Integration'"
 echo "and the App id, and push with an installation token (RELEASE_TOKEN)."
 echo "Ensure the RELEASE_TOKEN secret holds a fine-grained PAT or App token with"
-echo "Contents:Read/Write and Workflows:Read. Tags pushed with github.token do"
-echo "not trigger release.yml, so a real publish requires RELEASE_TOKEN."
+echo "Contents:Read/Write and Workflows:Read. RELEASE_TOKEN is needed for the"
+echo "tag push to bypass the tag ruleset; release.yml itself is dispatched with"
+echo "github.token and does not need it."

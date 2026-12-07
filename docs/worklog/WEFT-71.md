@@ -23,8 +23,12 @@ fast-forward from a stable release.
 - The tag push uses `RELEASE_TOKEN`, because tags pushed with `github.token` do not
   trigger other workflows. The token is set on the remote only in the push step; the
   checkout keeps `persist-credentials: false`.
-- No release or image creation happens in `ci.yml`; the pushed tag triggers the single
-  release path (`release.yml`).
+- After the atomic push, the job dispatches `release.yml` with
+  `gh workflow run release.yml -f tag=...` using `GH_TOKEN` (`github.token`, the job
+  grants `actions: write`). This is required because GitHub skips push events when more
+  than three tags are pushed at once, and a release pushes five.
+- No release or image creation happens in `ci.yml`; the dispatched `release.yml` is the
+  single release path.
 
 ### Images (`images.yml`)
 
@@ -32,6 +36,8 @@ fast-forward from a stable release.
   `workflow_dispatch`).
 - Called only as a job: `release.yml` has `jobs.images.uses: ./.github/workflows/images.yml`
   with `needs: release`.
+- Checks out the `tag` input, so a workflow_dispatch (whose `github.ref` is the default
+  branch) still builds the release commit.
 - `flavor: beta`: `:beta`, `:1.0.0-beta.N` (the `v` is stripped), `:sha-<short>`.
 - `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`.
 - `flavor: stable`: `:1.0.0`, `:1.0`, `:latest` (provenance only for stable).
@@ -43,7 +49,10 @@ fast-forward from a stable release.
 
 ### Release (`release.yml`)
 
-- Triggered by `v*.*.*` tags. Determines `beta` / `prerelease` / `stable` from the tag.
+- Triggered by `v*.*.*` tags and by `workflow_dispatch` with a `tag` input.
+- Reads the tag from `env: TAG: ${{ inputs.tag || github.ref_name }}` and checks out that
+  tag (`ref: ${{ env.TAG }}`), so a dispatch from the default branch releases the tag.
+- Determines `beta` / `prerelease` / `stable` from the tag.
 - Stable notes come from the matching `CHANGELOG.md` section; pre-release notes come from
   `## Unreleased` plus commits since the previous tag.
 - Creates the GitHub release (prerelease flag for non-stable tags), then calls
@@ -56,7 +65,10 @@ fast-forward from a stable release.
   the same job so `scripts/release.sh` finds the stamp for the exact tree.
 - Sets the remote URL with `RELEASE_TOKEN` only in the release step, then runs
   `scripts/release.sh`, which fast-forwards `main` and pushes `main` + all tags atomically.
-- No inline GitHub release or images: the tag push triggers `release.yml` (one path).
+- Then dispatches `release.yml` with `gh workflow run release.yml -f tag=...` using
+  `GH_TOKEN` (`github.token`; the job grants `actions: write`), because the five-tag push
+  does not produce a push event.
+- No inline GitHub release or images: the dispatched `release.yml` is the single path.
 
 ### Rulesets and tooling
 
@@ -68,7 +80,8 @@ fast-forward from a stable release.
 - Bypass actors use `RepositoryRole:Admin` (`actor_id: 5`, `bypass_mode: "always"`).
 - `scripts/apply-rulesets.sh`: `PUT` for existing rulesets, `POST` for new ones, and creates
   the `release` environment with `gh api --input` and
-  `reviewers: [{type: "User", id: <owner id>}]`. It fails loudly; there is no `|| echo`.
+  `reviewers: [{type: "User", id: <owner id>}]`. It fails loudly: the ruleset list call is
+  checked, and there is no `|| echo`.
 - `.githooks/pre-push`: checks the pushed *remote* refs (`refs/heads/dev`,
   `refs/heads/main`), not the current branch. `refs/heads/main` is allowed only when
   `CORE_RELEASE=1` (set by `scripts/release.sh`).
@@ -79,12 +92,17 @@ fast-forward from a stable release.
 ```
 $ make check
 ...
+[timing] govulncheck 16.2s
+== gitleaks
+gitleaks: no secrets found
+[timing] gitleaks 0.1s
+== actionlint
 [timing] actionlint 0.1s
 == compose-validate
 compose: OK
 [timing] compose-validate 0.1s
-[timing] total 53.7s
-gate stamp written for tree 4dd90c2e9ab5
+[timing] total 51.6s
+gate stamp written for tree 49f4b04363b1
 GATE PASSED
 ```
 
@@ -114,8 +132,9 @@ A throwaway git repository was used to exercise the version code:
   variable, `RELEASE_TOKEN`, and a fork or a real merge to `dev`).
 - Applying the rulesets and creating the `release` environment with
   `scripts/apply-rulesets.sh` (needs admin access).
-- That a tag pushed with `RELEASE_TOKEN` triggers `release.yml` on GitHub (token
-  permissions are an owner setting).
+- That the explicit `gh workflow run release.yml -f tag=...` dispatch starts the release
+  workflow and builds that tag (needs `actions: write` and `release.yml` on the default
+  branch).
 - A stable release under the actual rulesets.
 
 ## Owner steps
@@ -129,4 +148,5 @@ A throwaway git repository was used to exercise the version code:
 4. Run `bash scripts/apply-rulesets.sh` to apply the rulesets and create the `release`
    environment with the owner as required reviewer.
 5. Run `release-stable.yml` for the first stable tag; it creates `main` by fast-forward
-   and the tag push creates the release and images.
+   and dispatches `release.yml` for the release and images. `release.yml` must exist on the
+   default branch for `gh workflow run` to find it.

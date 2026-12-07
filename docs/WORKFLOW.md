@@ -36,9 +36,11 @@ prerelease:
 3. **Verification**: the commit is built with `GOWORK=off` as a consumer would.
 4. **Tags**: all module tags are created on the detached commit and pushed atomically:
    repository tag `vX.Y.Z-beta.N`, `kit/vX.Y.Z-beta.N`, `drivers/<name>/vX.Y.Z-beta.N`.
-5. **Release workflow**: the tag push triggers `release.yml`, which creates the GitHub prerelease
-   (notes from `## Unreleased` plus the commits since the previous beta) and calls `images.yml`
-   for `:beta` (moving), `:X.Y.Z-beta.N` (immutable) and `:sha-<short>`.
+5. **Release workflow**: the tags are pushed with `RELEASE_TOKEN`, then the job dispatches
+   `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`), because
+   GitHub skips push events when more than three tags are pushed at once. `release.yml`
+   creates the GitHub prerelease and calls `images.yml` for `:beta` (moving),
+   `:X.Y.Z-beta.N` (immutable) and `:sha-<short>`.
 6. **Dry run**: the workflow supports `dry_run` (default true) and only publishes when
    the repository variable `BETA_PUBLISH` is `true`. The first real tag is effectively
    permanent (Go module proxy caches it), so verify thoroughly in a fork first.
@@ -55,9 +57,11 @@ reviewer):
 2. **Tag and push**: tags `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` are created on the
    current `dev` commit, then `main` is fast-forwarded to `dev` and all tags are pushed
    atomically.
-3. **Release workflow**: the tag push triggers `release.yml`, which creates the GitHub release
-   from the version's `CHANGELOG.md` section and calls `images.yml` for `:X.Y.Z`, `:X.Y`,
-   `:latest` (plus provenance attestations). `:latest` never points at a prerelease.
+3. **Release workflow**: after `release.sh` pushes the five tags, the workflow dispatches
+   `release.yml` explicitly with the version (GitHub skips push events for more than three
+   tags). It creates the GitHub release from the version's `CHANGELOG.md` section and calls
+   `images.yml` for `:X.Y.Z`, `:X.Y`, `:latest` (plus provenance attestations). `:latest`
+   never points at a prerelease.
 
 ## A task, start to finish
 
@@ -160,8 +164,10 @@ Projects then use `go get github.com/omarmaarouf18/weft/kit@vX.Y.Z` (plus the dr
 
 1. Merge any PR to `dev` that passes CI.
 2. If `BETA_PUBLISH=true`, the `publish-beta` job in `ci.yml` computes the next beta version, creates
-   a detached release commit, and pushes the tags atomically with `RELEASE_TOKEN`. The tag push
-   triggers `release.yml`, which creates the GitHub prerelease and the `:beta` images.
+   a detached release commit, and pushes the tags atomically with `RELEASE_TOKEN`. It then
+   dispatches `release.yml` explicitly with the tag (`gh workflow run ... -f tag=...`), because
+   GitHub skips push events when more than three tags are pushed at once. `release.yml` creates
+   the GitHub prerelease and the `:beta` images.
 
 ## Reports
 

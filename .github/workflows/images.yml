@@ -56,6 +56,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # A workflow_dispatch runs from the default branch; build the tag.
+          ref: ${{ inputs.tag }}
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 

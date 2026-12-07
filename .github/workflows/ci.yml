@@ -105,8 +105,9 @@ jobs:
 
   # Beta publish: after Gate + Stack pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it and push the tags
-  # atomically with RELEASE_TOKEN. The tag push triggers release.yml, which
-  # creates the GitHub prerelease and the :beta images. Only runs when
+  # atomically with RELEASE_TOKEN, then dispatch release.yml (GitHub skips push
+  # events when more than three tags are pushed at once). release.yml creates
+  # the GitHub prerelease and the :beta images. Only runs when
   # BETA_PUBLISH == 'true' or on workflow_dispatch with dry_run=false.
   publish-beta:
     name: Publish Beta
@@ -116,6 +117,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: write
     concurrency:
       group: publish-beta
       cancel-in-progress: false
@@ -255,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$DRY_RUN" = "false" ] && [ -z "${RELEASE_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is required for a real publish: tags pushed with github.token do not trigger release.yml"
+            echo "::error::RELEASE_TOKEN is required for a real publish: it carries the ruleset bypass for the tag push"
             exit 1
           fi
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -269,13 +271,23 @@ jobs:
             git tag -a "$lib/$BETA_TAG" -m "$lib $BETA_TAG" "$RELEASE_COMMIT"
           done
 
-          # Push all tags atomically; the token makes the push trigger release.yml
+          # Push all tags atomically; the token bypasses the tag ruleset.
           refs=("$BETA_TAG")
           for lib in "${libs[@]}"; do refs+=("$lib/$BETA_TAG"); done
           git push --atomic origin "${refs[@]/#/refs/tags/}"
 
           echo "Pushed tags:"
           for ref in "${refs[@]}"; do echo "  $ref"; done
+
+      # GitHub skips push events when more than three tags are pushed at once
+      # (a release pushes five), so dispatch the release workflow explicitly.
+      - name: Trigger the release workflow
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BETA_TAG: ${{ steps.version.outputs.beta_tag }}
+        run: gh workflow run release.yml -f tag="$BETA_TAG"
 
       - name: Dry run summary
         if: env.DRY_RUN == 'true' || steps.version.outputs.skip == 'true'

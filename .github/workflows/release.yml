@@ -1,15 +1,25 @@
-# Release — a vX.Y.Z tag pushed with a token becomes a GitHub release and
-# triggers the images build. Pre-release tags (v*.*.*-beta.*, v*.*.*-rc.*)
-# become GitHub prereleases without requiring a CHANGELOG section.
+# Release — turns a vX.Y.Z tag into a GitHub release and images.
+# Pre-release tags (v*.*.*-beta.*, v*.*.*-rc.*) become GitHub prereleases
+# without requiring a CHANGELOG section.
 #
 # One path only: ci.yml (beta) and release-stable.yml (stable) push tags with
-# RELEASE_TOKEN; this workflow reacts to the tag. Neither workflow creates a
-# release or builds images itself.
+# RELEASE_TOKEN, then dispatch this workflow explicitly with the `tag` input.
+# Neither workflow creates a release or builds images itself.
+#
+# The explicit dispatch exists because GitHub skips push events when more than
+# three tags are pushed at once, and a release pushes five (root + kit + three
+# drivers). The push:tags trigger stays for tags pushed by hand.
 name: Release
 
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g., v1.0.0-beta.1)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -19,6 +29,8 @@ jobs:
     name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       flavor: ${{ steps.meta.outputs.flavor }}
@@ -27,11 +39,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ env.TAG }}
 
       - name: Determine tag and flavor
         id: meta
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           case "$TAG" in

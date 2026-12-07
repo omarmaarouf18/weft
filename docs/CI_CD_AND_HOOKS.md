@@ -28,10 +28,10 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 
 | File | Trigger | What |
 |---|---|---|
-| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, stack smoke test, **publish-beta** job (after Gate + Stack on push to dev) |
-| `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
-| `release.yml` | `v*` tags | determines `beta`/`prerelease`/`stable`, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
-| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with `RELEASE_TOKEN`); the tag push triggers `release.yml` for the release and images |
+| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, stack smoke test, **publish-beta** job (after Gate + Stack on push to dev; pushes tags then dispatches `release.yml`) |
+| `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
+| `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
+| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with `RELEASE_TOKEN`), then dispatches `release.yml` with the version |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
@@ -43,7 +43,7 @@ The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR
 2. Creates a detached release commit with `kit-version.sh`
 3. Verifies with a `GOWORK=off` build of every library module
 4. Tags all modules atomically (`vX.Y.Z-beta.N`, `kit/...`, `drivers/...`)
-5. Pushes the tags with `RELEASE_TOKEN`; the tag triggers `release.yml`, which creates the GitHub prerelease and calls `images.yml` for `:beta`
+5. Pushes the tags with `RELEASE_TOKEN`, then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes five
 
 Controlled by:
 - Repository variable `BETA_PUBLISH` (default false → dry run)
@@ -54,12 +54,15 @@ Controlled by:
 Manual trigger with version input. Runs in `release` environment with owner as required reviewer.
 Validates the version, runs `scripts/gate.sh` in the same job (so the stamp matches the tree),
 then calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags with
-`RELEASE_TOKEN`). The tag push triggers `release.yml`, which creates the GitHub release and the
-stable images; this workflow does neither itself.
+`RELEASE_TOKEN`). It then dispatches `release.yml` with the version, because GitHub skips push
+events when more than three tags are pushed at once. `release.yml` creates the GitHub release and
+the stable images; this workflow does neither itself.
 
 ### Images workflow (`images.yml`)
 
 Reusable `workflow_call` with `tag` and `flavor` inputs, plus manual `workflow_dispatch`:
+- checks out the `tag` input, so a workflow_dispatch (which runs from the default branch) still
+  builds the release commit
 - `flavor: beta`: `:beta`, `:1.0.0-beta.N` (the `v` is stripped), `:sha-<short>`
 - `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`
 - `flavor: stable`: `:1.0.0`, `:1.0`, `:latest` + provenance
@@ -84,6 +87,10 @@ Bypass actors use `RepositoryRole:Admin` (actor_id 5). For production, replace w
 GitHub App (`actor_type: Integration`, the App id) and push with its installation token
 (`RELEASE_TOKEN` secret). The `release` environment is created by `scripts/apply-rulesets.sh` with
 the repository owner as required reviewer.
+
+The explicit `gh workflow run` steps use `github.token`; their jobs grant `actions: write` for it
+(`workflow_dispatch` is the one event `github.token` may trigger). `RELEASE_TOKEN` is only needed for
+the tag push, to bypass the tag ruleset.
 
 ## Hooks
 

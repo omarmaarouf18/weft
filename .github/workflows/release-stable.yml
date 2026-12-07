@@ -2,7 +2,8 @@
 # main is protected. It validates the version, runs the full gate in this job
 # (so scripts/release.sh finds the stamp for this exact tree), then runs
 # scripts/release.sh, which fast-forwards main to dev and pushes every tag in
-# one atomic push. The tag push triggers release.yml (GitHub release + images).
+# one atomic push. It then dispatches release.yml explicitly, because GitHub
+# skips push events when more than three tags are pushed at once.
 #
 # Runs in the 'release' environment with a required reviewer.
 name: Release Stable
@@ -17,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   release:
@@ -70,8 +72,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${RELEASE_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is required: tags pushed with github.token do not trigger release.yml"
+            echo "::error::RELEASE_TOKEN is required: it carries the ruleset bypass for the tag push"
             exit 1
           fi
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           bash scripts/release.sh "$VERSION"
+
+      # GitHub skips push events when more than three tags are pushed at once
+      # (a release pushes five), so dispatch the release workflow explicitly.
+      - name: Trigger the release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: gh workflow run release.yml -f tag="$VERSION"
