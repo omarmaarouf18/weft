@@ -39,7 +39,7 @@ The repository is one Go workspace of several modules, but only some of them are
 |---|---|---|---|
 | `kit` | `kit/vX.Y.Z` | third-party modules only | the framework consumers import |
 | `drivers/redis`, `drivers/mongo`, `drivers/otlp` | `drivers/<name>/vX.Y.Z` | `kit` at the lowest version it works with | one module per backend (ADR 0005) |
-| `services`, `examples/orders`, `ports/saas-chat` | never | `kit` and drivers at `v0.0.0` plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules |
+| `services`, `examples/orders`, `ports/saas-chat` | never | `kit` at the highest version a driver requires (`v0.0.0` before the first release), drivers at `v0.0.0`, plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules. `make kit-version` raises their kit requirement so `go mod tidy` stays clean |
 | `tools/weft` | not yet | nothing | #53 will tag it `tools/weft/vX.Y.Z` so `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z` works; it then must have no `replace` directive, because `go install pkg@version` refuses a module that has one |
 
 Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:
@@ -59,15 +59,18 @@ Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:
    consumer's kit. If every driver release required the kit released with it, installing a driver
    patch would force a kit upgrade the driver does not need. So:
    - the first release sets each driver to the release version (`make kit-version VERSION=v1.0.0`:
-     the placeholder `v0.0.0` has no tag and cannot be installed);
+     the placeholder `v0.0.0` has no tag and cannot be installed). The same command replaces a
+     pre-release requirement when the release is stable, so `v1.0.0-rc.1` followed by `v1.0.0`
+     works: the drivers move from the rc to `v1.0.0`;
    - a patch or minor release leaves the drivers alone, and `release.sh` only checks that each
      requirement is a real kit version: not a placeholder, not newer than the release, a tag that
      exists (or the release itself), and not a pre-release in a stable release;
    - a driver that starts using a kit API introduced in the next release raises its requirement in
      the same change (`make kit-version VERSION=<next version> DRIVERS=<name>`); requirements are
-     never lowered. Nothing in this repository can prove that a driver compiles against its floor
-     (it builds against `../kit`), so reviewers check it, and the consumer test (#25) resolves each
-     driver on its own to catch a missed raise.
+     never lowered. Before the first kit tag exists nothing can prove that a driver compiles against
+     its floor (in the repository it builds against `../kit`), so reviewers check it. Once tags
+     exist, the clean-room consumer test (#25) proves it: a fresh module that requires
+     `kit@<floor>` and `drivers/<name>@<version>` and builds it.
 5. **`replace` directives stay.** Drivers keep `replace .../kit => ../../kit` so a checkout builds
    against its own kit. Consumers ignore the replace directives of their dependencies, which is why
    point 4 matters.
@@ -77,13 +80,18 @@ Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:
    when a Go command runs in the workspace; commit such a change only in the PR that needs it, and
    revert it when it appears as noise. The `go` and `toolchain` lines of `go.work` and every `go.mod`
    follow `tools/versions.env` (`scripts/check-versions.sh`).
-7. **Pre-releases** (`v1.0.0-rc.1`) use the same scheme. They sort below the release, so a consumer
-   asking for `@latest` gets the last stable tag.
+7. **Pre-releases** (`v1.0.0-rc.1`) use the same scheme. They sort below the release, so once a
+   stable tag exists a consumer asking for `@latest` gets the newest stable tag. While only
+   pre-releases are tagged (the whole release-candidate phase), `@latest` is the newest
+   pre-release, so candidate testing should name the tag explicitly.
 
 `make release-dry-run` rehearses all of this in a throwaway clone with a local bare remote: the
-refusals, `v1.0.0`, a patch release `v1.0.1` that leaves the drivers alone, and then a fresh module that
-`go get`s each tag through that remote and builds it. It shows `drivers/redis@v1.0.1` pulling kit
-`v1.0.0`. The full gate is not part of the rehearsal (add `NO_CONSUMER=1` when offline).
+refusals, `v1.0.0-rc.1` followed by `v1.0.0` (with `go mod tidy -diff` in every module and a
+`GOWORK=off` build of `services` after each `kit-version`, as the gate would), a patch release
+`v1.0.1` that leaves the drivers alone, and then a fresh module that `go get`s each tag through that
+remote and builds it. It shows `drivers/redis@v1.0.1` pulling kit `v1.0.0`. The gate runs the same
+rehearsal without the consumer step (`make release-dry-run NO_CONSUMER=1` does that by hand; the
+consumer step needs the Go module proxy).
 
 ## Releases
 

@@ -5,11 +5,13 @@
 # Copies the current working tree (tracked and untracked files, so uncommitted
 # script changes are tested) into a throwaway repository with a local bare
 # `origin`, then runs the real scripts/kit-version.sh and scripts/release.sh
-# through two releases and prints the tags and go.mod requirements they
+# through three releases and prints the tags and go.mod requirements they
 # produce. Nothing in the real repository or on GitHub is touched.
 #
 #   1. refusals: placeholder requirements, a v2 tag without /v2 paths;
-#   2. v1.0.0: make kit-version, commit, release: every library module tagged;
+#   2. v1.0.0-rc.1, then v1.0.0: make kit-version, tidy and build the modules,
+#      commit, release: every library module tagged, the drivers and the
+#      applications move from the placeholder to the rc and then to v1.0.0;
 #   3. v1.0.1, a patch release that does not touch the drivers: allowed, and
 #      the drivers keep requiring kit v1.0.0 (the lowest policy);
 #   4. refusals: a requirement newer than the release, a pre-release in a
@@ -77,8 +79,42 @@ commit_all "changelog v1.0.0"
 expect_blocked "placeholder requirements are refused" bash scripts/release.sh v1.0.0
 expect_blocked "v2 without /v2 module paths is refused" bash scripts/release.sh v2.0.0
 
-step "2. release v1.0.0 (first release: the drivers get kit v1.0.0)"
+# tidy_and_build: what `make check` (tidy, build) would say about the tree after
+# kit-version. Offline, a module that cannot be downloaded is a warning, as in
+# scripts/gate.sh; any real go.mod/go.sum difference or build error fails.
+tidy_and_build() {
+	local m out rc=0
+	for m in $(bash scripts/modules.sh); do
+		if out="$(cd "$m" && GOWORK=off go mod tidy -diff 2>&1)"; then continue; fi
+		if ! grep -qE '^[-+]' <<<"$out" && grep -qE 'reading file|dial tcp|no such host|Forbidden|proxy' <<<"$out"; then
+			echo "   WARNING $m: tidiness not verifiable offline"
+			continue
+		fi
+		bad "$m is not tidy after kit-version: $(grep -E '^[-+]' <<<"$out" | head -3 | tr '\n' ' ')"
+		rc=1
+	done
+	if out="$(cd services && GOWORK=off go build ./... 2>&1)"; then :; elif grep -qE 'dial tcp|no such host|Forbidden|proxy' <<<"$out"; then
+		echo "   WARNING services: not buildable offline"
+	else bad "services does not build after kit-version: $out"; rc=1; fi
+	[ "$rc" -eq 0 ] && ok "every module is tidy and services builds with GOWORK=off"
+	return 0
+}
+app_requirement() { (cd "$1" && GOWORK=off go mod edit -json | jq -r --arg p "$KIT" '.Require[]|select(.Path==$p)|.Version'); }
+
+step "2. first release through a release candidate: v1.0.0-rc.1, then v1.0.0"
+changelog v1.0.0-rc.1
+commit_all "changelog v1.0.0-rc.1"
+bash scripts/kit-version.sh v1.0.0-rc.1
+tidy_and_build
+commit_all "kit-version v1.0.0-rc.1"
+bash scripts/release.sh v1.0.0-rc.1 >/dev/null
+echo "-- after the release candidate:"
+requires
 bash scripts/kit-version.sh v1.0.0
+tidy_and_build
+for m in services examples/orders ports/saas-chat; do
+	[ "$(app_requirement "$m")" = v1.0.0 ] && ok "$m requires kit v1.0.0" || bad "$m requires kit $(app_requirement "$m"), want v1.0.0"
+done
 commit_all "kit-version v1.0.0"
 bash scripts/release.sh v1.0.0
 echo "-- remote tags:"

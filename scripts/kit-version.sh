@@ -19,9 +19,11 @@
 #     the zero pseudo-version) to <version>: the first release;
 #   - raises the named drivers to <version>: do this when a driver starts using
 #     a kit API that is new in <version>;
+#   - replaces a pre-release requirement (v1.0.0-rc.1) when <version> is stable;
 #   - leaves every other driver alone, even on a newer release.
-# It never lowers a requirement. Applications (services, examples, ports) keep
-# the placeholder: they are built from this repository only.
+# It never lowers a requirement. Applications (services, examples, ports) are
+# not tagged and keep their replace directives, but their kit requirement is
+# raised to the highest one a driver has, so `go mod tidy` stays clean.
 #
 # The check fails when a driver's requirement is a placeholder, is not a valid
 # version, is newer than the release, is a pre-release while the release is
@@ -81,9 +83,15 @@ for mod in "${DRIVERS[@]}"; do
 		exit 1
 	fi
 done
+# A requirement that cannot be released with a stable <version> is replaced like
+# a placeholder: a pre-release (v1.0.0-rc.1 before v1.0.0).
+needs_set() { # needs_set <req>
+	[ -z "$1" ] || semver_is_placeholder "$1" && return 0
+	semver_parse "$1" && [ -n "$SV_PRE" ] && semver_parse "$v" && [ -z "$SV_PRE" ]
+}
 for mod in "${DRIVERS[@]}"; do
 	req="$(kit_req "$mod")"
-	if [ -z "$req" ] || semver_is_placeholder "$req" || [ -n "${named[$mod]:-}" ]; then
+	if needs_set "$req" || [ -n "${named[$mod]:-}" ]; then
 		if [ "$req" = "$v" ]; then echo "$mod: already requires kit $v"; continue; fi
 		(cd "$ROOT/$mod" && GOWORK=off go mod edit -require="$KIT_PATH@$v")
 		echo "$mod: requires kit $v (was ${req:-none})"
@@ -91,3 +99,25 @@ for mod in "${DRIVERS[@]}"; do
 		echo "$mod: kept at kit $req (lowest policy)"
 	fi
 done
+
+# The applications (services, examples, ports) build against ../kit but their
+# go.mod must still satisfy the drivers' requirements, or `go mod tidy` rewrites
+# it and the gate fails: raise their kit requirement to the highest one a
+# driver now has. They are never tagged and keep their replace directives.
+top=""
+for mod in "${DRIVERS[@]}"; do
+	req="$(kit_req "$mod")"
+	if [ -n "$req" ] && ! semver_is_placeholder "$req" && { [ -z "$top" ] || [ "$(semver_cmp "$req" "$top")" -gt 0 ]; }; then top="$req"; fi
+done
+if [ -n "$top" ]; then
+	mapfile -t libs < <(bash "$ROOT/scripts/modules.sh" --libs)
+	for mod in $(bash "$ROOT/scripts/modules.sh"); do
+		printf '%s\n' "${libs[@]}" | grep -qx "$mod" && continue
+		req="$(kit_req "$mod")"
+		[ -n "$req" ] || continue
+		if semver_is_placeholder "$req" || [ "$(semver_cmp "$req" "$top")" -lt 0 ]; then
+			(cd "$ROOT/$mod" && GOWORK=off go mod edit -require="$KIT_PATH@$top")
+			echo "$mod: requires kit $top (was $req)"
+		fi
+	done
+fi
