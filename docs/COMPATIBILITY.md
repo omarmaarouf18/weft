@@ -23,10 +23,13 @@ driver, runs a ready service, or talks to one.
 - The library modules, `kit` and `drivers/{redis,mongo,otlp}`, are what consumers import and what
   semver covers. They share one version number (`kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`; AGENTS.md rule
   15). The ready services and the images built from them (`ghcr.io/omarmaarouf18/weft-<service>:X.Y.Z`)
-  use the same number. How the tags are cut for a multi-module repository is a separate piece of work
-  (#24); the promise on this page does not depend on it.
+  use the same number. How the tags are cut for a multi-module repository (tag names, lockstep
+  releases, what a driver requires of the kit) is in
+  [Module versions](WORKFLOW.md#module-versions).
 - `examples/`, `ports/` and `tools/weft`'s templates are reference code, not modules consumers
-  import. They are not versioned for compatibility (section 3).
+  import. They are not versioned for compatibility (section 3). What is not part of 1.0 at all
+  (more drivers, protobuf code generation, a Flutter package) is listed in
+  [After 1.0](ARCHITECTURE.md#after-10).
 - **Before v1.0.0** (`v0.x` only) a minor release MAY break an exported API with a CHANGELOG entry
   under "Breaking".
 - **From `v1.0.0-rc.1`** the surface in section 2 only gets fixes; a break needs the owner's decision
@@ -400,7 +403,7 @@ part of section 2.1 on every pull request; until it exists, review does.
 | Fate of the legacy auth modes (HS256, shared headers) | 2.5 | open, **#12** |
 | Go version floor for the library modules | 3 | open, **#27** |
 | How capability interfaces grow without breaking drivers | 2.1 | **#10** |
-| Tagging of a multi-module repository | 1 | **#24** |
+| Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |
 | Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
 | API-compatibility check in CI | 7 | **#13** |
