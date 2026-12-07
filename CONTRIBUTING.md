@@ -27,6 +27,8 @@ smoke test, gosec, govulncheck, gitleaks, actionlint and compose validation. CI 
 - [Conventional Commits](https://www.conventionalcommits.org/): `feat`, `fix`, `refactor`, `docs`, `test`,
   `build`, `ci`, `chore`; scope is the task ID or the package.
 - Behaviour changes come with tests; bug fixes with a regression test.
-- Exported kit API changes need a CHANGELOG entry; breaking ones under "Breaking".
+- Exported kit API changes need a CHANGELOG entry. What may change and what may not is set by the
+  [compatibility policy](docs/COMPATIBILITY.md): before v1.0.0 breaking ones go under "Breaking";
+  from v1.0.0 nothing the policy covers breaks in a v1.x release.
 - Significant choices get an ADR in [docs/adr/](docs/adr/).
 - Never commit secrets, `.env` files, keys or certificates.

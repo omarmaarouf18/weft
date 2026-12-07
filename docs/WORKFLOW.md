@@ -44,6 +44,23 @@ committed. There is no environment variable to bypass this, and `--no-verify` is
 Projects then use `go get github.com/omarmaarouf18/weft/kit@vX.Y.Z` (plus the drivers they need) and the images
 `ghcr.io/omarmaarouf18/weft-<service>:X.Y.Z`.
 
+### Versions and compatibility
+
+What a version number promises is set by the [compatibility policy](COMPATIBILITY.md).
+
+- **Before v1.0.0:** a minor release may break an exported API; it needs a "Breaking" entry in the
+  CHANGELOG.
+- **From v1.0.0:** a minor release (`v1.N.0`) only adds and deprecates, a patch release (`v1.N.P`)
+  only fixes, and nothing the policy covers is removed or changed incompatibly. A change that would
+  break something is redesigned as an addition plus a `Deprecated:` notice, or waits for `v2.0.0`.
+  There is no "breaking in a minor" any more. CHANGELOG sections are Added, Changed, Deprecated,
+  Fixed and Security.
+- **Backports:** `release/v1` is the maintenance branch for v1, created at the `v1.0.0` tag. A fix
+  for a released version lands on `dev` first, is cherry-picked (`git cherry-pick -x`) onto
+  `release/v1`, and the patch release `v1.N.(P+1)` is tagged from there. Agents do not touch
+  `release/v1`; like `main`, it moves only through the release script. The script supports only
+  releases from `dev` today; extending it is tracked in #29.
+
 ## Reports
 
 Every task report contains `git log --oneline dev..HEAD`, `git diff --stat dev..HEAD`, each

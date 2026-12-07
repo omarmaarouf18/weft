@@ -14,6 +14,7 @@
 |---|---|
 | [Configuration](configuration.md) | Every environment variable: core, drivers, ready services |
 | [Operations](OPERATIONS.md) | Ports, probes, metrics, logs, production checklist |
+| [Compatibility](COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
 | [Decisions](adr/README.md) | Why things are the way they are |
 | Package documentation | `go doc github.com/omarmaarouf18/weft/kit/<package>` |
 
