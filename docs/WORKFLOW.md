@@ -4,13 +4,64 @@
 
 | Branch | Who moves it | How |
 |---|---|---|
-| `dev` | owner | merges agent branches, then `make push` |
-| `main` | owner | only `make release VERSION=vX.Y.Z` (fast-forward to a green `dev`, plus tags) |
+| `dev` | owner | merges PRs from agent branches; PRs require Gate + Stack checks |
+| `main` | automation | only `release-stable.yml` workflow (fast-forward to a green `dev`, plus tags) |
 | `agent/<TASK-ID>-<slug>` | one agent | commits in its own worktree; never pushed |
 
 Pushes from linked worktrees and `agent/*` branches are refused twice: the worktree's
-`remote.origin.pushurl` points nowhere, and `.githooks/pre-push` blocks them. A push that updates
-`main` outside `make release` is refused by the hook.
+`remote.origin.pushurl` points nowhere, and `.githooks/pre-push` blocks them. Direct pushes to
+`main` and `dev` are blocked by GitHub rulesets; `dev` moves only via pull request, `main` moves
+only via the `release-stable.yml` workflow.
+
+## Release channels
+
+| Channel | Branch | Tags | Images | Audience |
+|---|---|---|---|---|
+| Stable | `main` | `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` | `:X.Y.Z`, `:X.Y`, `:latest` | Production users |
+| Beta | `dev` | `vX.Y.Z-beta.N`, `kit/vX.Y.Z-beta.N`, `drivers/<name>/vX.Y.Z-beta.N` | `:beta`, `:X.Y.Z-beta.N`, `:sha-<short>` | Early adopters, testing |
+
+### Beta channel (`dev`)
+
+Every push to `dev` that passes CI (Gate + Stack smoke test) may publish a beta
+prerelease:
+
+1. **Version**: the base is the next minor above the newest stable `v1.x` tag (patch numbers are
+   skipped); until a stable `v1.x` tag exists the base is `v1.0.0`, and `v0.x` tags are ignored.
+   The suffix is `-beta.N` where N is one more than the highest existing `-beta.N` tag for that
+   base (e.g., `v1.0.0-beta.1`, `v1.0.0-beta.2`, ...). Betas sort below their release. A re-run
+   for the same commit is skipped: a beta tag for that commit already exists.
+2. **Detached release commit**: a temporary commit is created with all driver `go.mod` files
+   updated to require `kit` at the beta version. This commit is not on any branch; tags point
+   directly to it.
+3. **Verification**: the commit is built with `GOWORK=off` as a consumer would.
+4. **Tags**: all module tags are created on the detached commit and pushed atomically:
+   repository tag `vX.Y.Z-beta.N`, `kit/vX.Y.Z-beta.N`, `drivers/<name>/vX.Y.Z-beta.N`.
+5. **Release workflow**: the tags are pushed with `RELEASE_TOKEN`, then the job dispatches
+   `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`), because
+   GitHub skips push events when more than three tags are pushed at once. `release.yml`
+   creates the GitHub prerelease and calls `images.yml` for `:beta` (moving),
+   `:X.Y.Z-beta.N` (immutable) and `:sha-<short>`.
+6. **Dry run**: the workflow supports `dry_run` (default true) and only publishes when
+   the repository variable `BETA_PUBLISH` is `true`. The first real tag is effectively
+   permanent (Go module proxy caches it), so verify thoroughly in a fork first.
+
+### Stable channel (`main`)
+
+Stable releases are triggered manually via the `release-stable.yml` workflow
+(`workflow_dispatch` with the version, `environment: release` with the owner as required
+reviewer):
+
+1. **Pre-checks**: same as `scripts/release.sh` (on `dev`, clean, equal to `origin/dev`,
+   stamped, CHANGELOG section present, drivers requiring an existing kit version no newer
+   than this release, `main` fast-forwardable).
+2. **Tag and push**: tags `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` are created on the
+   current `dev` commit, then `main` is fast-forwarded to `dev` and all tags are pushed
+   atomically.
+3. **Release workflow**: after `release.sh` pushes the five tags, the workflow dispatches
+   `release.yml` explicitly with the version (GitHub skips push events for more than three
+   tags). It creates the GitHub release from the version's `CHANGELOG.md` section and calls
+   `images.yml` for `:X.Y.Z`, `:X.Y`, `:latest` (plus provenance attestations). `:latest`
+   never points at a prerelease.
 
 ## A task, start to finish
 
@@ -21,8 +72,9 @@ Pushes from linked worktrees and `agent/*` branches are refused twice: the workt
    - `make check` → `make commit FILES="..." MSG="feat(WEFT-12): ..."` per logical change;
    - write `docs/worklog/WEFT-12.md` (template in `docs/worklog/README.md`): what changed, decisions,
      questions, literal gate output.
-3. Owner: review, `git merge --no-ff agent/WEFT-12-bus-metrics` on `dev`, fold the worklog into
-   `CHANGELOG.md` / `AI_CONTEXT.md`, `make check`, `make push`, `make worktree-remove TASK=WEFT-12`.
+3. Owner: review, create PR from `agent/WEFT-12-bus-metrics` to `dev`, wait for CI (Gate + Stack
+   smoke test), merge (merge commit style: 'merge: ... (#N)'), `git checkout dev && git pull origin dev`,
+   fold the worklog into `CHANGELOG.md` / `AI_CONTEXT.md`, `make check`, `make worktree-remove TASK=WEFT-12`.
 
 ## The gate and stamps
 
@@ -95,39 +147,27 @@ consumer step needs the Go module proxy).
 
 ## Releases
 
+### Stable release (owner)
+
 1. Move the "Unreleased" notes in `CHANGELOG.md` under `## vX.Y.Z`. If this is the first release, or a
    driver now needs a kit API that is new in this release, run `make kit-version VERSION=vX.Y.Z`
    (add `DRIVERS="redis"` to raise a named driver); a plain patch release needs no driver change
-   (see "Module versions"). Then `make check`, commit, `make push`.
-2. Wait for CI on `dev`.
-3. Rehearse with `make release-dry-run` whenever the release scripts or the module layout changed.
-4. `make release VERSION=vX.Y.Z`. It checks: the version is valid and below v2, on `dev`, clean, equal
-   to `origin/dev`, stamped, changelog section present, no tag of this version exists yet, every driver
-   requires an existing kit version no newer than this release (`scripts/kit-version.sh --check`), and
-   `main` fast-forwardable. It tags `vX.Y.Z`, `kit/vX.Y.Z` and `drivers/<name>/vX.Y.Z` and pushes
-   `main` and all tags in one atomic push: a release is complete or absent.
-5. GitHub builds the images (`images.yml`) and the release (`release.yml`) from the `vX.Y.Z` tag.
+   (see "Module versions"). Then `make check`, commit, create PR to `dev`, wait for CI, merge PR.
+2. Trigger the `release-stable.yml` workflow with the version. It runs the checks, fast-forwards
+   `main` to `dev`, and pushes the tags atomically.
+3. GitHub builds the images (`images.yml`) and the release (`release.yml`) from the tag.
 
 Projects then use `go get github.com/omarmaarouf18/weft/kit@vX.Y.Z` (plus the drivers they need) and the images
 `ghcr.io/omarmaarouf18/weft-<service>:X.Y.Z`.
 
-### Versions and compatibility
+### Beta release (automatic)
 
-What a version number promises is set by the [compatibility policy](COMPATIBILITY.md).
-
-- **Before v1.0.0:** a minor release may break an exported API; it needs a "Breaking" entry in the
-  CHANGELOG.
-- **From v1.0.0:** a minor release (`v1.N.0`) only adds and deprecates, a patch release (`v1.N.P`)
-  only fixes, and nothing the policy covers is removed or changed incompatibly. A change that would
-  break something is redesigned as an addition plus a `Deprecated:` notice, or waits for `v2.0.0`.
-  There is no "breaking in a minor" any more. CHANGELOG sections are Added, Changed, Deprecated,
-  Fixed and Security.
-- **Backports:** `release/v1` is the maintenance branch for v1, created at the `v1.0.0` tag. A fix
-  for a released version lands on `dev` first, is cherry-picked (`git cherry-pick -x`) onto
-  `release/v1`, and the patch release `v1.N.(P+1)` is tagged from there; `main` does not move for
-  it, and the next release from `dev` carries the same fix. Agents do not touch `release/v1`; like
-  `main`, it moves only through the release script. The script supports only
-  releases from `dev` today; extending it is tracked in #29.
+1. Merge any PR to `dev` that passes CI.
+2. If `BETA_PUBLISH=true`, the `publish-beta` job in `ci.yml` computes the next beta version, creates
+   a detached release commit, and pushes the tags atomically with `RELEASE_TOKEN`. It then
+   dispatches `release.yml` explicitly with the tag (`gh workflow run ... -f tag=...`), because
+   GitHub skips push events when more than three tags are pushed at once. `release.yml` creates
+   the GitHub prerelease and the `:beta` images.
 
 ## Reports
 

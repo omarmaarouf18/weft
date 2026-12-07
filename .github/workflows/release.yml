@@ -1,33 +1,114 @@
-# Release — a vX.Y.Z tag (made by `make release`) becomes a GitHub release
-# whose notes are that version's CHANGELOG.md section. Images are built by
-# images.yml from the same tag.
+# Release — turns a vX.Y.Z tag into a GitHub release and images.
+# Pre-release tags (v*.*.*-beta.*, v*.*.*-rc.*) become GitHub prereleases
+# without requiring a CHANGELOG section.
+#
+# One path only: ci.yml (beta) and release-stable.yml (stable) push tags with
+# RELEASE_TOKEN, then dispatch this workflow explicitly with the `tag` input.
+# Neither workflow creates a release or builds images itself.
+#
+# The explicit dispatch exists because GitHub skips push events when more than
+# three tags are pushed at once, and a release pushes five (root + kit + three
+# drivers). The push:tags trigger stays for tags pushed by hand.
 name: Release
 
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g., v1.0.0-beta.1)'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
+    name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      flavor: ${{ steps.meta.outputs.flavor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ env.TAG }}
 
-      - name: Notes from CHANGELOG.md
+      - name: Determine tag and flavor
+        id: meta
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            *-beta.*) flavor=beta ;;
+            *-*) flavor=prerelease ;;
+            *) flavor=stable ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "flavor=$flavor" >> "$GITHUB_OUTPUT"
+          if [ "$flavor" = "stable" ]; then
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Notes from CHANGELOG.md (stable only)
+        if: steps.meta.outputs.is_prerelease == 'false'
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           awk -v v="## $TAG" '$0 ~ "^"v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for $TAG"; exit 1; }
 
+      - name: Notes for pre-release
+        if: steps.meta.outputs.is_prerelease == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tmp_notes=$(mktemp)
+          awk '$0 ~ "^## Unreleased" {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$tmp_notes" || true
+          if [ ! -s "$tmp_notes" ]; then
+            echo "Pre-release ${TAG}" > "$tmp_notes"
+          fi
+          prev_tag=$(git tag -l 'v*.*.*' --sort=-v:refname | grep -v "${TAG}$" | head -1 || true)
+          if [ -n "$prev_tag" ]; then
+            {
+              echo ""
+              echo "### Commits since $prev_tag"
+              git log --oneline "$prev_tag..HEAD"
+            } >> "$tmp_notes"
+          fi
+          mv "$tmp_notes" notes.md
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --verify-tag
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --prerelease --verify-tag
+          else
+            gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --verify-tag
+          fi
+
+  images:
+    name: Build images
+    needs: release
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+      flavor: ${{ needs.release.outputs.flavor }}

@@ -17,20 +17,29 @@ ci: check
 commit: setup
 	@bash scripts/commit.sh
 
-# Push the integration branch (owner, main worktree only).
+# Push the integration branch via PR (owner merges PRs to dev).
+# dev is now protected; push via pull request:
+#   1. Create a PR from your branch to dev
+#   2. Wait for CI (Gate + Stack smoke test) to pass
+#   3. Merge the PR (merge commit style)
+#   4. Pull dev locally: git checkout dev && git pull origin dev
 push: setup
-	@branch=$$(git rev-parse --abbrev-ref HEAD); \
-	case "$$(git rev-parse --git-dir)" in */worktrees/*) echo "BLOCKED: push from the main worktree"; exit 1 ;; esac; \
-	[ "$$branch" = "$(INTEGRATION_BRANCH)" ] || { echo "BLOCKED: make push only pushes $(INTEGRATION_BRANCH) (on $$branch)"; exit 1; }; \
-	local=$$(git rev-parse HEAD); \
-	git push origin $(INTEGRATION_BRANCH); \
-	remote=$$(git ls-remote origin refs/heads/$(INTEGRATION_BRANCH) | awk '{print $$1}'); \
-	if [ "$$local" = "$$remote" ]; then echo "$$local" > .last_push_verified; echo "PUSH_VERIFIED: $$local"; \
-	else echo "PUSH_MISMATCH: local=$$local remote=$$remote"; exit 1; fi
+	@echo "dev is now protected; push via pull request:"
+	@echo "  1. Create a PR from your branch to dev"
+	@echo "  2. Wait for CI (Gate + Stack smoke test) to pass"
+	@echo "  3. Merge the PR (merge commit style)"
+	@echo "  4. Pull dev locally: git checkout dev && git pull origin dev"
+	@exit 1
 
-# make release VERSION=v0.2.0 — fast-forward main to a green dev and tag it.
+# make release VERSION=v0.2.0 — use the release-stable.yml workflow instead.
+# This target is kept for documentation; the actual stable release is now
+# triggered manually via the "Release Stable" workflow in GitHub Actions.
 release: setup
-	@bash scripts/release.sh "$(VERSION)"
+	@echo "Stable releases are now done via the 'Release Stable' workflow:"
+	@echo "  1. Go to Actions -> Release Stable -> Run workflow"
+	@echo "  2. Enter version (e.g., v1.0.0)"
+	@echo "  3. The workflow runs checks, fast-forwards main, and pushes tags"
+	@exit 1
 
 # make kit-version VERSION=v1.0.0 [DRIVERS="redis"] — set the kit version the drivers require
 # (placeholders always; named drivers raised; others kept at their lowest). docs/WORKFLOW.md.

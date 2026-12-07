@@ -30,7 +30,6 @@ func main() {
         s.HandleFunc("GET /orders/{id}", getOrder(orders))
         return s.Subscribe("users.deleted", onUserDeleted(orders))
     }, service.With(redis.New(redis.Required()), db))
-}
 ```
 
 From the environment, weft wires structured logs, request ids, panic recovery, body limits,
@@ -103,6 +102,40 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 
 The ready services ship with the Redis and MongoDB drivers. Each documents its endpoints and
 variables at the top of its `main.go`.
+
+## Release channels
+
+weft publishes two release channels:
+
+### Stable (`main`)
+
+Stable releases are tagged `vX.Y.Z` (e.g., `v1.0.0`). They are the only versions covered by the
+[compatibility policy](docs/COMPATIBILITY.md).
+
+```sh
+go get github.com/omarmaarouf18/weft/kit@v1.0.0
+go get github.com/omarmaarouf18/weft/drivers/redis@v1.0.0
+```
+
+Images: `ghcr.io/omarmaarouf18/weft-<service>:1.0.0`, `:1.0`, `:latest`
+
+### Beta (`dev`)
+
+Every merge to `dev` that passes CI automatically publishes a beta prerelease when enabled.
+Beta tags are `vX.Y.Z-beta.N` (e.g., `v1.0.0-beta.1`, `v1.0.0-beta.2`). **Betas are not covered
+by the compatibility promise**; they are the surface under test.
+
+```sh
+go get github.com/omarmaarouf18/weft/kit@v1.0.0-beta.1
+go get github.com/omarmaarouf18/weft/drivers/redis@v1.0.0-beta.1
+```
+
+Images: `ghcr.io/omarmaarouf18/weft-<service>:beta` (moving), `:1.0.0-beta.1` (immutable),
+`:sha-<short>`
+
+> **Note:** Before the first stable release, `@dev` resolves to a pseudo-version but driver
+> modules require placeholder kit versions, so it may only work for `kit`. The supported path
+> is `@vX.Y.Z-beta.N`.
 
 ## Quick start
 
