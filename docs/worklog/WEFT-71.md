@@ -1,99 +1,132 @@
-# WEFT-71: Set up release channels: stable main, beta dev, protected branches
+# WEFT-71: release channels (stable `main`, beta `dev`, protected branches)
 
 ## Goal
-Two release channels that anyone can follow: `main` carries only stable releases (`v1.x.y`), `dev` is the beta channel where every merge that passes CI automatically publishes a prerelease (`v1.0.0-beta.N`, a GitHub prerelease, a `:beta` image).
 
-## Changes Made
+Two channels: `main` carries stable `vX.Y.Z` releases only; `dev` is the beta channel
+where every merge that passes CI can publish `vX.Y.Z-beta.N`, a GitHub prerelease and
+`:beta` images. `dev` and `main` are protected by rulesets; `main` moves only by a
+fast-forward from a stable release.
 
-### 1. Beta Publish Job in `ci.yml` ✅
-- Added `publish-beta` job that runs after `gate` and `stack` (needs: [gate, stack])
-- Only triggers on push to `dev` (not PR) and on `workflow_dispatch`
-- Computes next beta version: highest existing `vX.Y.Z-beta.N` + 1 using `semver.sh`
-- Base version is next minor (e.g., `v1.0.0` if no stable tags, not patch bump of `v0.1.0`)
-- Re-run guard: skips if a beta tag already points at HEAD's parent
-- Detaches HEAD, runs `kit-version.sh` with `v$beta_version`, commits with git identity, tags, pushes tags atomically with `--atomic`
-- Only pushes tags when `BETA_PUBLISH == 'true'` or `workflow_dispatch` with `dry_run=false`
-- Calls `images.yml` via `workflow_call` for `:beta` images (as separate job)
-- Dry-run mode default (controlled by `BETA_PUBLISH` variable or `dry_run` input)
-- Verify step uses `scripts/release-dry-run.sh` (GOWORK=off build)
+## What changed
 
-### 2. Images Workflow Updated ✅
-- Updated `images.yml` to support `workflow_dispatch` with `tag` and `flavor` inputs
-- Handles direct push triggers (empty flavor auto-detected)
-- Strips the "v" from image tags using `type=semver,value=${{ inputs.tag }}`
-- `flavor: beta` (from publish-beta): `:beta`, `:X.Y.Z-beta.N`, `:sha-<short>`
-- `flavor: prerelease` (from tag push `-beta/-rc`): `:X.Y.Z-*`, `:sha-<short>`
-- `flavor: stable` (from tag push stable): `:X.Y.Z`, `:X.Y`, `:latest` + provenance
-- `flavor: main` (from push to main): `:sha-<short>` only
-- Rejects flavor `stable` if tag contains "-"
-- `:latest` only set for stable releases
+### Beta publish (`ci.yml`)
 
-### 3. Release Workflow Updated ✅
-- Updated `release.yml` to handle pre-release tags (`-beta.N`, `-rc.N`, `-alpha.N`)
-- Pre-releases: `prerelease=true`, notes from Unreleased + commits since last tag
-- Stable: current behavior (CHANGELOG section required)
-- Images built as separate job with `needs: release`, calls `images.yml` with appropriate flavor
+- `publish-beta` runs after `gate` and `stack` on a push to `dev` (or `workflow_dispatch`).
+- Version base: next minor of the newest stable `v1.x` tag; `v1.0.0` until one exists.
+  `v0.x` tags are ignored.
+- Next beta: highest `vX.Y.Z-beta.N` for that base + 1.
+- Re-run guard: skips when any existing beta tag's `^{commit}^` equals `HEAD` (a beta
+  release commit was already created for this commit).
+- Live path (`DRY_RUN=false`): detach `HEAD`, run `scripts/kit-version.sh vX.Y.Z-beta.N`,
+  commit with a bot identity, build every library module with `GOWORK=off`, tag the root
+  and every library module, and push the tags in one `git push --atomic`.
+- The tag push uses `RELEASE_TOKEN`, because tags pushed with `github.token` do not
+  trigger other workflows. The token is set on the remote only in the push step; the
+  checkout keeps `persist-credentials: false`.
+- No release or image creation happens in `ci.yml`; the pushed tag triggers the single
+  release path (`release.yml`).
 
-### 4. Release Stable Workflow ✅
-- Created `release-stable.yml` with `workflow_dispatch` (version input)
-- Runs `make check` first (gate stage) in `check` job
-- Runs in `release` environment with omar as required reviewer
-- Calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags)
-- Creates GitHub release from CHANGELOG
-- Images built as separate job with `needs: release`, calls `images.yml` for stable images
-- **One path**: workflow creates release and images (not both tag push and workflow)
+### Images (`images.yml`)
 
-### 5. Rulesets ✅
-- Created `.github/rulesets/dev.json`: PR required, required checks (Gate, Stack), no force push, no deletion
-- Created `.github/rulesets/main.json`: no direct push, updated only by release-stable, no force push, no deletion
-- Created `.github/rulesets/tags.json`: creation restricted to release automation, no update, no deletion
-- Bypass actors use `RepositoryRole:Admin` (actor_id: 5) with `bypass_mode: "always"`
-- Created `scripts/apply-rulesets.sh` for idempotent PUT application
-- Script also creates `release` environment with omar as required reviewer
-- Documented `RELEASE_TOKEN` secret requirement (fine-grained PAT or GitHub App)
+- Reusable `on: workflow_call` with `tag` and `flavor` inputs (plus manual
+  `workflow_dispatch`).
+- Called only as a job: `release.yml` has `jobs.images.uses: ./.github/workflows/images.yml`
+  with `needs: release`.
+- `flavor: beta`: `:beta`, `:1.0.0-beta.N` (the `v` is stripped), `:sha-<short>`.
+- `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`.
+- `flavor: stable`: `:1.0.0`, `:1.0`, `:latest` (provenance only for stable).
+  `flavor: stable` is rejected if the tag contains `-`.
+- `flavor: main`: `:sha-<short>` only.
+- Inputs reach the shell through `env:`; `run:` blocks contain no `${{ }}` expressions.
+- Fixed the malformed `labels:` expression and gave the `{{major}}.{{minor}}` semver rule
+  an explicit `value=`.
 
-### 6. Documentation Updates ✅
-- `docs/WORKFLOW.md`: Complete rewrite with release channels, PR flow, beta/stable process, module versions
-- `docs/CI_CD_AND_HOOKS.md`: Updated workflows table, new publish job, rulesets, dry-run instructions
-- `README.md`: Added "Release channels" section with stable/beta usage examples
-- `CONTRIBUTING.md`: Added branch protection and PR flow section
-- `.github/pull_request_template.md`: Kept minimal
-- `Makefile`: Updated `push` and `release` targets to document PR flow
-- `.githooks/pre-push`: Updated for protected branches
-- `AGENTS.md`: Kept current (owner merges into dev and pushes)
+### Release (`release.yml`)
 
-### 7. Concurrency ✅
-- `cancel-in-progress: true` only for pull_request
-- `publish-beta` has its own non-cancelling concurrency group
+- Triggered by `v*.*.*` tags. Determines `beta` / `prerelease` / `stable` from the tag.
+- Stable notes come from the matching `CHANGELOG.md` section; pre-release notes come from
+  `## Unreleased` plus commits since the previous tag.
+- Creates the GitHub release (prerelease flag for non-stable tags), then calls
+  `images.yml` as a job with the computed tag and flavor.
 
-### 8. github-script ✅
-- Pinned by SHA (`60a0d83039c74a4aee543508d2ffcb1c3799cdea` v7.0.1)
-- Pass outputs via env (`BETA_TAG`, `PREV_BETA_TAG`)
-- Fixed notes regex (cuts at `## v` not first blank line)
+### Stable release (`release-stable.yml`)
 
-### 9. Credentials ✅
-- Uses `secrets.RELEASE_TOKEN` in checkout (removed `persist-credentials: false`) and pushes
-- In ci.yml publish-beta, release-stable.yml
+- Single `release` job in the `release` environment.
+- Validates `vX.Y.Z` first, checks out `origin/dev`, then runs `bash scripts/gate.sh` in
+  the same job so `scripts/release.sh` finds the stamp for the exact tree.
+- Sets the remote URL with `RELEASE_TOKEN` only in the release step, then runs
+  `scripts/release.sh`, which fast-forwards `main` and pushes `main` + all tags atomically.
+- No inline GitHub release or images: the tag push triggers `release.yml` (one path).
 
-## Verification ✅
-- `make check` passes (all gate stages: versions, gofmt, tidy, build-vet, test, weft-smoke, release-dry-run, gosec, govulncheck, gitleaks, actionlint, compose-validate)
-- `actionlint` passes on all workflow files
-- Reused existing scripts: `semver.sh`, `kit-version.sh`, `modules.sh --libs`, `release.sh`, `release-dry-run.sh`
-- Did not create `docs/COMPATIBILITY.md` or `scripts/release-dry-run.sh` (they exist)
-- Did not tag `tools/weft`
-- Did not commit `.last_push_verified`
+### Rulesets and tooling
 
-## Not Tested (Requires Owner Action)
-- Full flow in a throwaway fork (beta publish, stable release, ruleset application)
-- `scripts/apply-rulesets.sh` execution
-- `release` environment creation
-- `RELEASE_TOKEN` secret setup
+- `.github/rulesets/dev.json`: PR required, required checks `Gate` and
+  `Stack smoke test`, no force push, no deletion. No `integration_id: 0`.
+- `.github/rulesets/main.json`: PR rule, no force push, no deletion; the admin bypass actor
+  allows the release fast-forward.
+- `.github/rulesets/tags.json`: creation/update/deletion protected with the admin bypass.
+- Bypass actors use `RepositoryRole:Admin` (`actor_id: 5`, `bypass_mode: "always"`).
+- `scripts/apply-rulesets.sh`: `PUT` for existing rulesets, `POST` for new ones, and creates
+  the `release` environment with `gh api --input` and
+  `reviewers: [{type: "User", id: <owner id>}]`. It fails loudly; there is no `|| echo`.
+- `.githooks/pre-push`: checks the pushed *remote* refs (`refs/heads/dev`,
+  `refs/heads/main`), not the current branch. `refs/heads/main` is allowed only when
+  `CORE_RELEASE=1` (set by `scripts/release.sh`).
+- `Makefile`, `CONTRIBUTING.md` and the docs describe the PR flow for the protected `dev`.
 
-## Next Steps (Owner Action Required)
-1. Review the changes in a PR to `dev` closing #71
-2. Merge PR to `dev` (will trigger beta publish in dry-run mode)
-3. Set repository variable `BETA_PUBLISH=true` after reviewing dry run
-4. Run `scripts/apply-rulesets.sh` to apply branch/tag protection and create release environment
-5. Create `main` branch at first stable release via `release-stable.yml` workflow
-6. Update default branch to `main` in GitHub settings
-7. Set `RELEASE_TOKEN` secret with fine-grained PAT or GitHub App token
+## Verification actually run
+
+```
+$ make check
+...
+[timing] actionlint 0.1s
+== compose-validate
+compose: OK
+[timing] compose-validate 0.1s
+[timing] total 53.7s
+gate stamp written for tree 4dd90c2e9ab5
+GATE PASSED
+```
+
+```
+$ actionlint .github/workflows/*.yml
+(no output; exit 0)
+```
+
+```
+$ for f in .github/rulesets/*.json; do jq empty "$f"; done
+(valid JSON)
+```
+
+A throwaway git repository was used to exercise the version code:
+
+```
+== no tags          base=v1.0.0 beta=v1.0.0-beta.1 skip=false
+== only v0.1.0      base=v1.0.0 beta=v1.0.0-beta.1 skip=false
+== stable v1.2.0    base=v1.3.0 beta=v1.3.0-beta.1 skip=false
+== re-run same HEAD skip=true
+== new HEAD         base=v1.3.0 beta=v1.3.0-beta.3 skip=false
+```
+
+## Not verified
+
+- A real beta publish, tag push, GitHub release and image build (needs the repository
+  variable, `RELEASE_TOKEN`, and a fork or a real merge to `dev`).
+- Applying the rulesets and creating the `release` environment with
+  `scripts/apply-rulesets.sh` (needs admin access).
+- That a tag pushed with `RELEASE_TOKEN` triggers `release.yml` on GitHub (token
+  permissions are an owner setting).
+- A stable release under the actual rulesets.
+
+## Owner steps
+
+1. Review and merge the PR to `dev` (closes #71).
+2. Leave `BETA_PUBLISH` unset/false for one dry run, inspect the job output, then set
+   `BETA_PUBLISH=true`.
+3. Create `RELEASE_TOKEN` (fine-grained PAT or GitHub App installation token) with
+   `Contents: Read/Write` and `Workflows: Read`; the account/app must be a ruleset bypass
+   actor.
+4. Run `bash scripts/apply-rulesets.sh` to apply the rulesets and create the `release`
+   environment with the owner as required reviewer.
+5. Run `release-stable.yml` for the first stable tag; it creates `main` by fast-forward
+   and the tag push creates the release and images.

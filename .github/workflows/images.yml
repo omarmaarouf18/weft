@@ -1,24 +1,35 @@
 # Images — build and publish the service images to GHCR.
-#   workflow_dispatch from publish-beta: :beta, :X.Y.Z-beta.N, :sha-<short>
-#   tag push (stable): :X.Y.Z, :X.Y, :latest (plus provenance)
-#   tag push (pre-release): :X.Y.Z-*, :sha-<short>
-#   push to main: :sha-<short> only
+#
+# Reusable workflow: release.yml calls it as a job (needs: release) with the
+# tag and flavor it computed from the pushed tag. It can also be run by hand.
+#   flavor beta:       :beta, :X.Y.Z-beta.N, :sha-<short>
+#   flavor prerelease: :X.Y.Z-<pre>, :sha-<short>
+#   flavor stable:     :X.Y.Z, :X.Y, :latest (plus provenance)
+#   flavor main:       :sha-<short>
 name: Images
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*.*.*']
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: 'Tag that triggered the build (e.g., v1.0.0-beta.1)'
+        description: 'Tag to label the images with (e.g., v1.0.0-beta.1)'
         required: true
         type: string
       flavor:
         description: 'Image flavor: beta, prerelease, stable, or main'
         required: true
         type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to label the images with (e.g., v1.0.0-beta.1)'
+        required: true
+        type: string
+      flavor:
+        description: 'Image flavor: beta, prerelease, stable, or main'
+        required: true
+        type: choice
+        options: [beta, prerelease, stable, main]
 
 permissions:
   contents: read
@@ -54,35 +65,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Determine tags based on trigger and flavor
       - name: Determine flavor and tag
         id: flavor
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_FLAVOR: ${{ inputs.flavor }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            if [ "${{ github.ref_type }}" = "tag" ]; then
-              tag="${{ github.ref_name }}"
-              if [[ "$tag" == *-* ]]; then
-                echo "flavor=prerelease" >> "$GITHUB_OUTPUT"
-              else
-                echo "flavor=stable" >> "$GITHUB_OUTPUT"
-              fi
-            else
-              echo "flavor=main" >> "$GITHUB_OUTPUT"
-              tag="${{ github.sha }}"
-            fi
-          else
-            tag="${{ inputs.tag }}"
-            flavor="${{ inputs.flavor }}"
-            # Reject flavor stable if tag contains "-"
-            if [ "$flavor" = "stable" ] && [[ "$tag" == *-* ]]; then
-              echo "::error::flavor 'stable' cannot be used with pre-release tag $tag"
-              exit 1
-            fi
-            echo "flavor=$flavor" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          flavor="$INPUT_FLAVOR"
+          [ -n "$tag" ] || { echo "::error::tag input is required"; exit 1; }
+          case "$flavor" in
+            beta|prerelease|stable|main) ;;
+            *) echo "::error::unknown flavor '$flavor'"; exit 1 ;;
+          esac
+          if [ "$flavor" = "stable" ] && [[ "$tag" == *-* ]]; then
+            echo "::error::flavor 'stable' cannot be used with pre-release tag $tag"
+            exit 1
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$flavor" = "beta" ] && [[ "$tag" != *-beta.* ]]; then
+            echo "::error::flavor 'beta' requires a -beta.N tag, got $tag"
+            exit 1
+          fi
+          {
+            echo "flavor=$flavor"
+            echo "tag=$tag"
+            echo "tag_no_v=${tag#v}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Determine tags for beta flavor
+      - name: Tags for beta flavor
         if: steps.flavor.outputs.flavor == 'beta'
         id: meta_beta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -90,10 +101,10 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
           tags: |
             type=raw,value=beta
-            type=raw,value=${{ steps.flavor.outputs.tag }}
+            type=raw,value=${{ steps.flavor.outputs.tag_no_v }}
             type=sha,format=short
 
-      - name: Determine tags for prerelease flavor
+      - name: Tags for prerelease flavor
         if: steps.flavor.outputs.flavor == 'prerelease'
         id: meta_prerelease
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -103,7 +114,7 @@ jobs:
             type=semver,value=${{ steps.flavor.outputs.tag }}
             type=sha,format=short
 
-      - name: Determine tags for stable flavor
+      - name: Tags for stable flavor
         if: steps.flavor.outputs.flavor == 'stable'
         id: meta_stable
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -111,10 +122,10 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
           tags: |
             type=semver,value=${{ steps.flavor.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,value=${{ steps.flavor.outputs.tag }},pattern={{major}}.{{minor}}
             type=raw,value=latest
 
-      - name: Determine tags for main branch
+      - name: Tags for main branch
         if: steps.flavor.outputs.flavor == 'main'
         id: meta_main
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -130,7 +141,7 @@ jobs:
           build-args: PKG=${{ matrix.service.pkg }}
           push: true
           tags: ${{ steps.meta_beta.outputs.tags }}${{ steps.meta_prerelease.outputs.tags }}${{ steps.meta_stable.outputs.tags }}${{ steps.meta_main.outputs.tags }}
-          labels: ${{ steps.meta_beta.outputs.labels }}${{ steps.meta_prerelease.outputs.labels }}$${steps.meta_stable.outputs.labels }}$${steps.meta_main.outputs.labels }
+          labels: ${{ steps.meta_beta.outputs.labels }}${{ steps.meta_prerelease.outputs.labels }}${{ steps.meta_stable.outputs.labels }}${{ steps.meta_main.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service.name }}
 

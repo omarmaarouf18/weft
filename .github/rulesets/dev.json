@@ -26,12 +26,10 @@
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "Gate",
-            "integration_id": 0
+            "context": "Gate"
           },
           {
-            "context": "Stack smoke test",
-            "integration_id": 0
+            "context": "Stack smoke test"
           }
         ]
       }

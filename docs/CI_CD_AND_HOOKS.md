@@ -29,9 +29,9 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | File | Trigger | What |
 |---|---|---|
 | `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, stack smoke test, **publish-beta** job (after Gate + Stack on push to dev) |
-| `images.yml` | push to main, `v*` tags, **workflow_call** | build and push `ghcr.io/<owner>/weft-<service>` with provenance; from `dev` (via publish-beta): `:beta`, `:X.Y.Z-beta.N`, `:sha-<short>`; from stable tag: `:X.Y.Z`, `:X.Y`, `:latest`; from pre-release tag: `:X.Y.Z-*`, `:sha-<short>`; from `main`: `:sha-<short>` only |
-| `release.yml` | `v*` tags | GitHub release: stable tags from CHANGELOG section; pre-release tags (`-beta.N`, `-rc.N`) from Unreleased + commits, as prereleases |
-| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: calls `scripts/release.sh`, fast-forwards `main`, pushes tags, creates GitHub release and images |
+| `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
+| `release.yml` | `v*` tags | determines `beta`/`prerelease`/`stable`, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
+| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with `RELEASE_TOKEN`); the tag push triggers `release.yml` for the release and images |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
@@ -39,12 +39,11 @@ Actions are pinned to full commit SHAs with the version in a comment; dependabot
 ### Beta publish job (`ci.yml`)
 
 The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR). It:
-1. Computes the next beta version (highest `vX.Y.Z-beta.N` + 1)
+1. Computes the next beta version (highest `vX.Y.Z-beta.N` + 1; base `v1.0.0` until a stable `v1.x` tag exists, `v0.x` ignored)
 2. Creates a detached release commit with `kit-version.sh`
-3. Verifies with `GOWORK=off` build
+3. Verifies with a `GOWORK=off` build of every library module
 4. Tags all modules atomically (`vX.Y.Z-beta.N`, `kit/...`, `drivers/...`)
-5. Creates a GitHub prerelease
-6. Calls `images.yml` via `workflow_call` for `:beta` images
+5. Pushes the tags with `RELEASE_TOKEN`; the tag triggers `release.yml`, which creates the GitHub prerelease and calls `images.yml` for `:beta`
 
 Controlled by:
 - Repository variable `BETA_PUBLISH` (default false → dry run)
@@ -53,18 +52,21 @@ Controlled by:
 ### Stable release workflow (`release-stable.yml`)
 
 Manual trigger with version input. Runs in `release` environment with owner as required reviewer.
-Calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags), then creates
-GitHub release and calls `images.yml` for stable images.
+Validates the version, runs `scripts/gate.sh` in the same job (so the stamp matches the tree),
+then calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags with
+`RELEASE_TOKEN`). The tag push triggers `release.yml`, which creates the GitHub release and the
+stable images; this workflow does neither itself.
 
 ### Images workflow (`images.yml`)
 
-Now supports `workflow_call` with `tag` and `flavor` inputs:
-- `flavor: beta` (from publish-beta): `:beta`, `:X.Y.Z-beta.N`, `:sha-<short>`
-- `flavor: prerelease` (from tag push `-beta/-rc`): `:X.Y.Z-*`, `:sha-<short>`
-- `flavor: stable` (from tag push stable): `:X.Y.Z`, `:X.Y`, `:latest` + provenance
-- `flavor: main` (from push to main): `:sha-<short>` only
+Reusable `workflow_call` with `tag` and `flavor` inputs, plus manual `workflow_dispatch`:
+- `flavor: beta`: `:beta`, `:1.0.0-beta.N` (the `v` is stripped), `:sha-<short>`
+- `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`
+- `flavor: stable`: `:1.0.0`, `:1.0`, `:latest` + provenance
+- `flavor: main` (manual dispatch): `:sha-<short>` only
 
-`:latest` only set for stable releases (`flavor: stable`).
+`:latest` is only set for `flavor: stable`, and `flavor: stable` is rejected for a tag containing
+`-`. `release.yml` computes the flavor from the pushed tag and calls this workflow as a job.
 
 ## Rulesets (Branch/Tag Protection)
 
@@ -75,12 +77,13 @@ that adds the ruleset files).
 | Ruleset | Target | Protection |
 |---|---|---|
 | `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test` (and API check when #13 exists), no force pushes, no deletion |
-| `main.json` | `main` branch | no direct pushes; updated only by `release-stable.yml` workflow; no force pushes, no deletion |
+| `main.json` | `main` branch | PR required; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
 | `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
-Bypass actors use `RepositoryRole:Admin` (actor_id: 0) for now. For production, replace with a
-GitHub App or fine-grained PAT stored in `RELEASE_TOKEN` secret. The `release` environment in
-`release-stable.yml` requires omar as a reviewer.
+Bypass actors use `RepositoryRole:Admin` (actor_id 5). For production, replace with a dedicated
+GitHub App (`actor_type: Integration`, the App id) and push with its installation token
+(`RELEASE_TOKEN` secret). The `release` environment is created by `scripts/apply-rulesets.sh` with
+the repository owner as required reviewer.
 
 ## Hooks
 
@@ -113,7 +116,8 @@ repository variable). To test:
    it *would* create without pushing anything.
 3. Review the job summary. When satisfied, set `BETA_PUBLISH=true` to enable real publishing.
 
-Or run the workflow manually: Actions → CI → Run workflow → `dry_run: false`.
+Or run the workflow manually: Actions → CI → Run workflow → `dry_run: false`. The repository
+variable `BETA_PUBLISH=true` is still required for a real publish.
 
 The first real beta tag is effectively permanent (cached by the Go module proxy), so verify
 thoroughly in a fork first.

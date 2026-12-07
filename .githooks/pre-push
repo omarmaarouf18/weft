@@ -3,7 +3,9 @@
 # .githooks/pre-push — branch rules, then the gate.
 #
 # - Agents never push: pushes from linked worktrees and agent/* branches are refused.
-# - main and dev are protected; direct pushes are refused by GitHub rulesets.
+# - Protected remote refs are checked, not the branch you are on: dev is
+#   updated only through a merged pull request, main only by scripts/release.sh
+#   (which sets CORE_RELEASE=1 for its fast-forward push).
 # - Deleting remote refs only skips the gate.
 # - Otherwise the full gate (scripts/gate.sh) must pass, unless the exact
 #   working tree already carries a passing stamp.
@@ -17,20 +19,26 @@ case "$branch" in agent/*) echo "BLOCKED: agents never push; the owner merges an
 
 lines="$(cat)"
 non_delete=0
+pushes_protected=0
 while read -r local_ref local_sha remote_ref _remote_sha; do
 	[ -n "${local_ref:-}" ] || continue
 	case "$local_sha" in *[!0]*) non_delete=1 ;; esac
+	case "$remote_ref" in
+		refs/heads/dev)
+			# dev moves only through a merged pull request.
+			pushes_protected=1
+			;;
+		refs/heads/main)
+			# main moves only through scripts/release.sh, which sets CORE_RELEASE=1.
+			[ "${CORE_RELEASE:-}" = "1" ] || pushes_protected=1
+			;;
+	esac
 done <<<"$lines"
 [ "$non_delete" -eq 1 ] || { echo "delete-only push: gate skipped"; exit 0; }
-
-# Direct pushes to protected branches are blocked by GitHub rulesets,
-# but we check locally to give a clearer error message.
-case "$branch" in
-    main|dev)
-        echo "BLOCKED: $branch is protected; push via pull request"
-        exit 1
-        ;;
-esac
+if [ "$pushes_protected" -eq 1 ]; then
+	echo "BLOCKED: dev and main are protected; push a branch and open a pull request (main moves only through make release)"
+	exit 1
+fi
 
 top="$(git rev-parse --show-toplevel)"
 if bash "$top/scripts/gate-stamp.sh" covers "$(bash "$top/scripts/gate-stamp.sh" tree)"; then

@@ -26,10 +26,6 @@
     {
       "type": "deletion",
       "parameters": {}
-    },
-    {
-      "type": "update",
-      "parameters": {}
     }
   ],
   "bypass_actors": [

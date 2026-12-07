@@ -25,20 +25,21 @@ only via the `release-stable.yml` workflow.
 Every push to `dev` that passes CI (Gate + Stack smoke test) may publish a beta
 prerelease:
 
-1. **Version**: the base is the next version above the latest stable tag (before the first
-   stable release: `v1.0.0`). The suffix is `-beta.N` where N is one more than the highest
-   existing `-beta.N` tag for that base (e.g., `v1.0.0-beta.1`, `v1.0.0-beta.2`, ...). Betas
-   sort below their release.
+1. **Version**: the base is the next minor above the newest stable `v1.x` tag (patch numbers are
+   skipped); until a stable `v1.x` tag exists the base is `v1.0.0`, and `v0.x` tags are ignored.
+   The suffix is `-beta.N` where N is one more than the highest existing `-beta.N` tag for that
+   base (e.g., `v1.0.0-beta.1`, `v1.0.0-beta.2`, ...). Betas sort below their release. A re-run
+   for the same commit is skipped: a beta tag for that commit already exists.
 2. **Detached release commit**: a temporary commit is created with all driver `go.mod` files
    updated to require `kit` at the beta version. This commit is not on any branch; tags point
    directly to it.
 3. **Verification**: the commit is built with `GOWORK=off` as a consumer would.
 4. **Tags**: all module tags are created on the detached commit and pushed atomically:
    repository tag `vX.Y.Z-beta.N`, `kit/vX.Y.Z-beta.N`, `drivers/<name>/vX.Y.Z-beta.N`.
-5. **GitHub prerelease**: created with notes from the `## Unreleased` section of `CHANGELOG.md`
-   plus the commit list since the previous beta.
-6. **Images**: `:beta` (moving), `:X.Y.Z-beta.N` (immutable), `:sha-<short>`.
-7. **Dry run**: the workflow supports `dry_run` (default true) and only publishes when
+5. **Release workflow**: the tag push triggers `release.yml`, which creates the GitHub prerelease
+   (notes from `## Unreleased` plus the commits since the previous beta) and calls `images.yml`
+   for `:beta` (moving), `:X.Y.Z-beta.N` (immutable) and `:sha-<short>`.
+6. **Dry run**: the workflow supports `dry_run` (default true) and only publishes when
    the repository variable `BETA_PUBLISH` is `true`. The first real tag is effectively
    permanent (Go module proxy caches it), so verify thoroughly in a fork first.
 
@@ -54,9 +55,9 @@ reviewer):
 2. **Tag and push**: tags `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` are created on the
    current `dev` commit, then `main` is fast-forwarded to `dev` and all tags are pushed
    atomically.
-3. **Images**: `:X.Y.Z`, `:X.Y`, `:latest` (plus provenance attestations). `:latest` never
-   points at a prerelease.
-4. **GitHub release**: created from the version's `CHANGELOG.md` section.
+3. **Release workflow**: the tag push triggers `release.yml`, which creates the GitHub release
+   from the version's `CHANGELOG.md` section and calls `images.yml` for `:X.Y.Z`, `:X.Y`,
+   `:latest` (plus provenance attestations). `:latest` never points at a prerelease.
 
 ## A task, start to finish
 
@@ -159,7 +160,8 @@ Projects then use `go get github.com/omarmaarouf18/weft/kit@vX.Y.Z` (plus the dr
 
 1. Merge any PR to `dev` that passes CI.
 2. If `BETA_PUBLISH=true`, the `publish-beta` job in `ci.yml` computes the next beta version, creates
-   a detached release commit, tags it, creates a GitHub prerelease, and pushes images.
+   a detached release commit, and pushes the tags atomically with `RELEASE_TOKEN`. The tag push
+   triggers `release.yml`, which creates the GitHub prerelease and the `:beta` images.
 
 ## Reports
 
