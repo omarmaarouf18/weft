@@ -138,3 +138,7 @@ go run ./tools/weft new service billing   # services/billing + compose + gateway
 | [Decisions](docs/adr/) | Architecture decision records |
 | [Dependencies](docs/DEPENDENCIES.md) | Direct dependencies, why each, and the pin rules |
 | [Contributing](CONTRIBUTING.md), [Workflow](docs/WORKFLOW.md), [CI/CD](docs/CI_CD_AND_HOOKS.md) | Working on weft itself |
+
+## License
+
+weft is released under the [MIT License](LICENSE).
