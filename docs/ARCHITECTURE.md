@@ -90,15 +90,15 @@ The scope of v1.0.0 is closed. Nothing below is part of it, none of it blocks th
 of it is promised for a date. These are the only items on the roadmap; adding one for 1.0 needs the
 owner's decision.
 
-* More drivers (PostgreSQL, NATS, Kafka), one module each, as they are needed. The capability
-  interfaces are frozen with the rest of the API, so a new driver is a new module that passes the
-  conformance suites and changes nothing in the kit (ADR 0005). v1.0 ships the `redis`, `mongo` and
-  `otlp` drivers and the in-memory implementations.
+* More drivers (PostgreSQL, NATS, Kafka), one module each, as they are needed. A new driver is a new
+  module that passes the conformance suites (ADR 0005); any change it needs in the kit is an addition
+  made under the compatibility policy. v1.0 ships the `redis`, `mongo` and `otlp` drivers and the
+  in-memory implementations.
 * Protocol Buffers code generation in `weft` (for example `weft new proto` on top of buf). v1.0
   services can use gRPC with protobuf code generated outside weft.
 * A Flutter client package (auth, API client, theme).
 
-What v1.x guarantees for everything that is in scope is set by the v1 compatibility policy (#6).
+What v1.x guarantees for everything that is in scope is set by the v1 compatibility policy.
 Shipping one of the items above later is an addition, not a breaking change.
 
 Security details: [SECURITY.md](SECURITY.md). Decisions: [adr/](adr/).
