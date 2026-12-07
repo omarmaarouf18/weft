@@ -1,6 +1,6 @@
 # One image recipe for every service in the workspace:
 #   docker build --build-arg PKG=services/auth -t auth .
-FROM golang:1.26.11 AS build
+FROM golang:1.27.4 AS build
 WORKDIR /src
 COPY . .
 ARG PKG
