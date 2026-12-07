@@ -98,7 +98,7 @@ owner's decision.
   services can use gRPC with protobuf code generated outside weft.
 * A Flutter client package (auth, API client, theme).
 
-What v1.x guarantees for everything that is in scope is set by the v1 compatibility policy.
+What v1.x guarantees for everything that is in scope is set by the [v1 compatibility policy](COMPATIBILITY.md).
 Shipping one of the items above later is an addition, not a breaking change.
 
 Security details: [SECURITY.md](SECURITY.md). Decisions: [adr/](adr/).
