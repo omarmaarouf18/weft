@@ -136,3 +136,7 @@ go run ./tools/weft new service billing   # services/billing + compose + gateway
 | [Operations](docs/OPERATIONS.md) | Ports, probes, metrics, production checklist |
 | [Decisions](docs/adr/) | Architecture decision records |
 | [Contributing](CONTRIBUTING.md), [Workflow](docs/WORKFLOW.md), [CI/CD](docs/CI_CD_AND_HOOKS.md) | Working on weft itself |
+
+## License
+
+weft is released under the [MIT License](LICENSE).
