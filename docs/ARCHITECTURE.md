@@ -84,10 +84,21 @@ first, then listeners drain, then consumers stop.
 Spans are created through the OpenTelemetry API for HTTP, gRPC, service calls and bus messages; the
 `otlp` driver exports them to a collector.
 
-## Roadmap
+## After 1.0
 
-* More drivers (PostgreSQL, NATS, Kafka), one module each, as they are needed
-* Protocol Buffers code generation in `weft`
-* A Flutter client package
+The scope of v1.0.0 is closed. Nothing below is part of it, none of it blocks the release, and none
+of it is promised for a date. These are the only items on the roadmap; adding one for 1.0 needs the
+owner's decision.
+
+* More drivers (PostgreSQL, NATS, Kafka), one module each, as they are needed. The capability
+  interfaces are frozen with the rest of the API, so a new driver is a new module that passes the
+  conformance suites and changes nothing in the kit (ADR 0005). v1.0 ships the `redis`, `mongo` and
+  `otlp` drivers and the in-memory implementations.
+* Protocol Buffers code generation in `weft` (for example `weft new proto` on top of buf). v1.0
+  services can use gRPC with protobuf code generated outside weft.
+* A Flutter client package (auth, API client, theme).
+
+What v1.x guarantees for everything that is in scope is set by the v1 compatibility policy (#6).
+Shipping one of the items above later is an addition, not a breaking change.
 
 Security details: [SECURITY.md](SECURITY.md). Decisions: [adr/](adr/).
