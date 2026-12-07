@@ -5,6 +5,9 @@
 # repository and a fine-grained PAT or GitHub App token with
 # Administration:Read/Write. The token must be in RELEASE_TOKEN secret.
 # Run once by the owner after merging the PR that adds the ruleset files.
+#
+# This script also creates the 'release' environment with omar as
+# required reviewer for the release-stable.yml workflow.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,10 +46,18 @@ for ruleset_file in .github/rulesets/*.json; do
 done
 
 echo "All rulesets applied successfully"
+
+# Create 'release' environment with omar as required reviewer
 echo ""
-echo "NOTE: The bypass actors use RepositoryRole:Admin (actor_id: 0)."
-echo "For production, replace with a GitHub App or fine-grained PAT:"
-echo "  1. Create a GitHub App or fine-grained PAT with Administration:Read/Write"
-echo "  2. Add it as RELEASE_TOKEN secret in repository settings"
-echo "  3. Update rulesets to use the App/PAT as bypass actor"
-echo "  4. Re-run this script"
+echo "Creating 'release' environment..."
+gh api --method PUT "repos/$REPO/environments/release" \
+  --field "wait_timer=0" \
+  --field "reviewers=[{\"type\":\"User\",\"id\":\"$(gh api user --jq .id)\"}]" \
+  --field "deployment_branch_policy=null" >/dev/null && echo "  'release' environment created with omar as reviewer" || echo "  Warning: could not create environment (may already exist)"
+
+echo ""
+echo "NOTE: The bypass actors use RepositoryRole:Admin (actor_id: 5)."
+echo "For production with a GitHub App, replace actor_id with the App's ID and actor_type with 'Integration'."
+echo "For a PAT, actor_id: 5 (Admin role) works but a dedicated App is preferred."
+echo "Ensure RELEASE_TOKEN secret is set with a fine-grained PAT or GitHub App token"
+echo "with Contents:Read/Write, Administration:Read/Write, and Workflows:Read."

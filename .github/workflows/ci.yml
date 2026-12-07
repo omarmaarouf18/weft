@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
@@ -105,8 +105,8 @@ jobs:
 
   # Beta publish: after Gate + Stack pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it, push tags atomically,
-  # and call the images workflow for :beta images. Only runs when BETA_PUBLISH
-  # repository variable is 'true' or on workflow_dispatch with dry_run=false.
+  # and build :beta images. Only runs when BETA_PUBLISH == 'true' or
+  # on workflow_dispatch with dry_run=false.
   publish-beta:
     name: Publish Beta
     runs-on: ubuntu-latest
@@ -115,6 +115,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    concurrency:
+      group: publish-beta
+      cancel-in-progress: false
     env:
       BETA_PUBLISH: ${{ vars.BETA_PUBLISH }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' && 'true' || vars.BETA_PUBLISH != 'true' && 'true' || 'false' }}
@@ -122,7 +125,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
+          token: ${{ secrets.RELEASE_TOKEN }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -146,12 +149,13 @@ jobs:
             base="v1.0.0"
           else
             semver_parse "$latest_stable"
-            base="v${SV_MAJOR}.${SV_MINOR}.$((SV_PATCH + 1))"
+            # Base is next minor, not patch bump
+            base="v${SV_MAJOR}.$((SV_MINOR + 1)).0"
           fi
 
           # Find highest beta for this base
           base_no_v="${base#v}"
-          prev_beta=$(git tag -l "${base_no_v}-beta.*" | sort -V | tail -1 || true)
+          prev_beta=$(git tag -l "v${base_no_v}-beta.*" | sort -V | tail -1 || true)
           if [ -z "$prev_beta" ]; then
             beta_num=1
           else
@@ -162,6 +166,16 @@ jobs:
           beta_version="${base_no_v}-beta.${beta_num}"
           beta_tag="v${beta_version}"
 
+          # Re-run guard: skip if a beta tag already points at HEAD's parent
+          parent_sha=$(git rev-parse HEAD^)
+          existing_tag=$(git tag -l "v${base_no_v}-beta.*" --points-at "$parent_sha" | head -1 || true)
+          if [ -n "$existing_tag" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping: $existing_tag already points at parent commit $parent_sha"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
           {
             echo "base_version=${base}"
             echo "beta_version=${beta_version}"
@@ -171,6 +185,7 @@ jobs:
           echo "Computed beta: ${beta_tag} (base: ${base}, prev: ${prev_beta:-none})"
 
       - name: Show computed version
+        if: steps.version.outputs.skip != 'true'
         run: |
           echo "Base version: ${{ steps.version.outputs.base_version }}"
           echo "Beta version: ${{ steps.version.outputs.beta_version }}"
@@ -180,7 +195,7 @@ jobs:
 
       - name: Create detached release commit
         id: release_commit
-        if: env.DRY_RUN == 'false'
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         run: |
           set -euo pipefail
           beta_version="${{ steps.version.outputs.beta_version }}"
@@ -192,19 +207,19 @@ jobs:
           git config user.name "weft-bot"
           git config user.email "weft-bot@users.noreply.github.com"
 
-          # Update driver go.mod files to require kit at beta version
-          bash scripts/kit-version.sh "$beta_version"
+          # Update driver go.mod files to require kit at beta version (with v prefix)
+          bash scripts/kit-version.sh "v${beta_version}"
 
           # Commit the changes
           git add -A
-          git commit -m "chore: release ${beta_version} (beta)" -m "Detached release commit for beta publishing. Driver modules require kit@${beta_version} so they can be installed from tags."
+          git commit -m "chore: release v${beta_version} (beta)" -m "Detached release commit for beta publishing. Driver modules require kit@v${beta_version} so they can be installed from tags."
 
           release_commit=$(git rev-parse HEAD)
           echo "release_commit=${release_commit}" >> "$GITHUB_OUTPUT"
           echo "Created release commit: ${release_commit}"
 
-      - name: Verify release commit (GOWORK=off)
-        if: env.DRY_RUN == 'false'
+      - name: Verify release commit with scripts/release-dry-run.sh
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         run: |
           set -euo pipefail
           release_commit="${{ steps.release_commit.outputs.release_commit }}"
@@ -214,29 +229,20 @@ jobs:
           trap 'rm -rf "$tmpdir"' EXIT
           cd "$tmpdir"
 
-          # Initialize a fresh module
-          go mod init test-consumer
-
-          # Try to get kit and a driver at the beta version
-          # This verifies the tags would be installable
-          beta_version="${{ steps.version.outputs.beta_version }}"
-          echo "Testing consumer install of kit@${beta_version}"
-
           # Verify the release commit builds locally
           gitdir=$(mktemp -d)
           trap 'rm -rf "$gitdir"' EXIT
           git -C "${{ github.workspace }}" archive "${release_commit}" | tar -x -C "$gitdir"
           cd "$gitdir"
 
-          # Build all modules with GOWORK=off
-          for mod in $(bash "${{ github.workspace }}/scripts/modules.sh"); do
-            (cd "$mod" && GOWORK=off go build ./...)
-          done
-          echo "GOWORK=off build successful"
+          # Run release-dry-run.sh (GOWORK=off build)
+          bash "${{ github.workspace }}/scripts/release-dry-run.sh"
 
       - name: Tag and push beta tags
         id: push_tags
-        if: env.DRY_RUN == 'false'
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           beta_tag="${{ steps.version.outputs.beta_tag }}"
@@ -260,19 +266,22 @@ jobs:
           for ref in "${refs[@]}"; do echo "  $ref"; done
 
       - name: Create GitHub prerelease
-        if: env.DRY_RUN == 'false'
-        uses: actions/github-script@v7
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          BETA_TAG: ${{ steps.version.outputs.beta_tag }}
+          PREV_BETA_TAG: ${{ steps.version.outputs.prev_beta_tag }}
         with:
           script: |
-            const tag = '${{ steps.version.outputs.beta_tag }}'
-            const prevTag = '${{ steps.version.outputs.prev_beta_tag }}'
+            const tag = process.env.BETA_TAG
+            const prevTag = process.env.PREV_BETA_TAG
             
             // Get changelog notes from Unreleased section
             const fs = require('fs')
             let notes = ''
             try {
               const changelog = fs.readFileSync('CHANGELOG.md', 'utf8')
-              const match = changelog.match(/^## Unreleased\n([\s\S]*?)(?=\n## v|\n$)/m)
+              const match = changelog.match(/^## Unreleased\n([\s\S]*?)(?=\n## v)/m)
               if (match) notes = match[1].trim()
             } catch {}
             
@@ -299,23 +308,28 @@ jobs:
               draft: false
             })
 
-      - name: Call images workflow for :beta images
-        if: env.DRY_RUN == 'false'
+      - name: Build beta images
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         uses: ./.github/workflows/images.yml
         with:
           tag: ${{ steps.version.outputs.beta_tag }}
           flavor: beta
 
       - name: Dry run summary
-        if: env.DRY_RUN == 'true'
+        if: env.DRY_RUN == 'true' || steps.version.outputs.skip == 'true'
         run: |
-          echo "=== DRY RUN ==="
-          echo "Would create beta version: ${{ steps.version.outputs.beta_version }}"
-          echo "Would create tags: v${{ steps.version.outputs.beta_version }}, kit/v${{ steps.version.outputs.beta_version }}, drivers/redis/v${{ steps.version.outputs.beta_version }}, drivers/mongo/v${{ steps.version.outputs.beta_version }}, drivers/otlp/v${{ steps.version.outputs.beta_version }}"
-          echo "Would create detached release commit with updated driver go.mod files"
-          echo "Would verify with GOWORK=off build"
-          echo "Would push tags atomically and create GitHub prerelease"
-          echo "Would call images workflow for :beta images"
-          echo "Set repository variable BETA_PUBLISH=true to enable real publishing"
-          echo "Or run workflow_dispatch with dry_run=false"
-          echo "================="
+          if [ "${{ steps.version.outputs.skip }}" = "true" ]; then
+            echo "=== SKIPPED (re-run guard) ==="
+            echo "A beta tag already points at the parent commit."
+          else
+            echo "=== DRY RUN ==="
+            echo "Would create beta version: ${{ steps.version.outputs.beta_version }}"
+            echo "Would create tags: v${{ steps.version.outputs.beta_version }}, kit/v${{ steps.version.outputs.beta_version }}, drivers/redis/v${{ steps.version.outputs.beta_version }}, drivers/mongo/v${{ steps.version.outputs.beta_version }}, drivers/otlp/v${{ steps.version.outputs.beta_version }}"
+            echo "Would create detached release commit with updated driver go.mod files"
+            echo "Would verify with scripts/release-dry-run.sh"
+            echo "Would push tags atomically and create GitHub prerelease"
+            echo "Would build beta images"
+            echo "Set repository variable BETA_PUBLISH=true to enable real publishing"
+            echo "Or run workflow_dispatch with dry_run=false"
+            echo "================="
+          fi

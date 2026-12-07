@@ -73,8 +73,35 @@ jobs:
             gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --verify-tag
           fi
 
+  images:
+    name: Build images
+    runs-on: ubuntu-latest
+    needs: release
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Determine flavor
+        id: flavor
+        run: |
+          tag="${{ github.ref_name }}"
+          if [[ "$tag" == *-* ]]; then
+            echo "flavor=prerelease" >> "$GITHUB_OUTPUT"
+          else
+            echo "flavor=stable" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Call images workflow
         uses: ./.github/workflows/images.yml
         with:
-          tag: ${{ github.ref_name }}
-          flavor: ${{ steps.prerelease.outputs.is_prerelease == 'true' && 'prerelease' || 'stable' }}
+          tag: ${{ steps.flavor.outputs.tag }}
+          flavor: ${{ steps.flavor.outputs.flavor }}
