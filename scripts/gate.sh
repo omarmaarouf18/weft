@@ -4,7 +4,7 @@
 # stages through the same scripts.
 #
 # Stages: versions, gofmt, go.mod tidiness, build + vet, tests (-race),
-# weft smoke, gosec, govulncheck, gitleaks, actionlint and compose
+# weft smoke, release dry run, gosec, govulncheck, gitleaks, actionlint and compose
 # validation (when those tools are installed locally; CI always has them).
 #
 # A pass records a stamp for the exact tree checked (scripts/gate-stamp.sh);
@@ -144,6 +144,19 @@ stage tidy tidy_check
 stage build-vet build_vet
 stage test tests
 stage weft-smoke weft_smoke
+# Release mechanics (tags, driver requirements, refusals) in a throwaway clone;
+# the consumer step needs the module proxy and runs through `make release-dry-run`.
+# The rehearsal prints the refusals it provokes on purpose, so its output is
+# shown only when it fails.
+release_dry_run() {
+	local log rc=0
+	log="$(mktemp)"
+	bash scripts/release-dry-run.sh --no-consumer >"$log" 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then cat "$log"; else tail -1 "$log"; fi
+	rm -f "$log"
+	return "$rc"
+}
+stage release-dry-run release_dry_run
 stage tools load_tools
 if [ -n "${GOSEC_BIN:-}" ]; then
 	stage gosec gosec_all

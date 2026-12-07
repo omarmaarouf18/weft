@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release kit-version test new-service up down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version test new-service up down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -32,9 +32,15 @@ push: setup
 release: setup
 	@bash scripts/release.sh "$(VERSION)"
 
-# Make the driver modules require kit at VERSION before a release.
+# make kit-version VERSION=v1.0.0 [DRIVERS="redis"] — set the kit version the drivers require
+# (placeholders always; named drivers raised; others kept at their lowest). docs/WORKFLOW.md.
 kit-version:
-	@bash scripts/kit-version.sh "$(VERSION)"
+	@bash scripts/kit-version.sh "$(VERSION)" $(DRIVERS)
+
+# Rehearse a release in a throwaway clone with a local bare remote and prove
+# a consumer can resolve every tag (add NO_CONSUMER=1 offline).
+release-dry-run:
+	@bash scripts/release-dry-run.sh $(if $(NO_CONSUMER),--no-consumer,)
 
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...

@@ -14,6 +14,7 @@ tree has no stamp); on GitHub it runs in `.github/workflows/ci.yml`. Both read t
 | build-vet | `go build`, `go vet` | any error |
 | test | `go test -race -count=1` | any failure or data race |
 | weft-smoke | generate a service in a temp copy, vet and test it | generator output that does not build or pass |
+| release-dry-run | `scripts/release-dry-run.sh --no-consumer`: `kit-version.sh` and `release.sh` in a throwaway clone with a local bare remote | a release that tags the wrong modules, a driver requirement the release script accepts or refuses wrongly (docs/WORKFLOW.md, Module versions) |
 | gosec | per module | any finding (justified exceptions use `#nosec <rule> -- reason`) |
 | govulncheck | `scripts/govulncheck-module.sh` | any vulnerability reachable from this repo's code, stdlib included (database unreachable locally: warning; CI always blocks) |
 | gitleaks | `scripts/gitleaks-scan.sh` | any secret (values are always redacted) |
