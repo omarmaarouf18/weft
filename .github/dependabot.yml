@@ -2,7 +2,7 @@ version: 2
 updates:
   # dev is the integration branch; main only fast-forwards to a green dev.
   - package-ecosystem: gomod
-    directories: ["/kit", "/services", "/examples/orders", "/tools/weft"]
+    directories: ["/kit", "/drivers/redis", "/drivers/mongo", "/drivers/otlp", "/services", "/examples/orders", "/ports/saas-chat", "/tools/weft"]
     target-branch: dev
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5

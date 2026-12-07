@@ -19,7 +19,7 @@ Reviewed against the module graph on 2026-12-07 (release dates come from the Go 
 3. **A dependency type in an exported signature is part of the API.** Prefer wrapping it. The
    places where this already happens are listed in "Dependency types in the exported API" and are
    input to the API audits (#7, #8, #9).
-4. **Licenses must be permissive** (MIT, BSD, Apache-2.0). Anything else needs the owner's decision.
+4. **Licenses must be permissive** (MIT, BSD, ISC, Apache-2.0). Anything else needs the owner's decision.
 5. **Bumps go through the gate** (`make check`, including govulncheck). Tools are pinned at least 14
    days after release (`tools/versions.env`); libraries follow dependabot's weekly grouped PRs.
 
@@ -63,13 +63,22 @@ must stay until upstream tags a release that contains it.**
   govulncheck stage blocks any finding reachable from weft code, so v1.5.3 would fail `make check`
   and CI. The fix is commit `d67f418`; there is no tag containing it.
   `scripts/update-deps.sh` re-applies this pin after `go get -u`, which would otherwise move it back.
+- **Weft itself is not exposed.** In the pinned source `newMaskKey()` is called only when writing
+  as a client (`!c.isServer`), and `kit/ws` is server-side only, so a weak mask key cannot be
+  produced by the kit. The exception exists to keep govulncheck clean, for weft's own gate and for
+  any consumer who runs it on a project that imports `kit/ws`, not because weft is exposed.
 - **Behaviour that comes with it.** Besides the fix, the commits between v1.5.3 and `d67f418` are
-  clean-ups (`io/ioutil`, `http.NewResponseController`) and two behaviour changes: subprotocol
-  negotiation follows the **client's** order (`TestSubprotocolClientPreference` pins this, and the
-  `kit/ws.Options.Subprotocols` comment now says so), and a request without `Upgrade: websocket`
-  is answered `426` instead of `400`. Nothing in weft depends on the status code.
-- **Revisit when** upstream tags a release newer than v1.5.3 (move to the tag and delete the pin in
-  `scripts/update-deps.sh`), or if the owner prefers not to carry an untagged dependency into 1.0.
+  clean-ups (`io/ioutil`, `http.NewResponseController`) and two behaviour changes. Subprotocol
+  negotiation follows the **client's** order; `kit/ws` therefore chooses the subprotocol itself, in
+  the order of `Options.Subprotocols`, so its documented behaviour does not depend on the library
+  (`TestSubprotocolServerPreference`). And a request without `Upgrade: websocket` is answered `426`
+  instead of `400`; nothing in weft depends on the status code.
+- **Revisit at the first release candidate (#30).** Decide there whether an untagged dependency
+  ships in 1.0 and record the outcome in this section. Moving to a tag is the better outcome if
+  upstream has tagged a release containing `d67f418` by then (delete the pin in
+  `scripts/update-deps.sh` at the same time). If not, either accept the exception for 1.0 or swap
+  to the fallback below first. "When upstream tags" may never happen, so the date is the RC, not
+  the tag.
 - **Why it is acceptable for 1.0.** `gorilla/websocket` is not in any exported signature of the kit
   (only `kit/ws` imports it), so swapping it later is an internal change, not a breaking one.
   Consumers of `kit` receive the pseudo-version through Go's minimal version selection and it is
@@ -103,9 +112,9 @@ weft: `google.golang.org/genproto/googleapis/rpc` (grpc), and, for the Mongo dri
 ## How dependencies are maintained
 
 - **Dependabot** (`.github/dependabot.yml`) opens weekly grouped minor and patch PRs against `dev`
-  for `kit`, `services`, `examples/orders` and `tools/weft`. **Gap:** `drivers/*` and
-  `ports/saas-chat` are not listed, so their pins only move by hand or through the kit's PRs.
-  Tracked as a follow-up; this review did not change the dependabot configuration.
+  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers and `ports/saas-chat`.
+  (The drivers and the port were missing before this review, so the modules consumers import beside
+  the kit received no automatic bumps or security PRs.)
 - **govulncheck** runs on every module in the gate (`make check`) and in CI; only findings reachable
   from weft code block a merge.
 - **gitleaks and gosec** scan the tree; **actionlint** covers workflows.

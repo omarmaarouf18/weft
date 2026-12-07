@@ -154,24 +154,39 @@ func TestSubprotocolNegotiation(t *testing.T) {
 	}
 }
 
-// TestSubprotocolClientPreference pins how the WebSocket library chooses when
-// a client offers several subprotocols the server also accepts: the client's
-// order wins, not the order of Options.Subprotocols. The behaviour comes from
-// the pinned gorilla/websocket version (docs/DEPENDENCIES.md); the test makes
-// a bump that changes it fail the gate instead of surprising a deployment.
-func TestSubprotocolClientPreference(t *testing.T) {
+// TestSubprotocolServerPreference: when a client offers several accepted
+// subprotocols, the server's order (Options.Subprotocols) decides, whatever
+// order the client lists them in. The hub makes the choice itself, so the
+// behaviour does not depend on the WebSocket library's own rule.
+func TestSubprotocolServerPreference(t *testing.T) {
 	h := NewHub(Options{Subprotocols: []string{"app-auth", "legacy-auth"}})
 	defer h.Close()
 	srv := serve(t, h)
 	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/?u=sp2"
-	d := websocket.Dialer{Subprotocols: []string{"legacy-auth", "app-auth"}}
+	for _, offer := range [][]string{{"legacy-auth", "app-auth"}, {"app-auth", "legacy-auth"}, {"unknown", "legacy-auth"}} {
+		want := "app-auth"
+		if offer[0] == "unknown" {
+			want = "legacy-auth"
+		}
+		d := websocket.Dialer{Subprotocols: offer}
+		c, resp, err := d.Dial(u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != want {
+			t.Fatalf("offered %v: negotiated %q, want %q", offer, got, want)
+		}
+		_ = c.Close()
+	}
+	// Nothing in common: the connection is accepted without a subprotocol.
+	d := websocket.Dialer{Subprotocols: []string{"other"}}
 	c, resp, err := d.Dial(u, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "legacy-auth" {
-		t.Fatalf("negotiated %q, want legacy-auth (the client's first accepted choice)", got)
+	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "" {
+		t.Fatalf("no common subprotocol: negotiated %q, want none", got)
 	}
 }
 

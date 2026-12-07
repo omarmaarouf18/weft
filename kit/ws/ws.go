@@ -41,11 +41,12 @@ type Options struct {
 	// connect from. Empty allows requests without an Origin header only
 	// (native mobile and server clients).
 	AllowedOrigins []string
-	// Subprotocols the server accepts. When a client offers one of them in
-	// Sec-WebSocket-Protocol, the handshake selects it (browsers cannot set
-	// headers, so some clients carry credentials that way). If the client
-	// offers several accepted ones, the client's first choice wins, not the
-	// order of this list. Empty means no subprotocol is negotiated.
+	// Subprotocols the server accepts, in preference order. When a client
+	// offers one or more of them in Sec-WebSocket-Protocol, the handshake
+	// selects the first entry of this list that the client offered, whatever
+	// order the client listed them in (browsers cannot set headers, so some
+	// clients carry credentials that way). Empty means no subprotocol is
+	// negotiated.
 	Subprotocols []string
 	// ChannelPrefix for the hub's pub/sub channels (default "ws:").
 	ChannelPrefix string
@@ -143,7 +144,7 @@ func NewHubContext(ctx context.Context, o Options) (*Hub, error) {
 		rooms:    map[string]map[*Conn]struct{}{},
 		conns:    map[*Conn]struct{}{},
 	}
-	h.upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: h.checkOrigin, Subprotocols: o.Subprotocols}
+	h.upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: h.checkOrigin}
 	if o.PubSub != nil {
 		channels := []string{o.ChannelPrefix + "*"}
 		if o.AccountEvents != "-" {
@@ -179,6 +180,23 @@ func (h *Hub) checkOrigin(r *http.Request) bool {
 // UserRoom is the room every connection of a user joins automatically.
 func UserRoom(userID string) string { return "user:" + userID }
 
+// selectSubprotocol returns the first of Options.Subprotocols that the client
+// offered, or "". The choice is made here, in the server's order, rather than
+// by the WebSocket library, whose own rule (the client's order, in the pinned
+// gorilla/websocket) would otherwise leak into the documented behaviour and
+// change if the library were swapped.
+func (h *Hub) selectSubprotocol(r *http.Request) string {
+	offered := websocket.Subprotocols(r)
+	for _, want := range h.o.Subprotocols {
+		for _, got := range offered {
+			if got == want {
+				return want
+			}
+		}
+	}
+	return ""
+}
+
 // Serve upgrades the request and runs the connection until it closes. The
 // connection is in UserRoom(id.UserID) from the start.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, id Identity, onMessage Handler) error {
@@ -186,7 +204,11 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, id Identity, onMessa
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return errors.New("ws: identity without user id")
 	}
-	wsc, err := h.upgrader.Upgrade(w, r, nil)
+	var respHeader http.Header
+	if sp := h.selectSubprotocol(r); sp != "" {
+		respHeader = http.Header{"Sec-Websocket-Protocol": {sp}}
+	}
+	wsc, err := h.upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		return err // the upgrader already replied
 	}
