@@ -1,6 +1,7 @@
 # Release — a vX.Y.Z tag (made by `make release`) becomes a GitHub release
-# whose notes are that version's CHANGELOG.md section. Images are built by
-# images.yml from the same tag.
+# whose notes are that version's CHANGELOG.md section.
+# Pre-release tags (v*.*.*-beta.*, v*.*.*-rc.*) become GitHub prereleases
+# without requiring a CHANGELOG section.
 name: Release
 
 on:
@@ -18,16 +19,62 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      - name: Notes from CHANGELOG.md
+      - name: Check if pre-release
+        id: prerelease
+        run: |
+          if [[ "${{ github.ref_name }}" =~ -beta\.|-rc\.|-alpha\. ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Notes from CHANGELOG.md (stable only)
+        if: steps.prerelease.outputs.is_prerelease == 'false'
         env:
           TAG: ${{ github.ref_name }}
         run: |
           awk -v v="## $TAG" '$0 ~ "^"v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for $TAG"; exit 1; }
 
+      - name: Notes for pre-release
+        if: steps.prerelease.outputs.is_prerelease == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # For pre-releases, use Unreleased section + commits since last pre-release
+          tmp_notes=$(mktemp)
+          awk '$0 ~ "^## Unreleased" {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$tmp_notes" || true
+          # If no Unreleased section, create minimal notes
+          if [ ! -s "$tmp_notes" ]; then
+            echo "Pre-release ${TAG}" > "$tmp_notes"
+          fi
+          # Add commits since last tag
+          prev_tag=$(git tag -l 'v*.*.*' --sort=-v:refname | grep -v "${TAG}$" | head -1 || true)
+          if [ -n "$prev_tag" ]; then
+            {
+              echo ""
+              echo "### Commits since $prev_tag"
+              git log --oneline "$prev_tag..HEAD"
+            } >> "$tmp_notes"
+          fi
+          mv "$tmp_notes" notes.md
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --verify-tag
+          IS_PRERELEASE: ${{ steps.prerelease.outputs.is_prerelease }}
+        run: |
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --prerelease --verify-tag
+          else
+            gh release create "$TAG" --title "weft $TAG" --notes-file notes.md --verify-tag
+          fi
+
+      - name: Call images workflow
+        uses: ./.github/workflows/images.yml
+        with:
+          tag: ${{ github.ref_name }}
+          flavor: ${{ steps.prerelease.outputs.is_prerelease == 'true' && 'prerelease' || 'stable' }}

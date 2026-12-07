@@ -1,12 +1,24 @@
 # Images — build and publish the service images to GHCR.
-#   push to main:  :main and :sha-<short>
-#   tag vX.Y.Z:    :X.Y.Z, :X.Y and :latest (plus build provenance)
+#   workflow_call from publish-beta: :beta, :X.Y.Z-beta.N, :sha-<short>
+#   tag vX.Y.Z (stable): :X.Y.Z, :X.Y, :latest (plus provenance)
+#   tag vX.Y.Z-* (pre-release): :X.Y.Z-*, :sha-<short>
+#   push to main: :sha-<short> only
 name: Images
 
 on:
   push:
     branches: [main]
     tags: ['v*.*.*']
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Tag that triggered the build (e.g., v1.0.0-beta.1)'
+        required: true
+        type: string
+      flavor:
+        description: 'Image flavor: beta, prerelease, stable, or main'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -41,15 +54,46 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: meta
+      - name: Determine tags for beta flavor (from publish-beta)
+        if: inputs.flavor == 'beta'
+        id: meta_beta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
           tags: |
-            type=ref,event=branch
+            type=raw,value=beta
+            type=raw,value=${{ inputs.tag }}
             type=sha,format=short
+
+      - name: Determine tags for prerelease flavor (from tag push -beta/rc)
+        if: inputs.flavor == 'prerelease'
+        id: meta_prerelease
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
+          tags: |
+            type=raw,value=${{ inputs.tag }}
+            type=sha,format=short
+
+      - name: Determine tags for stable flavor (from tag push - stable)
+        if: inputs.flavor == 'stable'
+        id: meta_stable
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
+          tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Determine tags for main branch
+        if: inputs.flavor == 'main'
+        id: meta_main
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
+          tags: |
+            type=sha,format=short
 
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -57,12 +101,13 @@ jobs:
           context: .
           build-args: PKG=${{ matrix.service.pkg }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.meta_beta.outputs.tags }}${{ steps.meta_prerelease.outputs.tags }}${{ steps.meta_stable.outputs.tags }}${{ steps.meta_main.outputs.tags }}
+          labels: ${{ steps.meta_beta.outputs.labels }}${{ steps.meta_prerelease.outputs.labels }}${{ steps.meta_stable.outputs.labels }}${{ steps.meta_main.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service.name }}
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: inputs.flavor == 'stable'
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/weft-${{ matrix.service.name }}
           subject-digest: ${{ steps.build.outputs.digest }}

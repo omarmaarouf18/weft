@@ -1,0 +1,70 @@
+# Release Stable — manually triggered workflow to cut a stable release
+# when main is protected. Calls scripts/release.sh which fast-forwards
+# main to dev and pushes tags atomically. Runs in the 'release'
+# environment with omar as required reviewer.
+name: Release Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release Stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.event.inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Install tools
+        run: bash scripts/install-tools.sh >> "$GITHUB_ENV"
+
+      - name: Verify version format
+        run: |
+          v="${{ github.event.inputs.version }}"
+          if [[ ! "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version format: $v (expected vX.Y.Z)"
+            exit 1
+          fi
+
+      - name: Run release script
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          # scripts/release.sh does: pre-checks, tag repo + libs, atomic push main+tags
+          bash scripts/release.sh "$VERSION"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          # Extract CHANGELOG section for this version
+          awk -v v="## $VERSION" '$0 ~ "^"v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; }
+          gh release create "$VERSION" --title "weft $VERSION" --notes-file notes.md --verify-tag
+
+      - name: Call images workflow for stable images
+        uses: ./.github/workflows/images.yml
+        with:
+          tag: ${{ github.event.inputs.version }}
+          flavor: stable
