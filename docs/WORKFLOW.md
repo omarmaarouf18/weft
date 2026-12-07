@@ -57,8 +57,9 @@ What a version number promises is set by the [compatibility policy](COMPATIBILIT
   Fixed and Security.
 - **Backports:** `release/v1` is the maintenance branch for v1, created at the `v1.0.0` tag. A fix
   for a released version lands on `dev` first, is cherry-picked (`git cherry-pick -x`) onto
-  `release/v1`, and the patch release `v1.N.(P+1)` is tagged from there. Agents do not touch
-  `release/v1`; like `main`, it moves only through the release script. The script supports only
+  `release/v1`, and the patch release `v1.N.(P+1)` is tagged from there; `main` does not move for
+  it, and the next release from `dev` carries the same fix. Agents do not touch `release/v1`; like
+  `main`, it moves only through the release script. The script supports only
   releases from `dev` today; extending it is tracked in #29.
 
 ## Reports

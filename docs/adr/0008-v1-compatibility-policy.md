@@ -26,7 +26,7 @@ compile error.
    only one minor release after the first release that can read it. Adjacent v1 releases run side by
    side during a rolling upgrade.
 4. Deprecation is a `Deprecated:` notice (or the equivalent for its surface) with a replacement in the
-   same release, kept for at least one minor release; removal happens only in the next major version.
+   same release (unless the item is unsafe and has no successor), kept for at least one minor release; removal happens only in the next major version.
 5. The only exceptions are a security fix that cannot be made compatibly (CHANGELOG "Security") and a
    bug against the documentation.
 6. The latest v1 minor receives all fixes; after v2, the last v1 minor receives security and
@@ -37,7 +37,8 @@ compile error.
 
 Two items stay open on purpose and are marked in the policy: the fate of the legacy auth modes
 (#12) and the Go version floor (#27). Both MUST be decided before v1.0.0, because removing a
-legacy mode or changing the floor afterwards is governed by the rules above.
+legacy mode afterwards is a breaking change, and the Go floor afterwards is governed by whatever #27
+decides.
 
 ## Consequences
 - AGENTS.md rule 15, CONTRIBUTING.md and WORKFLOW.md point at the policy; "breaking in a minor" is

@@ -27,9 +27,11 @@ driver, runs a ready service, or talks to one.
   (#24); the promise on this page does not depend on it.
 - `examples/`, `ports/` and `tools/weft`'s templates are reference code, not modules consumers
   import. They are not versioned for compatibility (section 3).
-- **Before v1.0.0** (`v0.x`, including `v1.0.0-rc.N`) a minor release MAY break an exported API with a
-  CHANGELOG entry under "Breaking". From the first release candidate, only fixes land on the surface
-  in section 2 (the release-candidate process is #30). From `v1.0.0` this page applies in full.
+- **Before v1.0.0** (`v0.x` only) a minor release MAY break an exported API with a CHANGELOG entry
+  under "Breaking".
+- **From `v1.0.0-rc.1`** the surface in section 2 only gets fixes; a break needs the owner's decision
+  and a new release candidate (the release-candidate process is #30). From `v1.0.0` this page applies
+  in full.
 
 ## 2. What is covered
 
@@ -79,8 +81,9 @@ Consumers MUST build struct values with keyed fields and MUST NOT depend on the 
 of a struct we did not document as fixed. Unkeyed struct literals are not protected.
 
 **Deprecate:** add a paragraph that starts with `Deprecated:` to the identifier's doc comment. It
-names the replacement and the release that introduced the deprecation. Where a replacement exists,
-the old identifier keeps working and keeps its tests.
+names the replacement and the release that introduced the deprecation. The old identifier keeps
+working and keeps its tests. (A deprecation with no replacement is allowed only for something unsafe
+to use; section 5 says what the notice then contains.)
 
 ### 2.2 Environment variables
 
@@ -91,8 +94,8 @@ comment of the kit or a driver that reads it, plus the `NAME_FILE` convention an
 
 **Breaking:**
 - Removing or renaming a variable, or changing what it means.
-- Changing a default, or the value that selects a mode (for example `JWT_ALGORITHM` or
-  `EMAIL_PROVIDER`).
+- Changing a default, or the value that selects a mode (for example `EMAIL_PROVIDER`). The legacy
+  token mode `JWT_ALGORITHM=HS256` is the exception until #12 decides it (see the box in 2.5).
 - Making an optional variable required, or rejecting a value that was valid.
 - A new required variable outside dev. A service that starts today MUST still start tomorrow with
   the same environment.
@@ -112,10 +115,21 @@ and the new name are set, the new name wins and the start-up message says so.
 **Covered:** for `services/gateway`, `services/auth` and `services/notification`: paths, methods,
 the request and response bodies (field names, types, meaning), status codes for each documented
 condition, the authentication each route requires (Bearer token, certificate identity,
-`/internal/` routes), the error body shape (`error`, `code`, `request_id`) and the `code` values,
+`/internal/` routes; the shared `X-Gateway-Secret` and `X-Internal-Token` headers are the exception
+until #12 decides them, see the box in 2.5), the error body shape (`error`, `code`, `request_id`) and the `code` values,
 documented headers, query parameters, the WebSocket protocol of `/notifications/ws`, and the
 gateway's behaviour: route matching, `API_PREFIX`, header stripping, blocking `/internal/`, CORS and
 rate-limit responses. `/internal/` routes are covered for the services allowed to call them.
+
+Also covered, because deployments are built around them:
+- **Service identity** (ADR 0007): a service is identified by the first DNS SAN, else the CN, of its
+  verified client certificate; the gateway's certificate MUST match `GATEWAY_IDENTITY` (default
+  `gateway`); `s.ServicesOnly` and `BehindGateway` decide by that name. Changing the rule, or
+  accepting fewer certificates than today, breaks every deployment's certificates.
+- **Ports and probes:** the meaning of `PORT`, `GRPC_PORT` and `ADMIN_PORT`, which listener serves
+  `/healthz`, `/readyz` and `/metrics`, and what each probe answers and when (OPERATIONS.md).
+  Moving a probe to another port, or changing when `/readyz` fails during shutdown, breaks
+  orchestrator configuration.
 
 **Breaking:**
 - Removing a route, field, query parameter, or header, or renaming one.
@@ -145,7 +159,7 @@ consumer group, retries, and the dead-letter stream.
 **Breaking:**
 - Renaming a topic or removing one a consumer relies on.
 - Removing, renaming, or changing the type or meaning of a payload field.
-- Publishing the same event twice under a changed meaning.
+- Reusing a topic with a changed meaning.
 - Weakening the delivery guarantee (for example from at-least-once to at-most-once).
 
 **Not breaking:**
@@ -275,7 +289,10 @@ would notice it.
 - Anything unexported, anything in a package whose path contains `internal`, test files, and
   fixtures.
 - Identifiers and packages whose doc comment starts with `Experimental:`. Using one is opting out of
-  the promise; promoting it to stable is a minor release.
+  the promise; promoting it to stable is a minor release. Two limits keep this from becoming an
+  escape hatch: an `Experimental:` identifier MUST NOT appear in the signature or fields of a stable
+  one, and each is listed in the CHANGELOG when it is added. (Whether the marker is a doc comment or
+  an `x/` import path is for the owner to decide.)
 - `examples/`, `ports/`, `deploy/` (the compose stack is a development aid), and the files `weft new`
   generates. Generated code is yours once generated; how it follows kit changes is #54.
 - Behaviour that exists only when `APP_ENV=local|test`: in-memory stand-ins for missing drivers,
@@ -320,7 +337,8 @@ Neither exception covers a design change that only seems like a good idea. Those
 1. **Announce.** In a minor release, mark the item deprecated at the place section 2 names for its
    surface (a `Deprecated:` comment, a start-up warning, a response header, a docs entry), name the
    replacement, and add a "Deprecated" entry to the CHANGELOG. The replacement MUST exist in the same
-   release; a deprecation with no way to migrate is not allowed.
+   release. The one exception is something unsafe to use that has no successor: the notice then says
+   why and what to do instead, and the CHANGELOG entry says the same.
 2. **Keep working.** A deprecated item keeps its behaviour, its tests, and its documentation for the
    rest of v1. A patch release never deprecates anything.
 3. **Remove only in the next major.** Removal is a breaking change, so it happens in `v2.0.0` at the
@@ -334,18 +352,23 @@ Neither exception covers a design change that only seems like a good idea. Those
 - **Supported:** the latest v1 minor release receives all fixes. An older minor receives none, and
   does not need to: upgrading within v1 is safe by definition. When `v2.0.0` ships, the last v1
   minor continues to receive security and data-loss fixes for 12 months.
-- **Branches:** `dev` is the next minor release and `main` is the latest release (WORKFLOW.md). From
-  `v1.0.0` there is also a long-lived maintenance branch `release/v1`, created at the `v1.0.0` tag and
-  moved to each later v1 release tag. A fix for the released version lands on `dev` first, then is
-  cherry-picked (`git cherry-pick -x`) onto `release/v1`, which is tagged `v1.N.(P+1)` without waiting
-  for unreleased features on `dev`. After `v2.0.0`, `release/v1` is the only branch that receives v1
-  fixes. The release scripts today release only from `dev`; teaching them `release/v1` is part of
-  hardening release automation (#29).
+- **Branches:** `dev` is the next minor release and `main` is the latest release made from `dev`
+  (WORKFLOW.md). From `v1.0.0` there is also a long-lived maintenance branch `release/v1`, created at
+  the `v1.0.0` tag. A fix for the released version lands on `dev` first, then is cherry-picked
+  (`git cherry-pick -x`) onto `release/v1`, which is tagged `v1.N.(P+1)` without waiting for
+  unreleased features on `dev`. A patch cut from `release/v1` is a tag only: `main` does not move for
+  it, and the next release made from `dev` contains the same fix. When `dev` releases a new minor,
+  `release/v1` is brought up to that tag by merging it (no history rewrite). While `dev` holds nothing
+  but fixes, a patch may still be released from `dev` as today. After `v2.0.0`, `release/v1` is the
+  only branch that receives v1 fixes. The release scripts today release only from `dev`; teaching them
+  `release/v1` is part of hardening release automation (#29).
 - **Mixed versions:** two instances of adjacent v1 releases (`v1.N` and `v1.N+1`, or any two patches)
   MUST be able to run side by side against the same Redis, MongoDB and bus during a rolling upgrade.
   Events, tokens, pub/sub messages, keys and service-to-service calls interoperate in both directions.
   Rolling a release back by one is safe for the same reason (the two-step rule of 2.6). Tests of this
-  are #23.
+  are #23. Two instances more than one minor apart (`v1.N` and `v1.N+2`) are not promised to run side
+  by side, so this is not a skip-release rolling guarantee. A stop-the-world upgrade across several
+  minors is still safe, because every release reads what earlier ones wrote.
 - **Upgrade steps for a consumer:** `go get github.com/omarmaarouf18/weft/kit@v1.X.Y` and the same
   for each driver, rebuild, run the tests; read the CHANGELOG's "Deprecated" entries when planning.
   No code change is required.
@@ -364,7 +387,10 @@ An author or reviewer asks, for each change that touches a part in section 2:
 5. Does it come under an exception (section 4)? If so, say which and say it in the CHANGELOG.
 
 The CHANGELOG's headings from `v1.0.0` are Added, Changed, Deprecated, Fixed, Security. "Breaking" is
-used only for `v0.x` and for a major version. The compatibility check in CI (#13) enforces the Go API
+used only for `v0.x` and for a major version. "Changed" holds only what this page does not cover
+(dev-only behaviour, performance, message text), because a change to covered behaviour is breaking by
+definition. `.github/pull_request_template.md` and the issue briefs still say Breaking / Added /
+Fixed and are updated when the headings switch at `v1.0.0`. The compatibility check in CI (#13) enforces the Go API
 part of section 2.1 on every pull request; until it exists, review does.
 
 ## 8. Open items
@@ -376,7 +402,7 @@ part of section 2.1 on every pull request; until it exists, review does.
 | How capability interfaces grow without breaking drivers | 2.1 | **#10** |
 | Tagging of a multi-module repository | 1 | **#24** |
 | Exact list of metrics and log fields | 2.8 | **#22** |
-| Freeze of the HTTP, event and format contracts as golden tests | 2.3 to 2.7 | **#17** to **#21** |
+| Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
 | API-compatibility check in CI | 7 | **#13** |
 | Upgrade path of generated code | 3 | **#54** |
 | Release scripts for `release/v1` | 6 | **#29** |
