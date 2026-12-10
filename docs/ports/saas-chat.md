@@ -62,6 +62,8 @@ revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), sec
 - The port does not use `BehindGateway`: the reviewer console's backend calls the public chat
   routes (`/chat/ws`, `/chat/history`, `/chat/tickets/...`, `/chat/attachments/view`) directly,
   as it did with the original. Those routes authenticate the user or reviewer token instead.
+- Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-chat` (`.github/workflows/images.yml`).
+  saas-core's production compose pins a tag of it.
 - Database name: set `MONGO_DATABASE` (the original read `MONGO_INITDB_DATABASE`, default
   `chat_db`). Service URLs and other variables keep their names.
 - Attachments uploaded by the original service use its storage format and cannot be opened by the
