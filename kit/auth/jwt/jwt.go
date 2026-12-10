@@ -1,8 +1,8 @@
-// Package jwt issues and verifies HS256 access tokens with revocation of a
-// single token, a whole session, or every token of a user. Revocation
-// markers live in a kv.Store shared by every service (a driver's, such as
-// drivers/redis), and each session or user revocation is announced on a
-// pubsub.Publisher so long-lived connections can be closed.
+// Package jwt issues and verifies Ed25519 (EdDSA) access tokens with
+// revocation of a single token, a whole session, or every token of a user.
+// Revocation markers live in a kv.Store shared by every service (a
+// driver's, such as drivers/redis), and each session or user revocation is
+// announced on a pubsub.Publisher so long-lived connections can be closed.
 //
 // Revocation checks fail closed: if the store cannot be reached (after one
 // quick retry for a transient blip) the token is rejected.

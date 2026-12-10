@@ -8,10 +8,10 @@ import (
 	"strings"
 )
 
-// MinSecretBytes is the minimum length of a shared secret (test signing secret,
-// gateway configuration, service configuration) outside APP_ENV=local|test. It
-// matches `openssl rand -hex 32` (64 chars) with margin and the 32-character
-// floor in infrastructure/deploy/scripts/preflight.sh.
+// MinSecretBytes is the minimum length of a secret read with config.Env.Secret
+// or OptionalSecret (OTP_KEY, signing keys, a service's own secrets) outside
+// APP_ENV=local|test. It matches `openssl rand -hex 32` (64 chars) with
+// margin and the 32-character floor in infrastructure/deploy/scripts/preflight.sh.
 const MinSecretBytes = 32
 
 // placeholderMarkers are template or dev-default fragments that must never

@@ -1,5 +1,7 @@
 // Command gateway is the single public entry point. It routes by path prefix
 // to internal services, and on the way:
+//   - removes the X-Internal-Token and X-Gateway-Secret headers a client sent
+//     (weft no longer reads them, but a backend not yet on weft may)
 //   - sets X-Forwarded-For to the real client address (trusting it only
 //     from TRUSTED_PROXIES)
 //   - refuses /internal/ paths, which are for service-to-service calls only
@@ -77,6 +79,11 @@ func ParseRoutes(spec string) ([]Route, error) {
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i].Prefix) > len(out[j].Prefix) })
 	return out, nil
 }
+
+// strippedHeaders are the removed shared-secret headers (ADR 0010). The
+// gateway drops them from every client request so they can never be
+// forged through it.
+var strippedHeaders = [...]string{"X-Internal-Token", "X-Gateway-Secret"}
 
 func isInternal(path string) bool {
 	p := strings.ToLower(path)
@@ -196,6 +203,12 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
+			// weft removed these shared headers (ADR 0010), but a backend
+			// that is not on weft yet may still trust them: never pass on
+			// a client's copy.
+			for _, h := range strippedHeaders {
+				pr.Out.Header.Del(h)
+			}
 			pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("X-Forwarded-For"))
 			pr.Out.Header.Set("X-Forwarded-Prefix", g.prefix+rt.Prefix)
 			if id := httpx.RequestIDFrom(pr.In.Context()); id != "" {

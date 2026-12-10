@@ -1,6 +1,6 @@
 # 0007: Service identity from mutual-TLS certificates
 
-- Status: accepted
+- Status: accepted (amended by [0010](0010-remove-legacy-auth-modes.md))
 - Date: 2026-12-03
 
 ## Context
@@ -19,6 +19,8 @@ outside dev, so every caller already proved who it is during the handshake.
   (default `gateway`).
 - Outside dev a caller without a verified certificate is refused. The shared secrets remain for dev
   (no TLS) and for systems without service certificates (`auth.InternalOnly`, `auth.GatewayOnly`).
+  *Amended by [ADR 0010](0010-remove-legacy-auth-modes.md): the shared secrets are removed; dev uses
+  an explicit, dev-gated path for callers without a certificate.*
 
 ## Consequences
 Least privilege between services is expressed per route and enforced cryptographically; revoking a

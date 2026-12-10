@@ -13,7 +13,8 @@ import (
 type EnvOptions struct {
 	// HTTPClient fetches JWT_JWKS_URL; give it the service's mTLS settings.
 	HTTPClient *http.Client
-	// Header is sent with every JWKS fetch (for example the internal token).
+	// Header is sent with every JWKS fetch (optional; the fetch is
+	// authenticated by the HTTPClient's mTLS certificate).
 	Header http.Header
 	Logger *slog.Logger
 }

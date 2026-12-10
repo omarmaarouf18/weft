@@ -8,7 +8,6 @@ package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"slices"
@@ -44,10 +43,6 @@ func ClaimsFrom(ctx context.Context) *jwt.Claims {
 	return c
 }
 
-func equal(got, want string) bool {
-	return got != "" && want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
-}
-
 // ServiceOptions configures ServicesOnly.
 type ServiceOptions struct {
 	// Allow lists the services that may call (certificate names). Empty
@@ -58,22 +53,24 @@ type ServiceOptions struct {
 	// route for services must not be reachable through it, even if the
 	// gateway is compromised). A name in Allow wins.
 	Deny []string
-	// RequireCertificate refuses callers without a verified certificate.
-	// Set it outside dev.
-	RequireCertificate bool
+	// AllowWithoutCertificate lets callers without a verified certificate
+	// through, unnamed (ServiceFrom returns ""). It exists for dev, where
+	// services talk plain HTTP: set it only when config.Env.Dev() is true,
+	// as Service.ServicesOnly does. The zero value refuses such callers
+	// with 401, so a ServiceOptions built by hand fails closed.
+	AllowWithoutCertificate bool
 }
 
-// ServicesOnly lets only other services call: identified by their verified
-// client certificate (401 without one when RequireCertificate, 403 when the
-// name is not allowed). In dev, callers without TLS use the dev allow path.
-// The caller's name
+// ServicesOnly lets only other services call, identified by their verified
+// client certificate: 403 when the name is not allowed, 401 without a
+// certificate unless AllowWithoutCertificate (dev) is set. The caller's name
 // is available to the handler through ServiceFrom.
 func ServicesOnly(o ServiceOptions) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			name := tlsx.PeerName(r.TLS)
 			if name == "" {
-				if o.RequireCertificate {
+				if !o.AllowWithoutCertificate {
 					httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
 					return
 				}
@@ -102,8 +99,9 @@ type GatewayOptions struct {
 }
 
 // FromGateway lets public routes be reached only through the gateway: the
-// caller's verified certificate must name the gateway. In dev, callers
-// without certificates may use the dev allow path.
+// caller's verified certificate must name the gateway. A caller without a
+// certificate is refused when RequireCertificate is set (outside dev) and
+// let through otherwise (dev, plain HTTP).
 func FromGateway(o GatewayOptions) httpx.Middleware {
 	if o.Identity == "" {
 		o.Identity = "gateway"

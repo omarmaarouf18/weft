@@ -18,7 +18,9 @@ import (
 )
 
 // Keys is the key material of a Manager. Build it with NewSigningKeys (the
-// issuer), NewPublicKeys or NewRemoteKeys (services that only verify), or
+// issuer), or NewPublicKeys or NewRemoteKeys (services that only verify).
+// Every implementation accepts EdDSA only, so tokens with any other alg
+// (HS256 included) are rejected.
 //
 // With Ed25519 only the issuer holds a private key: a compromised service
 // can verify tokens but never mint one. Every key has an id ("kid") carried
@@ -219,7 +221,8 @@ type RemoteOptions struct {
 	// Client fetches it; use the service's mTLS client. Default: a client
 	// with a 5 s timeout and no TLS settings.
 	Client *http.Client
-	// Header is added to every fetch (for example the internal token).
+	// Header is added to every fetch (optional; the fetch is authenticated
+	// by the Client's mTLS certificate).
 	Header http.Header
 	// MaxAge: keys older than this are refreshed on the next verification
 	// (default 10 min). On a failed refresh the cached keys stay in use.

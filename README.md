@@ -81,8 +81,8 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `ratelimit` | Rate limits and failed-attempt lockouts, fail closed |
 | `auth/jwt` | Ed25519 access tokens with key ids, JWKS, rotation; sessions, tenants; revocation by token, session or user |
 | `auth` | Middleware: caller identity from certificates (`ServicesOnly`, `FromGateway`), end-user JWT with roles |
-| `svcclient` | Service-to-service HTTP: mTLS, internal token, request id and trace, retries, circuit breaker |
-| `grpcx` | gRPC server and client: mTLS, token, tracing, metrics, recovery, health, retries |
+| `svcclient` | Service-to-service HTTP: mTLS, request id and trace, retries, circuit breaker |
+| `grpcx` | gRPC server and client: mTLS and certificate identity, tracing, metrics, recovery, health, retries |
 | `ws` | WebSocket hub: rooms, per-user delivery, cross-instance fan-out, disconnect on revocation |
 | `obs` | Prometheus metrics (HTTP, gRPC, bus), OpenTelemetry propagation, liveness and readiness |
 | `httpx` | Middleware, safe errors, request ids, security-event auditor |

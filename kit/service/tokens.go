@@ -20,9 +20,8 @@ func (s *Service) HTTPClient() *http.Client {
 
 // TokenVerifier builds the verifier of end-user access tokens for a service
 // that does not issue them: keys from JWT_PUBLIC_KEYS or JWT_JWKS_URL
-// (fetched over mutual TLS; see
-// jwt.VerifierKeysFromEnv), revocation from s.KV, and revocation notices on
-// s.PubSub. Configuration problems are returned together with the rest of
+// (fetched over mutual TLS; see jwt.VerifierKeysFromEnv), revocation from
+// s.KV, and revocation notices on s.PubSub. Configuration problems are returned together with the rest of
 // s.Env's.
 func (s *Service) TokenVerifier() (*jwt.Manager, error) {
 	keys := jwt.VerifierKeysFromEnv(s.Env, jwt.EnvOptions{HTTPClient: s.HTTPClient(), Logger: s.Log})
@@ -36,11 +35,13 @@ func (s *Service) TokenVerifier() (*jwt.Manager, error) {
 // which the gateway never forwards). Callers are identified by their
 // verified certificate; allow names the services that may call, none means
 // any service of the internal CA except the gateway. Outside dev a caller
-// without a certificate is refused; in dev, callers without TLS may use the
-// dev allow path. The caller's name is auth.ServiceFrom(ctx).
+// without a certificate is refused (401). In dev (APP_ENV=local|test), where
+// services talk plain HTTP, a caller without a certificate is let through
+// unnamed; the gateway still never forwards /internal/ paths. The caller's
+// name is auth.ServiceFrom(ctx).
 func (s *Service) ServicesOnly(allow ...string) httpx.Middleware {
 	return auth.ServicesOnly(auth.ServiceOptions{
 		Allow: allow, Deny: []string{s.Config.GatewayIdentity},
-		RequireCertificate: !s.Config.Dev,
+		AllowWithoutCertificate: s.Config.Dev,
 	})
 }

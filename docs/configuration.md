@@ -30,6 +30,10 @@ drivers stop the service.
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
 
 Secrets (`*_SECRET`, `*_TOKEN`, keys) must be at least 32 bytes and not a placeholder outside dev.
+
+`JWT_SECRET`, `GATEWAY_SECRET` and `INTERNAL_SERVICE_TOKEN`, and `JWT_ALGORITHM` other than `EdDSA`,
+belonged to the legacy auth modes removed before v1 ([ADR 0010](adr/0010-remove-legacy-auth-modes.md)).
+A service that finds one set refuses to start, in dev too, and names the replacement.
 Service-specific settings are read in `setup` through `s.Env`, with the same rules.
 
 Outside dev every service needs a certificate from the internal CA whose first DNS SAN (or CN) is its
@@ -43,7 +47,6 @@ A service that verifies end-user tokens (`s.TokenVerifier()`) reads one of:
 |---|---|
 | `JWT_PUBLIC_KEYS` | `"kid:base64(public key),..."`: fixed Ed25519 keys, no network |
 | `JWT_JWKS_URL` | The issuer's key set (for example `https://auth:8080/internal/jwks`), fetched over mutual TLS, cached, refreshed when stale or when a token names a new key; https outside dev |
-| `JWT_SIGNING_KEYS` | Ed25519 signing keyring (issuer only) |
 
 `go run ./tools/weft keys` prints a new key pair in these formats.
 
@@ -90,7 +93,6 @@ Each driver reads its own variables; they apply only to services that use the dr
 |---|---|---|
 | `JWT_SIGNING_KEYS` | required outside dev | `"kid:base64(seed),..."` Ed25519 keys; the first signs, all verify; random per process in dev |
 | `OTP_KEY` | required outside dev | Keys the one-time-code hashes; random per process in dev |
-| `JWT_PUBLIC_KEYS` / `JWT_JWKS_URL` | Ed25519 verification keys |
 | `ACCESS_TTL` | `15m` | Access-token lifetime (5 min to 24 h) |
 | `REFRESH_TTL` | `720h` | Refresh-token lifetime |
 | `OTP_CHANNELS` | `email,phone` | Sign-in channels |

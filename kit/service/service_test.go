@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +146,38 @@ func TestProductionRefusesUnsafeConfig(t *testing.T) {
 	}
 	if strings.Contains(msg, "short") {
 		t.Error("error leaks the secret value")
+	}
+}
+
+// TestRemovedAuthSettingsAreRefused: the settings of the legacy auth modes
+// removed in v1 stop the service at start-up, in dev too, rather than being
+// ignored; the error names each variable but never its value.
+func TestRemovedAuthSettingsAreRefused(t *testing.T) {
+	const fake = "0123456789abcdef0123456789abcdef"
+	for _, name := range []string{"JWT_SECRET", "GATEWAY_SECRET", "INTERNAL_SERVICE_TOKEN"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", name: fake})), WithRegistry(obs.NewRegistry()))
+			if err == nil || !strings.Contains(err.Error(), name+" was removed") {
+				t.Fatalf("%s set: %v, want a start-up error naming it", name, err)
+			}
+			if strings.Contains(err.Error(), fake) {
+				t.Fatal("the error leaks the value")
+			}
+		})
+	}
+	for alg, refused := range map[string]bool{"HS256": true, "hs256": true, "RS256": true, "EdDSA": false, "eddsa": false} {
+		_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", "JWT_ALGORITHM": alg})), WithRegistry(obs.NewRegistry()))
+		if got := err != nil && strings.Contains(err.Error(), "JWT_ALGORITHM was removed"); got != refused {
+			t.Errorf("JWT_ALGORITHM=%s: refused=%v (%v), want %v", alg, got, err, refused)
+		}
+	}
+	// A value read from NAME_FILE counts as set.
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte(fake), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", "JWT_SECRET_FILE": path})), WithRegistry(obs.NewRegistry())); err == nil || !strings.Contains(err.Error(), "JWT_SECRET was removed") {
+		t.Fatalf("JWT_SECRET_FILE set: %v", err)
 	}
 }
 

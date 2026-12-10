@@ -44,10 +44,11 @@ If a doc and the code disagree, **stop and ask** rather than guessing which one 
    `tlsx.ClientConfig`). Only the gateway's public listener is exempt (`service.PublicListener`).
 4. **Callers are identified by their mTLS certificate** (ADR 0007): internal routes use
    `s.ServicesOnly(...)` with the narrowest allow list, public routes accept only the gateway's
-   certificate (`BehindGateway`). `/internal/` routes are never reachable through the gateway.
-   Shared auth headers are removed; dev may use only the certificate-free dev allow path.
+   certificate (`BehindGateway`). `/internal/` routes are never reachable through the gateway. The
+   shared `X-Gateway-Secret` / `X-Internal-Token` headers are removed (ADR 0010); only in dev do
+   `ServicesOnly` and `BehindGateway` let callers without a certificate through.
 5. **Only the token issuer holds a signing key** (ADR 0006). Services verify with public keys
-   (`s.TokenVerifier()`); never add a shared signing secret outside the explicit legacy mode.
+   (`s.TokenVerifier()`); never add a shared signing secret (the HS256 mode is removed, ADR 0010).
 6. **Errors to clients are sanitized** with `httpx.WriteSafeError`. No backend error text, stack, query
    or secret reaches a response or a log line unredacted.
 7. **Secrets never appear** in errors, logs, tests' fixtures that look real, or commits. Test secrets are

@@ -1,6 +1,6 @@
 # 0006: Ed25519 access tokens with key ids and rotation
 
-- Status: accepted (supersedes 0003)
+- Status: accepted (supersedes 0003; amended by [0010](0010-remove-legacy-auth-modes.md))
 - Date: 2026-12-03
 
 ## Context
@@ -19,7 +19,8 @@ without signing everyone out at once. The one-time-code hashes were keyed from t
 - One-time codes have their own key (`OTP_KEY`).
 - HS256 remains only as an explicit legacy mode (`JWT_ALGORITHM=HS256` with `JWT_SECRET`) for
   services that must verify tokens from an issuer that has not moved yet. `JWT_SECRET` alone never
-  selects it.
+  selects it. *Amended by [ADR 0010](0010-remove-legacy-auth-modes.md): the legacy mode is removed;
+  tokens are Ed25519 only.*
 
 ## Consequences
 A compromised service can no longer forge identities. Verifiers depend on the issuer's keys being

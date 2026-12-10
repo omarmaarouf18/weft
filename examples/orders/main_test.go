@@ -69,8 +69,11 @@ func TestOrdersEndToEnd(t *testing.T) {
 	}
 	req, _ := http.NewRequest("GET", srv.URL+"/orders/"+id, nil)
 	req.Header.Set("Authorization", "Bearer "+alice)
+	// In dev (APP_ENV=test) there is no TLS, so a direct call is allowed;
+	// outside dev BehindGateway requires the gateway's certificate (see
+	// kit/service TestServiceIdentityFromCertificates).
 	if r, _ := http.DefaultClient.Do(req); r.StatusCode != 200 {
-		t.Fatalf("request bypassing the gateway: %d, want 401", r.StatusCode)
+		t.Fatalf("direct call in dev: %d, want 200", r.StatusCode)
 	}
 	if resp, _ := do("GET", "/internal/orders/"+id, "", nil, nil); resp.StatusCode != 200 {
 		t.Fatalf("internal get: %d", resp.StatusCode)

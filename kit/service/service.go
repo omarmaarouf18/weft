@@ -122,8 +122,8 @@ func PublicListener() Option { return func(o *options) { o.public = true } }
 // BehindGateway declares that public traffic reaches this service only
 // through the API gateway: every route except /internal/ (guarded with
 // ServicesOnly instead) and the probes must come from the certificate named
-// GATEWAY_IDENTITY (default "gateway"). In dev, without TLS, direct calls
-// are allowed only for public routes and internal routes use ServicesOnly.
+// GATEWAY_IDENTITY (default "gateway"). In dev (APP_ENV=local|test),
+// without TLS, the service can also be called directly.
 func BehindGateway() Option { return func(o *options) { o.behindGW = true } }
 
 // WithLargeBodies lets requests under these path prefixes carry up to 10 MiB

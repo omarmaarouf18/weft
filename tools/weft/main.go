@@ -2,7 +2,7 @@
 //
 //	weft new service <name>    create services/<name> and wire it into compose and the gateway
 //	weft keys [kid]            print a new Ed25519 token key: JWT_SIGNING_KEYS (auth) and JWT_PUBLIC_KEYS
-//	weft secret                print a random 32-byte secret (OTP_KEY, service configuration, ...)
+//	weft secret                print a random 32-byte secret (OTP_KEY, other secrets, ...)
 //
 // Run it from the repository root (the directory with go.work).
 package main

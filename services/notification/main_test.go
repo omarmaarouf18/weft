@@ -16,8 +16,6 @@ import (
 	"github.com/omarmaarouf18/weft/kit/testutil"
 )
 
-const internalTok = "internal-token-internal-token-001"
-
 func TestInboxLivePushAndBus(t *testing.T) {
 	tk := testutil.NewTokens(t)
 	env := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": tk.PublicKeys}

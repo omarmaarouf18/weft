@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -60,7 +62,29 @@ func LoadConfig(name string, env *config.Env) Config {
 	if _, err := c.TLS.Mode(); err != nil {
 		env.Check(err)
 	}
+	checkRemoved(env)
 	return c
+}
+
+// checkRemoved refuses settings of the authentication modes removed in v1
+// (ADR 0010): a deployment that still sets one expects behaviour the kit no
+// longer has, so the service stops at start-up, in dev too, instead of
+// ignoring it. JWT_ALGORITHM is tolerated only as EdDSA, the one algorithm
+// left. Errors name the variable and its replacement, never the value.
+func checkRemoved(env *config.Env) {
+	removed := []struct{ name, instead string }{
+		{"JWT_SECRET", "tokens are Ed25519 only: JWT_SIGNING_KEYS on the issuer, JWT_PUBLIC_KEYS or JWT_JWKS_URL on verifiers"},
+		{"GATEWAY_SECRET", "the gateway is identified by its certificate (GATEWAY_IDENTITY)"},
+		{"INTERNAL_SERVICE_TOKEN", "services are identified by their certificates (ServicesOnly)"},
+	}
+	for _, v := range removed {
+		if env.String(v.name, "") != "" {
+			env.Check(fmt.Errorf("config: %s was removed in v1 (ADR 0010): %s", v.name, v.instead))
+		}
+	}
+	if alg := env.String("JWT_ALGORITHM", ""); alg != "" && !strings.EqualFold(alg, "EdDSA") {
+		env.Check(errors.New("config: JWT_ALGORITHM was removed in v1 (ADR 0010): tokens are Ed25519 only; unset it"))
+	}
 }
 
 // EnvName turns a service name into the prefix of its address variables:

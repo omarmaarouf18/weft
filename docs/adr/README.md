@@ -7,8 +7,9 @@
 | [0003](0003-hs256-shared-secret-jwt.md) | HS256 access tokens with a shared secret, verified in every service | superseded by 0006 |
 | [0004](0004-production-is-the-default.md) | Only APP_ENV=local/test relaxes security; everything else is production | accepted |
 | [0005](0005-stack-neutral-core-and-drivers.md) | The core holds capability interfaces with memory implementations; databases, caches and brokers are driver modules | accepted |
-| [0006](0006-ed25519-tokens-with-key-rotation.md) | Ed25519 tokens: only the issuer signs, services verify with public keys or JWKS, key ids for rotation | accepted |
-| [0007](0007-service-identity-from-certificates.md) | Services identify each other by their mTLS certificates; per-route allow lists replace the shared token | accepted |
+| [0006](0006-ed25519-tokens-with-key-rotation.md) | Ed25519 tokens: only the issuer signs, services verify with public keys or JWKS, key ids for rotation | accepted, amended by 0010 |
+| [0007](0007-service-identity-from-certificates.md) | Services identify each other by their mTLS certificates; per-route allow lists replace the shared token | accepted, amended by 0010 |
 | [0008](0008-v1-compatibility-policy.md) | What semver covers from v1.0.0, deprecation, supported versions and the `release/v1` branch (see [COMPATIBILITY](../COMPATIBILITY.md)) | accepted |
+| [0010](0010-remove-legacy-auth-modes.md) | Remove HS256 shared-secret tokens and the shared-header service auth before v1; dev keeps an explicit, dev-gated path | accepted |
 
 New ADRs copy `0000-template.md`.

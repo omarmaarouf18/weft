@@ -46,8 +46,6 @@ func (c *capture) code(t *testing.T, dest string) string {
 	return ""
 }
 
-const internalTok = "internal-token-internal-token-001"
-
 type harness struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -189,7 +187,7 @@ func TestPhoneAndInternalRevoke(t *testing.T) {
 		t.Fatalf("internal get: %d %v", st, u)
 	}
 	if st, _ := h.do("GET", "/internal/users/"+uid, "", nil); st != 200 {
-		t.Fatalf("internal route without token: %d", st)
+		t.Fatalf("internal route without a certificate in dev: %d, want 200", st)
 	}
 	if st, _ := h.do("POST", "/internal/users/"+uid+"/revoke", "", nil); st != 204 {
 		t.Fatalf("revoke: %d", st)
@@ -253,7 +251,7 @@ func TestTokensVerifyThroughJWKS(t *testing.T) {
 	h := newHarness(t)
 	access, _, userID := h.login("email", "jwks@example.com")
 
-	rk, err := jwt.NewRemoteKeys(jwt.RemoteOptions{URL: h.srv.URL + "/internal/jwks", Header: nil})
+	rk, err := jwt.NewRemoteKeys(jwt.RemoteOptions{URL: h.srv.URL + "/internal/jwks"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,9 +266,9 @@ func TestTokensVerifyThroughJWKS(t *testing.T) {
 	if _, err := verifier.Issue(jwt.Subject{UserID: "x"}); !errors.Is(err, jwt.ErrCannotSign) {
 		t.Fatalf("a verifier must not be able to sign: %v", err)
 	}
-	// Dev internal routes use the certificate-free allow path; the public route is always open.
+	// In dev (no TLS) internal routes let callers without a certificate through; the public route is always open.
 	if st, _ := h.do("GET", "/internal/jwks", "", nil); st != http.StatusOK {
-		t.Fatalf("/internal/jwks without the token: %d", st)
+		t.Fatalf("/internal/jwks without a certificate in dev: %d, want 200", st)
 	}
 	if st, out := h.do("GET", "/auth/.well-known/jwks.json", "", nil); st != 200 || len(out["keys"].([]any)) != 1 {
 		t.Fatalf("public JWKS: %d %v", st, out)

@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -65,6 +67,60 @@ func TestRequireUser(t *testing.T) {
 	}
 }
 
+// withPeer makes the request look as if it arrived over mTLS with a verified
+// client certificate named name.
+func withPeer(name string) func(*http.Request) {
+	return func(r *http.Request) {
+		r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{DNSNames: []string{name}}}}}
+	}
+}
+
+func serve(h http.Handler, hdr map[string]string, mods ...func(*http.Request)) int {
+	r := httptest.NewRequest(http.MethodGet, "/internal/x", nil)
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	for _, m := range mods {
+		m(r)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+// The removed shared headers, sent by a client that still believes in them.
+var legacyHeaders = map[string]string{"X-Internal-Token": "0123456789abcdef0123456789abcdef", "X-Gateway-Secret": "0123456789abcdef0123456789abcdef"}
+
+func TestServicesOnlyFailsClosedByDefault(t *testing.T) {
+	var caller string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { caller = ServiceFrom(r.Context()) })
+
+	def := ServicesOnly(ServiceOptions{})(h)
+	if got := serve(def, nil); got != 401 {
+		t.Fatalf("zero options, no certificate: %d, want 401", got)
+	}
+	if got := serve(def, legacyHeaders); got != 401 {
+		t.Fatalf("zero options, legacy shared headers: %d, want 401 (the headers mean nothing)", got)
+	}
+	if got := serve(def, nil, withPeer("orders")); got != 200 || caller != "orders" {
+		t.Fatalf("verified certificate: %d caller=%q, want 200 orders", got, caller)
+	}
+
+	dev := ServicesOnly(ServiceOptions{AllowWithoutCertificate: true})(h)
+	if got := serve(dev, nil); got != 200 || caller != "" {
+		t.Fatalf("dev without certificate: %d caller=%q, want 200 unnamed", got, caller)
+	}
+
+	listed := ServicesOnly(ServiceOptions{Allow: []string{"billing"}, Deny: []string{"gateway"}})(h)
+	if got := serve(listed, nil, withPeer("orders")); got != 403 {
+		t.Fatalf("name not in Allow: %d, want 403", got)
+	}
+	open := ServicesOnly(ServiceOptions{Deny: []string{"gateway"}})(h)
+	if got := serve(open, nil, withPeer("gateway")); got != 403 {
+		t.Fatalf("denied gateway: %d, want 403", got)
+	}
+}
+
 func TestFromGatewayWithoutCertificates(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
 	dev := FromGateway(GatewayOptions{Skip: []string{"/internal/"}})(ok)
@@ -77,5 +133,8 @@ func TestFromGatewayWithoutCertificates(t *testing.T) {
 	prod := FromGateway(GatewayOptions{RequireCertificate: true})(ok)
 	if do(prod, "/x", nil).Code != 401 {
 		t.Fatal("outside dev a certificate is required")
+	}
+	if do(prod, "/x", legacyHeaders).Code != 401 {
+		t.Fatal("outside dev the legacy shared headers must not stand in for a certificate")
 	}
 }
