@@ -42,6 +42,28 @@ Capabilities land on the service: `s.Bus`, `s.KV`, `s.PubSub`, `s.Limits`. `s.Pr
 the driver behind one. Two drivers offering the same capability is a start-up error, never a silent
 override.
 
+### How capabilities grow
+
+The exported `service.Driver` interface and existing capability interfaces (`bus.Bus`, `kv.Store`,
+`pubsub.PubSub`, `ratelimit.Store`) are stable contracts: kit will not add methods to them during v1.x.
+A new behavior that extends an existing capability is a separate optional interface. A driver may
+implement it without changing its existing interface implementation, and callers discover it with a
+type assertion. Optional interfaces are supported only when the concrete driver provides them; callers
+must handle the interface being absent.
+
+The kit instruments `s.Bus`, so bus optional interfaces must be asserted on the implementation returned
+by `bus.Unwrap(s.Bus)`, not on `s.Bus` itself. `bus.Unwrap` removes the kit's instrumentation wrapper
+and otherwise returns the bus unchanged. `s.KV`, `s.PubSub`, and `s.Limits` are not wrapped, so callers
+may assert their optional interfaces directly on those values.
+
+A genuinely new top-level capability adds a field to `service.Capabilities` and `service.Service`,
+with the corresponding handling in `Service.Provide`. New configuration may also add fields to
+`service.Config`. These are additive exported-struct changes; consumers must use keyed struct literals
+and must not depend on the exact set of fields. Existing `Service` fields are not renamed or removed
+in v1.x. New capabilities remain optional unless a caller or service explicitly checks for them.
+
+See [ADR 0009](adr/0009-extensible-driver-contracts.md) for the compatibility decision and its limits.
+
 ### When no driver provides a capability
 
 | | Dev (`APP_ENV=local\|test`) | Production |

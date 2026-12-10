@@ -64,9 +64,9 @@ of that module inside v1.
 - Removing or renaming an exported identifier, or moving it to another package.
 - Changing a signature: a parameter, a result, a type parameter, a receiver, an option's type.
 - Adding a method to an exported interface, because every implementation outside the repository stops
-  compiling. This matters most for the capability interfaces (`bus.Bus`, `kv.Store`,
-  `pubsub.PubSub`, `ratelimit.Store`) that drivers implement. How the interfaces grow without
-  breaking drivers is decided in #10.
+  compiling. This applies to `service.Driver` and the capability interfaces (`bus.Bus`, `kv.Store`,
+  `pubsub.PubSub`, `ratelimit.Store`) that drivers implement. They remain unchanged throughout v1.x;
+  see [How capabilities grow](drivers.md#how-capabilities-grow) and [ADR 0009](adr/0009-extensible-driver-contracts.md).
 - Removing a field from an exported struct, changing its type, or adding a field that makes a
   comparable struct non-comparable.
 - Changing documented behaviour: a different error, a different default, a different order of
