@@ -334,7 +334,7 @@ func TestSocketAuthentication(t *testing.T) {
 func TestTicketLifecycle(t *testing.T) {
 	e := newEnv(t)
 	cust := e.token("cust")
-	if st, _, _ := e.do("POST", "/chat/tickets", map[string]string{"context_id": "bad id!"}, "Authorization", "Bearer "+cust); st != 400 {
+	if st, _, _ := e.do("POST", "/chat/tickets", map[string]string{"context_id": "bad\x00id"}, "Authorization", "Bearer "+cust); st != 400 {
 		t.Fatalf("bad context: %d", st)
 	}
 	st, tk, _ := e.do("POST", "/chat/tickets", map[string]string{"context_id": "job:j1"}, "Authorization", "Bearer "+cust)
