@@ -64,17 +64,27 @@ jobs:
       - name: Run the gate (make check)
         run: bash scripts/gate.sh
 
+      # main and the tag namespaces are protected by rulesets that the weft GitHub
+      # App bypasses, so the push uses a short-lived installation token for it.
+      # Workflows: write is needed because the fast-forward of main carries
+      # changes under .github/workflows. The token is minted after the gate
+      # (installation tokens last one hour), limited to this repository, and
+      # revoked when the job ends.
+      - name: Create the GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WEFT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Release (fast-forward main and push tags)
         env:
           VERSION: ${{ inputs.version }}
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           set -euo pipefail
-          if [ -z "${RELEASE_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is required: it carries the ruleset bypass for the tag push"
-            exit 1
-          fi
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           bash scripts/release.sh "$VERSION"
 
