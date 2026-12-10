@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"mime"
@@ -98,6 +100,7 @@ func (f *fakes) notify(w http.ResponseWriter, r *http.Request) {
 
 type env struct {
 	t     *testing.T
+	h     http.Handler
 	srv   *httptest.Server
 	store *memStore
 	f     *fakes
@@ -132,10 +135,11 @@ func newEnv(t *testing.T) *env {
 	if err := wire(s, deps{store: st, files: files}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(s.Handler())
+	h := s.Handler()
+	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	m, _ := jwt.New(jwt.Options{Keys: sk, Dev: true})
-	return &env{t: t, srv: srv, store: st, f: f, jwt: m}
+	return &env{t: t, h: h, srv: srv, store: st, f: f, jwt: m}
 }
 
 func (e *env) token(userID string) string {
@@ -257,9 +261,10 @@ func TestJobChatEndToEnd(t *testing.T) {
 		t.Fatalf("history: %+v", hist)
 	}
 
-	// Courier location fan-out (dev certificate-free allow path).
+	// Courier location fan-out. In dev (no TLS) an unnamed caller passes;
+	// which certificates may call is pinned by TestCallerCertificates.
 	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 30.0, "longitude": 31.2, "employee_id": "courier"}); st != 200 {
-		t.Fatalf("location without internal token: %d", st)
+		t.Fatalf("location from an unnamed caller in dev: %d", st)
 	}
 	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "user:x", "latitude": 1, "longitude": 1, "employee_id": "c"}); st != 400 {
 		t.Fatalf("bad channel: %d", st)
@@ -350,7 +355,7 @@ func TestTicketLifecycle(t *testing.T) {
 
 	admin := []string{"X-Reviewer-Token", reviewerTok}
 	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Reviewer-Token", reviewerTok); st != 200 {
-		t.Fatalf("admin without internal token: %d", st)
+		t.Fatalf("admin from an unnamed caller in dev: %d", st)
 	}
 	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Reviewer-Token", "wrong"); st != 401 {
 		t.Fatalf("admin with a bad reviewer token: %d", st)
@@ -536,6 +541,51 @@ func TestTicketBadTokenStatus(t *testing.T) {
 		}
 		if _, ok := body["error"]; !ok {
 			t.Errorf("%s %s: no error field in %v", c.method, c.path, body)
+		}
+	}
+}
+
+// TestCallerCertificates pins who may call the admin and internal routes:
+// each route accepts only its saas-core caller's certificate, and
+// api-gateway (whatever it forwards from the internet) reaches none of them.
+// The request carries a verified certificate as the TLS listener would
+// present it; outside dev an unnamed caller is refused before this (kit).
+func TestCallerCertificates(t *testing.T) {
+	e := newEnv(t)
+	call := func(method, path, caller string) int {
+		var body io.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader("{}")
+		}
+		r := httptest.NewRequest(method, path, body)
+		r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{DNSNames: []string{caller}}}}}
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w.Code
+	}
+	routes := []struct {
+		method, path, allowed string
+	}{
+		{"GET", "/chat/admin/tickets", "reviewer-console"},
+		{"GET", "/admin/tickets", "reviewer-console"},
+		{"POST", "/chat/admin/tickets/accept", "reviewer-console"},
+		{"POST", "/chat/admin/tickets/resolve", "reviewer-console"},
+		{"POST", "/chat/internal/broadcast-location", "user-service"},
+		{"GET", "/chat/internal/overview-stats", "user-service"},
+		{"GET", "/chat/internal/admin-audit", "auth-service"},
+	}
+	for _, rt := range routes {
+		for _, caller := range []string{"api-gateway", "gateway", "chat-service", "notification-service", "reviewer-console", "user-service", "auth-service"} {
+			got := call(rt.method, rt.path, caller)
+			if caller == rt.allowed {
+				if got == http.StatusForbidden || got == http.StatusUnauthorized && rt.allowed != "reviewer-console" {
+					t.Errorf("%s %s from %s: %d, want it let through", rt.method, rt.path, caller, got)
+				}
+				continue
+			}
+			if got != http.StatusForbidden {
+				t.Errorf("%s %s from %s: %d, want 403", rt.method, rt.path, caller, got)
+			}
 		}
 	}
 }

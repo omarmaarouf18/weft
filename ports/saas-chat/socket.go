@@ -246,8 +246,8 @@ func (c *Chat) History(w http.ResponseWriter, r *http.Request) {
 var broadcastChannel = regexp.MustCompile(`^(job|fleet):[a-zA-Z0-9_\-]{1,128}$`)
 
 // BroadcastLocation serves POST /chat/internal/broadcast-location (called by
-// user-service with the internal token): a live courier position, fanned out
-// and not stored.
+// user-service, identified by its certificate): a live courier position,
+// fanned out and not stored.
 func (c *Chat) BroadcastLocation(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Channel    string  `json:"channel"`

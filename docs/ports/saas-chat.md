@@ -17,7 +17,7 @@ Code: [`ports/saas-chat`](../../ports/saas-chat). Original: `saas-core/services/
 What moved to the kit: the WebSocket hub and its Redis fan-out (`kit/ws`), configuration and
 fail-fast validation (`kit/service`, `kit/config`), mTLS servers and clients (`kit/tlsx`,
 `kit/svcclient`), retries and circuit breakers (`kit/resilience`), JWT verification and
-revocation (`kit/auth/jwt`), internal-token checks (`kit/auth`), security events
+revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), security events
 (`httpx.Auditor`), probes, metrics and graceful shutdown.
 
 ## Contract kept
@@ -46,11 +46,22 @@ revocation (`kit/auth/jwt`), internal-token checks (`kit/auth`), security events
 | Attachment links are HMAC-signed by the service | The kit storage (from elmetr) has no signed URLs; signing is 60 lines in `attachments.go`, keyed by `ATTACHMENT_SIGNING_SECRET`. |
 | Allowed origins come only from `ALLOWED_ORIGIN` | The original always allowed `http://localhost:3000` and `https://kyc.logiclinkeg.tech` in code, and accepted `*`. Put those origins in the variable. |
 | Revoked users are dropped by event, not by polling | The original checked Redis for every connection on each ping. `kit/ws` closes connections when auth publishes `ACCOUNT_SUSPENDED` / `SESSION_REVOKED`, at once and on every instance. |
-| Internal routes answer 401 without the token | The original answered 403 on some of them. |
+| Internal and admin routes check the caller's certificate, not a shared token | ADR 0010 removed `INTERNAL_SERVICE_TOKEN`. Each route allows one saas-core certificate: `reviewer-console` for `/chat/admin/*`, `user-service` for `broadcast-location` and `overview-stats`, `auth-service` for `admin-audit`. Any other certificate, `api-gateway` included, gets 403, and a request without one 401. |
+| User tokens are Ed25519 only | The port verifies EdDSA tokens with `JWT_PUBLIC_KEYS` (or `JWT_JWKS_URL`). saas-core's auth-service must sign with Ed25519 before the switch; HS256 tokens are refused. |
 | Frames are sent one per WebSocket message | The original sometimes joined queued messages with `\n` in one frame. Clients that split on newlines still work. |
 
 ## Migration notes
 
+- Tokens: auth-service signs with `JWT_SIGNING_KEYS` (Ed25519, `kid:base64(seed)`), the port gets
+  the public halves in `JWT_PUBLIC_KEYS`. `JWT_SECRET`, `INTERNAL_SERVICE_TOKEN` and a non-EdDSA
+  `JWT_ALGORITHM` stop the port at startup, so blank them for it.
+- Certificates: set `GATEWAY_IDENTITY=api-gateway` (saas-core's gateway certificate name). The
+  port's own calls to auth, user and notification use the `chat-service` certificate and no
+  internal token, so those services must accept that certificate on `/auth/user`,
+  `/auth/reviewer/verify`, `/users/jobs/get` and `/notifications/send`.
+- The port does not use `BehindGateway`: the reviewer console's backend calls the public chat
+  routes (`/chat/ws`, `/chat/history`, `/chat/tickets/...`, `/chat/attachments/view`) directly,
+  as it did with the original. Those routes authenticate the user or reviewer token instead.
 - Database name: set `MONGO_DATABASE` (the original read `MONGO_INITDB_DATABASE`, default
   `chat_db`). Service URLs and other variables keep their names.
 - Attachments uploaded by the original service use its storage format and cannot be opened by the
@@ -98,6 +109,9 @@ flutter run --flavor customer --dart-define=APP_CLIENT=customer \
 The overlay sets `ALLOWED_ORIGIN` to the local clients' origins (`WEFT_CHAT_ORIGINS` overrides it),
 because the kit matches origins exactly and staging's `*` would refuse the app's
 `Origin: http://localhost:3000`.
+The overlay verifies Ed25519 tokens with `JWT_PUBLIC_KEYS` from `.env.staging`, blanks the
+removed `JWT_SECRET` and `INTERNAL_SERVICE_TOKEN` the base file passes, and sets
+`GATEWAY_IDENTITY=api-gateway`. It needs a saas-core checkout whose auth-service signs Ed25519.
 The overlay keeps the database (`MONGO_DATABASE` = the old `MONGO_INITDB_DATABASE`) and uses a
 new attachments volume.
 

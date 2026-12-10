@@ -60,5 +60,7 @@ layout.
   before `v1.0.0` (minor bump and a CHANGELOG "Breaking" entry). The removed modes are not part of the
   v1 compatibility surface.
 - A deployment that still sets a removed variable fails at start-up with a message naming it.
-- `ports/saas-chat` builds against Ed25519 tokens and `ServicesOnly`. Its staging deployment against
-  saas-core still needs an Ed25519 issuer and agreed certificate names; that is open with the owner.
+- `ports/saas-chat` verifies Ed25519 tokens and allows each internal and admin route one saas-core
+  certificate (`reviewer-console`, `user-service`, `auth-service`). Running it against saas-core needs
+  saas-core's auth-service to sign Ed25519 and its services to accept the `chat-service` certificate
+  in place of the internal token (see `docs/ports/saas-chat.md`).
