@@ -402,7 +402,7 @@ part of section 2.1 on every pull request; until it exists, review does.
 |---|---|---|
 | Fate of the legacy auth modes (HS256, shared headers) | 2.5 | open, **#12** |
 | Go version floor for the library modules | 3 | open, **#27** |
-| How capability interfaces grow without breaking drivers | 2.1 | **#10** |
+| How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |
 | Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
