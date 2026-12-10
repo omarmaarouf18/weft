@@ -28,7 +28,11 @@ func Instrument(b Bus, r *obs.Registry, service string) Bus {
 	}
 }
 
-// Unwrap returns the bus Instrument wrapped, or b itself.
+// Unwrap returns the implementation wrapped by Instrument, or b itself. Use
+// it before asserting optional interfaces: the instrumentation wrapper only
+// promises to expose Bus, not additional interfaces implemented by b. Calls
+// made on the returned value bypass the instrumentation and are not counted
+// in the bus_* metrics, so keep Publish and Subscribe on the wrapped bus.
 func Unwrap(b Bus) Bus {
 	if i, ok := b.(*instrumented); ok {
 		return i.Bus
