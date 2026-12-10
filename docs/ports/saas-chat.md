@@ -48,6 +48,7 @@ revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), sec
 | Revoked users are dropped by event, not by polling | The original checked Redis for every connection on each ping. `kit/ws` closes connections when auth publishes `ACCOUNT_SUSPENDED` / `SESSION_REVOKED`, at once and on every instance. |
 | Internal and admin routes check the caller's certificate, not a shared token | ADR 0010 removed `INTERNAL_SERVICE_TOKEN`. Each route allows one saas-core certificate: `reviewer-console` for `/chat/admin/*`, `user-service` for `broadcast-location` and `overview-stats`, `auth-service` for `admin-audit`. Any other certificate, `api-gateway` included, gets 403, and a request without one 401. |
 | User tokens are Ed25519 only | The port verifies EdDSA tokens with `JWT_PUBLIC_KEYS` (or `JWT_JWKS_URL`). saas-core's auth-service must sign with Ed25519 before the switch; HS256 tokens are refused. |
+| A ticket's `context_id` is free text (#77) | The original accepted only `^[a-zA-Z0-9_\-.:]{1,64}$`, but the saas-core app sends the subject and description there (`Job #<id> - <subject>: <description>`), so every ticket from the app got 400 `invalid_context_id`, in production since 2026-10-29. Now: up to 1000 characters, line breaks and tabs become spaces, other control characters and invalid UTF-8 are still refused. |
 | Frames are sent one per WebSocket message | The original sometimes joined queued messages with `\n` in one frame. Clients that split on newlines still work. |
 
 ## Migration notes
