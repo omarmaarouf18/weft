@@ -56,7 +56,7 @@ type Auth struct {
 	lockout *ratelimit.AuthRateLimiter
 	log     *slog.Logger
 	svc     *service.Service
-	// signing is the Ed25519 key set behind /jwks; nil in legacy HS256 mode.
+	// signing is the Ed25519 key set behind /jwks.
 	signing *jwt.SigningKeys
 }
 

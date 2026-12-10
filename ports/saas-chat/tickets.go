@@ -119,8 +119,8 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: int(total), Page: int(p.Page), Limit: int(p.Limit)})
 }
 
-// reviewer authenticates the console's reviewer token (the internal token is
-// checked by middleware first).
+// reviewer authenticates the console's reviewer token (the console's
+// certificate is checked by middleware first).
 func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request) (Caller, bool) {
 	c, err := t.chat.identity.Reviewer(r.Context(), tokenFrom(r))
 	if errors.Is(err, errUnavailable) {

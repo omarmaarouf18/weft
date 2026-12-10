@@ -7,9 +7,9 @@
 //	GET  /auth/me            Bearer                                               -> user
 //	GET  /auth/.well-known/jwks.json                                              -> public keys (JWKS)
 //	GET  /internal/jwks                       (services)                          -> public keys (JWKS)
-//	GET  /internal/users/{id}                 (X-Internal-Token)                  -> user
-//	POST /internal/users/{id}/revoke          (X-Internal-Token)                  -> 204, signs the user out everywhere
-//	POST /internal/users/{id}/role {"role"}   (X-Internal-Token)                  -> 204
+//	GET  /internal/users/{id}                 (service certificate)               -> user
+//	POST /internal/users/{id}/revoke          (service certificate)               -> 204, signs the user out everywhere
+//	POST /internal/users/{id}/role {"role"}   (service certificate)               -> 204
 //
 // Events: "users.created" {user_id, email, phone} when a user signs in for
 // the first time.
@@ -19,7 +19,6 @@
 //	JWT_SIGNING_KEYS         "kid:base64(seed),..." Ed25519 keys, the first signs (generate: weft keys);
 //	                         other services verify with the public halves (JWT_PUBLIC_KEYS or
 //	                         JWT_JWKS_URL pointing at /internal/jwks). Random per process in dev.
-//	JWT_ALGORITHM            EdDSA (default) | HS256 (legacy, with JWT_SECRET)
 //	OTP_KEY                  keys the one-time-code hashes (32+ bytes; random per process in dev)
 //	ACCESS_TTL               access token lifetime (default 15m)
 //	REFRESH_TTL              refresh token lifetime (default 720h)

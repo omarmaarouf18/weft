@@ -1,18 +1,17 @@
 // Package grpcx builds gRPC servers and clients that follow the same rules
-// as the HTTP side: mutual TLS outside dev, the internal service token,
+// as the HTTP side: mutual TLS outside dev and certificate service identity,
 // request-id and trace propagation, panic recovery, metrics, and a standard
 // health service.
 //
-//	srv := grpcx.NewServer(grpcx.ServerOptions{Service: "orders", TLS: tlsCfg, InternalToken: tok})
+//	srv := grpcx.NewServer(grpcx.ServerOptions{Service: "orders", TLS: tlsCfg})
 //	pb.RegisterOrdersServer(srv.Server, impl)
 //
-//	conn, _ := grpcx.Dial("orders:9090", grpcx.ClientOptions{TLS: clientTLS, InternalToken: tok})
+//	conn, _ := grpcx.Dial("orders:9090", grpcx.ClientOptions{TLS: clientTLS})
 //	client := pb.NewOrdersClient(conn)
 package grpcx
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -42,9 +41,8 @@ import (
 )
 
 const (
-	mdInternalToken = "x-internal-token"
-	mdRequestID     = "x-request-id"
-	tracerName      = "github.com/omarmaarouf18/weft/kit/grpcx"
+	mdRequestID = "x-request-id"
+	tracerName  = "github.com/omarmaarouf18/weft/kit/grpcx"
 )
 
 // ServerOptions configures NewServer.
@@ -60,13 +58,9 @@ type ServerOptions struct {
 	// RequireCertificate refuses peers without a verified client
 	// certificate (outside dev).
 	RequireCertificate bool
-	// InternalToken, when set, is required in the x-internal-token metadata
-	// of calls from peers without a certificate (dev). The health service is
-	// always open.
-	InternalToken string
-	Logger        *slog.Logger
-	Registry      *obs.Registry
-	Extra         []grpc.ServerOption
+	Logger             *slog.Logger
+	Registry           *obs.Registry
+	Extra              []grpc.ServerOption
 }
 
 // Server is a grpc.Server plus its health service.
@@ -128,14 +122,6 @@ func (ic *interceptors) authorize(ctx context.Context, method string) error {
 		return status.Error(grpccodes.PermissionDenied, "permission denied")
 	}
 	if ic.o.RequireCertificate {
-		return status.Error(grpccodes.Unauthenticated, "unauthenticated")
-	}
-	if ic.o.InternalToken == "" {
-		return nil
-	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	got := first(md, mdInternalToken)
-	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(ic.o.InternalToken)) != 1 {
 		return status.Error(grpccodes.Unauthenticated, "unauthenticated")
 	}
 	return nil
@@ -212,8 +198,6 @@ func (ic *interceptors) stream(srv any, ss grpc.ServerStream, info *grpc.StreamS
 type ClientOptions struct {
 	// TLS from tlsx.ClientConfig; nil dials plaintext (dev only).
 	TLS *tls.Config
-	// InternalToken is attached to every call.
-	InternalToken string
 	// DefaultTimeout applies to unary calls whose context has no deadline
 	// (default 10s).
 	DefaultTimeout time.Duration
@@ -262,9 +246,6 @@ func outgoing(ctx context.Context, method string, o ClientOptions) (context.Cont
 		md = md.Copy()
 	}
 	otel.GetTextMapPropagator().Inject(ctx, mdCarrier(md))
-	if o.InternalToken != "" {
-		md.Set(mdInternalToken, o.InternalToken)
-	}
 	if id := httpx.RequestIDFrom(ctx); id != "" {
 		md.Set(mdRequestID, id)
 	}

@@ -26,9 +26,19 @@ services:
       # The original service read MONGO_INITDB_DATABASE; the kit reads
       # MONGO_DATABASE. Same database, so existing tickets and history stay.
       MONGO_DATABASE: ${MONGO_INITDB_DATABASE}
-      # saas-core's auth-service signs HS256 with the shared JWT_SECRET; the
-      # port verifies those tokens in weft's explicit legacy mode.
-      JWT_ALGORITHM: HS256
+      # Ed25519 only (ADR 0010): the port verifies with the public half of
+      # the auth-service's JWT_SIGNING_KEYS, in the format kid:base64(pub).
+      # saas-core's staging_up.sh writes both into .env.staging.
+      JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?saas-core must issue Ed25519 tokens: set JWT_PUBLIC_KEYS}
+      # The kit refuses to start while the removed shared secrets are set, and
+      # the base file passes them to the old service. Blank them here: callers
+      # are identified by their mTLS certificates instead.
+      JWT_SECRET: ""
+      INTERNAL_SERVICE_TOKEN: ""
+      # saas-core's gateway certificate is named api-gateway, not the kit's
+      # default "gateway". ServicesOnly refuses it on /chat/admin and
+      # /chat/internal whatever the allow list says.
+      GATEWAY_IDENTITY: api-gateway
       STORAGE_BASE_DIR: /home/nonroot/attachments
       TLS_CERT_PATH: /certs/chat-service.crt
       TLS_KEY_PATH: /certs/chat-service.key

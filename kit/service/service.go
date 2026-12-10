@@ -122,8 +122,8 @@ func PublicListener() Option { return func(o *options) { o.public = true } }
 // BehindGateway declares that public traffic reaches this service only
 // through the API gateway: every route except /internal/ (guarded with
 // ServicesOnly instead) and the probes must come from the certificate named
-// GATEWAY_IDENTITY (default "gateway"). In dev, without TLS, GATEWAY_SECRET
-// is checked when set, else the service can be called directly.
+// GATEWAY_IDENTITY (default "gateway"). In dev (APP_ENV=local|test),
+// without TLS, the service can also be called directly.
 func BehindGateway() Option { return func(o *options) { o.behindGW = true } }
 
 // WithLargeBodies lets requests under these path prefixes carry up to 10 MiB
@@ -183,7 +183,7 @@ func New(name string, opts ...Option) (*Service, error) {
 	if o.behindGW {
 		s.middleware = append(s.middleware, auth.FromGateway(auth.GatewayOptions{
 			Identity: cfg.GatewayIdentity, RequireCertificate: !cfg.Dev,
-			Secret: cfg.GatewaySecret, Skip: []string{"/internal/"},
+			Skip: []string{"/internal/"},
 		}))
 	}
 
@@ -238,7 +238,7 @@ func (s *Service) Use(mw ...httpx.Middleware) { s.middleware = append(s.middlewa
 func (s *Service) GRPC() *grpcx.Server {
 	if s.grpcSrv == nil {
 		s.grpcSrv = grpcx.NewServer(grpcx.ServerOptions{
-			Service: s.Name, TLS: s.ServerTLS, InternalToken: s.Config.InternalToken,
+			Service: s.Name, TLS: s.ServerTLS,
 			RequireCertificate: !s.Config.Dev, DenyServices: []string{s.Config.GatewayIdentity},
 			Logger: s.Log, Registry: s.Metrics,
 		})
@@ -254,7 +254,7 @@ func (s *Service) Client(target string, opts ...func(*svcclient.Options)) (*svcc
 	if base == "" {
 		return nil, fmt.Errorf("service: %s is not set", v)
 	}
-	o := svcclient.Options{Name: target, BaseURL: base, TLS: s.ClientTLS, InternalToken: s.Config.InternalToken}
+	o := svcclient.Options{Name: target, BaseURL: base, TLS: s.ClientTLS}
 	for _, fn := range opts {
 		fn(&o)
 	}
@@ -269,7 +269,7 @@ func (s *Service) Dial(target string) (*grpc.ClientConn, error) {
 	if addr == "" {
 		return nil, fmt.Errorf("service: %s is not set", v)
 	}
-	conn, err := grpcx.Dial(addr, grpcx.ClientOptions{TLS: s.ClientTLS, InternalToken: s.Config.InternalToken})
+	conn, err := grpcx.Dial(addr, grpcx.ClientOptions{TLS: s.ClientTLS})
 	if err != nil {
 		return nil, err
 	}

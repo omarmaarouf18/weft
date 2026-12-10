@@ -19,8 +19,10 @@ internet ──TLS (edge or PUBLIC_TLS_*)──▶ gateway ──mTLS──▶ s
 **Identity is the certificate** (ADR 0007). Each service gets a certificate from the internal CA whose
 first DNS SAN (or CN) is its name. No secret shared between services is needed outside dev: a
 compromised service can call only the routes that name it, and cannot pass as the gateway. The shared
-`X-Gateway-Secret` / `X-Internal-Token` headers remain for dev (no TLS) and for systems that have not
-issued service certificates (`auth.GatewayOnly`, `auth.InternalOnly`).
+`X-Gateway-Secret` / `X-Internal-Token` headers are removed (ADR 0010); the gateway still strips them
+from client requests for backends not on weft yet. Dev (`APP_ENV=local|test`) has no TLS, so there
+`ServicesOnly` and `BehindGateway` let callers without a certificate through, unnamed; outside dev they
+are refused. Built by hand, `auth.ServiceOptions` refuses them unless `AllowWithoutCertificate` is set.
 
 ## Production is the default
 
@@ -53,9 +55,9 @@ secrets need not live in the process environment.
   `JWT_SIGNING_KEYS` and keep the old one after it; verifiers pick the new key up from JWKS (or add it
   to `JWT_PUBLIC_KEYS` first). Remove the old key after the longest token lifetime. `weft keys`
   generates keys.
-- **Algorithm pinning**: a verifier accepts only its key set's algorithm, so `alg: none` and HS/EdDSA
-  confusion fail. HS256 with a shared `JWT_SECRET` exists only as an explicit legacy mode
-  (`JWT_ALGORITHM=HS256`) for verifying tokens of issuers that have not moved yet.
+- **Algorithm pinning**: every key set accepts EdDSA only, so `alg: none` and HS/EdDSA confusion fail.
+  The legacy HS256 mode (`JWT_ALGORITHM=HS256` with a shared `JWT_SECRET`) is removed (ADR 0010);
+  setting either variable stops the service at start-up.
 - Access tokens: 15 minutes by default (5 min to 24 h), issuer checked when configured. Claims:
   `user_id`, `role`, optional `tenant_id`, `sid` (session), `amr`.
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a

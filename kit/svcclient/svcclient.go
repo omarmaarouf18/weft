@@ -31,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/resilience"
@@ -45,8 +44,6 @@ type Options struct {
 	BaseURL string
 	// TLS is the client TLS config (from tlsx.ClientConfig); nil = plain.
 	TLS *tls.Config
-	// InternalToken is sent as X-Internal-Token.
-	InternalToken string
 	// MaxRetries for GET/HEAD (default 2). Other methods are never retried.
 	MaxRetries int
 	// AttemptTimeout bounds time to response headers per attempt (default 5s).
@@ -59,11 +56,10 @@ type Options struct {
 
 // Client calls one target service.
 type Client struct {
-	name  string
-	base  *url.URL
-	token string
-	rc    *resilience.ResilienceClient
-	max   int64
+	name string
+	base *url.URL
+	rc   *resilience.ResilienceClient
+	max  int64
 }
 
 // StatusError is returned for non-2xx responses. Body holds at most the
@@ -116,7 +112,7 @@ func New(o Options) (*Client, error) {
 	}
 	hc := &http.Client{Transport: obs.Transport(base)}
 	rc := resilience.NewClient(hc, o.Name, o.MaxRetries, o.AttemptTimeout).WithMaxResponseBytes(o.MaxResponseBytes)
-	return &Client{name: o.Name, base: u, token: o.InternalToken, rc: rc, max: o.MaxResponseBytes}, nil
+	return &Client{name: o.Name, base: u, rc: rc, max: o.MaxResponseBytes}, nil
 }
 
 // Get decodes the JSON response of GET path into out (out may be nil).
@@ -176,8 +172,8 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 	return nil
 }
 
-// NewRequest builds a request against the target with the internal headers
-// set. Use it with Send for non-JSON calls (streams, uploads).
+// NewRequest builds a request against the target. Use it with Send for
+// non-JSON calls (streams, uploads).
 func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	rel, err := url.Parse(path)
 	if err != nil || rel.IsAbs() || rel.Host != "" {
@@ -189,9 +185,6 @@ func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Re
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("svcclient: %s: %w", c.name, err)
-	}
-	if c.token != "" {
-		req.Header.Set(auth.HeaderInternalToken, c.token)
 	}
 	if id := httpx.RequestIDFrom(ctx); id != "" {
 		req.Header.Set(httpx.HeaderRequestID, id)

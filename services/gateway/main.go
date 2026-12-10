@@ -1,6 +1,7 @@
 // Command gateway is the single public entry point. It routes by path prefix
 // to internal services, and on the way:
-//   - removes any X-Internal-Token a client sent, and adds X-Gateway-Secret
+//   - removes the X-Internal-Token and X-Gateway-Secret headers a client sent
+//     (weft no longer reads them, but a backend not yet on weft may)
 //   - sets X-Forwarded-For to the real client address (trusting it only
 //     from TRUSTED_PROXIES)
 //   - refuses /internal/ paths, which are for service-to-service calls only
@@ -30,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
@@ -80,6 +80,11 @@ func ParseRoutes(spec string) ([]Route, error) {
 	return out, nil
 }
 
+// strippedHeaders are the removed shared-secret headers (ADR 0010). The
+// gateway drops them from every client request so they can never be
+// forged through it.
+var strippedHeaders = [...]string{"X-Internal-Token", "X-Gateway-Secret"}
+
 func isInternal(path string) bool {
 	p := strings.ToLower(path)
 	return strings.HasPrefix(p, "/internal/") || strings.Contains(p, "/internal/") || p == "/internal"
@@ -88,13 +93,9 @@ func isInternal(path string) bool {
 func setup(s *service.Service) error {
 	routes, err := ParseRoutes(s.Env.Required("ROUTES"))
 	s.Env.Check(err)
-	if !s.Config.Dev && s.Config.GatewaySecret == "" {
-		s.Env.Check(errors.New("config: GATEWAY_SECRET is required outside dev"))
-	}
 	g := &Gateway{
 		routes:    routes,
 		prefix:    strings.TrimRight(s.Env.String("API_PREFIX", ""), "/"),
-		secret:    s.Config.GatewaySecret,
 		trusted:   s.Env.List("TRUSTED_PROXIES"),
 		origins:   s.Env.List("CORS_ORIGINS"),
 		log:       s.Log,
@@ -139,7 +140,6 @@ type Gateway struct {
 	routes    []Route
 	proxies   map[string]*httputil.ReverseProxy
 	prefix    string
-	secret    string
 	trusted   []string
 	origins   []string
 	limiter   *ratelimit.RateLimiter
@@ -203,12 +203,11 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
-			// The outbound request starts from the inbound headers: drop
-			// anything only services may set, then add the gateway's mark.
-			pr.Out.Header.Del(auth.HeaderInternalToken)
-			pr.Out.Header.Del(auth.HeaderGatewaySecret)
-			if g.secret != "" {
-				pr.Out.Header.Set(auth.HeaderGatewaySecret, g.secret)
+			// weft removed these shared headers (ADR 0010), but a backend
+			// that is not on weft yet may still trust them: never pass on
+			// a client's copy.
+			for _, h := range strippedHeaders {
+				pr.Out.Header.Del(h)
 			}
 			pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("X-Forwarded-For"))
 			pr.Out.Header.Set("X-Forwarded-Prefix", g.prefix+rt.Prefix)

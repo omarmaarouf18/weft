@@ -18,8 +18,9 @@ import (
 )
 
 // Keys is the key material of a Manager. Build it with NewSigningKeys (the
-// issuer), NewPublicKeys or NewRemoteKeys (services that only verify), or
-// SharedSecret (legacy HS256).
+// issuer), or NewPublicKeys or NewRemoteKeys (services that only verify).
+// Every implementation accepts EdDSA only, so tokens with any other alg
+// (HS256 included) are rejected.
 //
 // With Ed25519 only the issuer holds a private key: a compromised service
 // can verify tokens but never mint one. Every key has an id ("kid") carried
@@ -220,7 +221,8 @@ type RemoteOptions struct {
 	// Client fetches it; use the service's mTLS client. Default: a client
 	// with a 5 s timeout and no TLS settings.
 	Client *http.Client
-	// Header is added to every fetch (for example the internal token).
+	// Header is added to every fetch (optional; the fetch is authenticated
+	// by the Client's mTLS certificate).
 	Header http.Header
 	// MaxAge: keys older than this are refreshed on the next verification
 	// (default 10 min). On a failed refresh the cached keys stay in use.
@@ -329,27 +331,6 @@ func (r *RemoteKeys) fetch(ctx context.Context) (map[string]ed25519.PublicKey, e
 	}
 	return out, nil
 }
-
-// sharedSecret is legacy HS256: every holder of the secret can mint tokens.
-type sharedSecret struct{ secret []byte }
-
-// SharedSecret is the legacy HS256 key set, for systems whose issuer has not
-// moved to Ed25519 yet. Every service holding the secret can mint any token,
-// so prefer signing keys; services opt in explicitly (JWT_ALGORITHM=HS256).
-func SharedSecret(secret string) Keys { return sharedSecret{secret: []byte(secret)} }
-
-func (s sharedSecret) signer() (string, gojwt.SigningMethod, any, bool) {
-	return "", gojwt.SigningMethodHS256, s.secret, true
-}
-
-func (s sharedSecret) verifyKey(_ context.Context, alg, _ string) (any, error) {
-	if alg != gojwt.SigningMethodHS256.Alg() {
-		return nil, ErrUnknownKey
-	}
-	return s.secret, nil
-}
-
-func (s sharedSecret) algorithms() []string { return []string{gojwt.SigningMethodHS256.Alg()} }
 
 type jwk struct {
 	Kty string `json:"kty"`

@@ -97,8 +97,7 @@ comment of the kit or a driver that reads it, plus the `NAME_FILE` convention an
 
 **Breaking:**
 - Removing or renaming a variable, or changing what it means.
-- Changing a default, or the value that selects a mode (for example `EMAIL_PROVIDER`). The legacy
-  token mode `JWT_ALGORITHM=HS256` is the exception until #12 decides it (see the box in 2.5).
+- Changing a default, or the value that selects a mode (for example `EMAIL_PROVIDER`).
 - Making an optional variable required, or rejecting a value that was valid.
 - A new required variable outside dev. A service that starts today MUST still start tomorrow with
   the same environment.
@@ -118,8 +117,7 @@ and the new name are set, the new name wins and the start-up message says so.
 **Covered:** for `services/gateway`, `services/auth` and `services/notification`: paths, methods,
 the request and response bodies (field names, types, meaning), status codes for each documented
 condition, the authentication each route requires (Bearer token, certificate identity,
-`/internal/` routes; the shared `X-Gateway-Secret` and `X-Internal-Token` headers are the exception
-until #12 decides them, see the box in 2.5), the error body shape (`error`, `code`, `request_id`) and the `code` values,
+`/internal/` routes), the error body shape (`error`, `code`, `request_id`) and the `code` values,
 documented headers, query parameters, the WebSocket protocol of `/notifications/ws`, and the
 gateway's behaviour: route matching, `API_PREFIX`, header stripping, blocking `/internal/`, CORS and
 rate-limit responses. `/internal/` routes are covered for the services allowed to call them.
@@ -198,10 +196,11 @@ semantics (rotation, reuse detection, lockouts) are covered as behaviour.
 **Deprecate:** a claim is deprecated by continuing to issue it while the docs name its replacement;
 it is dropped only in the next major version.
 
-> **PENDING OWNER DECISION (#12).** The legacy modes (`JWT_ALGORITHM=HS256` with `JWT_SECRET`, and
-> the shared `X-Gateway-Secret` and `X-Internal-Token` headers) are not covered or deprecated by this
-> page until #12 decides their fate. The decision MUST be made before `v1.0.0`: after it, removing a
-> legacy mode is a breaking change. This paragraph is replaced by the decision.
+> **Decided (#12, [ADR 0010](adr/0010-remove-legacy-auth-modes.md)).** The legacy modes
+> (`JWT_ALGORITHM=HS256` with `JWT_SECRET`, and the shared `X-Gateway-Secret` and `X-Internal-Token`
+> headers with `GATEWAY_SECRET` and `INTERNAL_SERVICE_TOKEN`) are removed before `v1.0.0`, with no
+> deprecation period. They are not part of the v1 surface. Setting one of those variables stops a
+> service at start-up with a message naming its replacement.
 
 ### 2.6 Redis key layouts and other persisted data
 
@@ -400,7 +399,7 @@ part of section 2.1 on every pull request; until it exists, review does.
 
 | Item | Where | State |
 |---|---|---|
-| Fate of the legacy auth modes (HS256, shared headers) | 2.5 | open, **#12** |
+| Fate of the legacy auth modes (HS256, shared headers) | 2.5 | done, removed ([ADR 0010](adr/0010-remove-legacy-auth-modes.md)) |
 | Go version floor for the library modules | 3 | open, **#27** |
 | How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
