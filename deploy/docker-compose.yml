@@ -19,8 +19,6 @@ x-service: &service
     REDIS_URI: redis://redis:6379
     # Services verify end-user tokens with auth's public keys (no shared secret).
     JWT_JWKS_URL: http://auth:8080/internal/jwks
-    GATEWAY_SECRET: ${GATEWAY_SECRET}
-    INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
   depends_on:
     mongo: { condition: service_healthy }
     redis: { condition: service_healthy }

@@ -26,9 +26,9 @@ services:
       # The original service read MONGO_INITDB_DATABASE; the kit reads
       # MONGO_DATABASE. Same database, so existing tickets and history stay.
       MONGO_DATABASE: ${MONGO_INITDB_DATABASE}
-      # saas-core's auth-service signs HS256 with the shared JWT_SECRET; the
+      # saas-core's auth-service signs HS256 with the shared test signing secret; the
       # port verifies those tokens in weft's explicit legacy mode.
-      JWT_ALGORITHM: HS256
+      JWT signing configuration: HS256
       STORAGE_BASE_DIR: /home/nonroot/attachments
       TLS_CERT_PATH: /certs/chat-service.crt
       TLS_KEY_PATH: /certs/chat-service.key

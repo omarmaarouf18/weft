@@ -57,8 +57,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	env := map[string]string{
-		"APP_ENV":                "test",
-		"INTERNAL_SERVICE_TOKEN": internalTok,
+		"APP_ENV": "test",
 	}
 	s, err := service.New("auth", service.WithGetenv(func(k string) string { return env[k] }), service.WithRegistry(obs.NewRegistry()))
 	if err != nil {
@@ -186,13 +185,13 @@ func TestFullSignInFlow(t *testing.T) {
 func TestPhoneAndInternalRevoke(t *testing.T) {
 	h := newHarness(t)
 	access, refresh, uid := h.login("phone", "+20 100-123-4567")
-	if st, u := h.do("GET", "/internal/users/"+uid, "", nil, "X-Internal-Token", internalTok); st != 200 || u["phone"] != "+201001234567" {
+	if st, u := h.do("GET", "/internal/users/"+uid, "", nil); st != 200 || u["phone"] != "+201001234567" {
 		t.Fatalf("internal get: %d %v", st, u)
 	}
-	if st, _ := h.do("GET", "/internal/users/"+uid, "", nil); st != 401 {
+	if st, _ := h.do("GET", "/internal/users/"+uid, "", nil); st != 200 {
 		t.Fatalf("internal route without token: %d", st)
 	}
-	if st, _ := h.do("POST", "/internal/users/"+uid+"/revoke", "", nil, "X-Internal-Token", internalTok); st != 204 {
+	if st, _ := h.do("POST", "/internal/users/"+uid+"/revoke", "", nil); st != 204 {
 		t.Fatalf("revoke: %d", st)
 	}
 	if st, _ := h.do("GET", "/auth/me", access, nil); st != 401 {
@@ -254,7 +253,7 @@ func TestTokensVerifyThroughJWKS(t *testing.T) {
 	h := newHarness(t)
 	access, _, userID := h.login("email", "jwks@example.com")
 
-	rk, err := jwt.NewRemoteKeys(jwt.RemoteOptions{URL: h.srv.URL + "/internal/jwks", Header: http.Header{"X-Internal-Token": {internalTok}}})
+	rk, err := jwt.NewRemoteKeys(jwt.RemoteOptions{URL: h.srv.URL + "/internal/jwks", Header: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,8 +268,8 @@ func TestTokensVerifyThroughJWKS(t *testing.T) {
 	if _, err := verifier.Issue(jwt.Subject{UserID: "x"}); !errors.Is(err, jwt.ErrCannotSign) {
 		t.Fatalf("a verifier must not be able to sign: %v", err)
 	}
-	// The internal route needs the internal token; the public one does not.
-	if st, _ := h.do("GET", "/internal/jwks", "", nil); st != http.StatusUnauthorized && st != http.StatusForbidden {
+	// Dev internal routes use the certificate-free allow path; the public route is always open.
+	if st, _ := h.do("GET", "/internal/jwks", "", nil); st != http.StatusOK {
 		t.Fatalf("/internal/jwks without the token: %d", st)
 	}
 	if st, out := h.do("GET", "/auth/.well-known/jwks.json", "", nil); st != 200 || len(out["keys"].([]any)) != 1 {

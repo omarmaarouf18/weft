@@ -130,13 +130,21 @@ func TestFailsClosedWhenStoreIsDown(t *testing.T) {
 }
 
 func TestConstructionRules(t *testing.T) {
-	if _, err := New(Options{Keys: SharedSecret(secret)}); !errors.Is(err, ErrNoStore) {
+	k, err := GenerateSigningKey("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := NewSigningKeys(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Keys: sk}); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("no store outside dev: %v", err)
 	}
-	if _, err := New(Options{Keys: SharedSecret(secret), Dev: true}); err != nil {
+	if _, err := New(Options{Keys: sk, Dev: true}); err != nil {
 		t.Fatalf("dev without a store: %v", err)
 	}
-	if _, err := New(Options{Keys: SharedSecret(secret), Dev: true, AccessTTL: time.Minute}); err == nil {
+	if _, err := New(Options{Keys: sk, Dev: true, AccessTTL: time.Minute}); err == nil {
 		t.Fatal("TTL below minimum must be refused")
 	}
 	if _, err := New(Options{Dev: true}); err == nil {

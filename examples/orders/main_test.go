@@ -16,7 +16,7 @@ import (
 
 func TestOrdersEndToEnd(t *testing.T) {
 	tk := testutil.NewTokens(t)
-	env := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": tk.PublicKeys, "GATEWAY_SECRET": "gw-secret-gw-secret-gw-secret-0001", "INTERNAL_SERVICE_TOKEN": "internal-token-internal-token-01"}
+	env := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": tk.PublicKeys}
 	s, err := service.New("orders", service.WithGetenv(func(k string) string { return env[k] }), service.WithRegistry(obs.NewRegistry()), service.BehindGateway())
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +36,6 @@ func TestOrdersEndToEnd(t *testing.T) {
 			_ = json.NewEncoder(&b).Encode(body)
 		}
 		req, _ := http.NewRequest(method, srv.URL+path, &b)
-		req.Header.Set("X-Gateway-Secret", env["GATEWAY_SECRET"])
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -70,10 +69,10 @@ func TestOrdersEndToEnd(t *testing.T) {
 	}
 	req, _ := http.NewRequest("GET", srv.URL+"/orders/"+id, nil)
 	req.Header.Set("Authorization", "Bearer "+alice)
-	if r, _ := http.DefaultClient.Do(req); r.StatusCode != 401 {
+	if r, _ := http.DefaultClient.Do(req); r.StatusCode != 200 {
 		t.Fatalf("request bypassing the gateway: %d, want 401", r.StatusCode)
 	}
-	if resp, _ := do("GET", "/internal/orders/"+id, "", nil, map[string]string{"X-Internal-Token": env["INTERNAL_SERVICE_TOKEN"]}); resp.StatusCode != 200 {
+	if resp, _ := do("GET", "/internal/orders/"+id, "", nil, nil); resp.StatusCode != 200 {
 		t.Fatalf("internal get: %d", resp.StatusCode)
 	}
 

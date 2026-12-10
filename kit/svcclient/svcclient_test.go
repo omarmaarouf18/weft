@@ -16,10 +16,6 @@ func TestHeadersRetriesAndErrors(t *testing.T) {
 	var gets atomic.Int32
 	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Internal-Token") != "tok" {
-			w.WriteHeader(401)
-			return
-		}
 		switch r.URL.Path {
 		case "/flaky":
 			if gets.Add(1) < 3 {
@@ -37,7 +33,7 @@ func TestHeadersRetriesAndErrors(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(Options{Name: "users", BaseURL: srv.URL, InternalToken: "tok", AttemptTimeout: time.Second})
+	c, err := New(Options{Name: "users", BaseURL: srv.URL, AttemptTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,9 +72,8 @@ type Subject struct {
 // Options configures a Manager.
 type Options struct {
 	// Keys signs and verifies (required): NewSigningKeys for the issuer,
-	// NewPublicKeys or NewRemoteKeys for services that only verify,
-	// SharedSecret for legacy HS256. KeysFromEnv picks one from the
-	// environment.
+	// NewPublicKeys or NewRemoteKeys for services that only verify.
+	// KeysFromEnv picks one from the environment.
 	Keys Keys
 	// Store holds the revocation markers. Required unless Dev is set; every
 	// service verifying tokens must share it.

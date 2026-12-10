@@ -58,8 +58,8 @@ func TestValuesFromFiles(t *testing.T) {
 	if err := os.WriteFile(secretFile, []byte("0123456789abcdef0123456789abcdef-from-file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := FromMap(map[string]string{"APP_ENV": "production", "JWT_SECRET_FILE": secretFile, "PORT_FILE": secretFile})
-	if got := e.Secret("JWT_SECRET"); got != "0123456789abcdef0123456789abcdef-from-file" {
+	e := FromMap(map[string]string{"APP_ENV": "production", "TEST_SECRET_FILE": secretFile, "PORT_FILE": secretFile})
+	if got := e.Secret("TEST_SECRET"); got != "0123456789abcdef0123456789abcdef-from-file" {
 		t.Fatalf("Secret = %q (trailing newline must be dropped)", got)
 	}
 	if err := e.Err(); err != nil {

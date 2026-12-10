@@ -15,16 +15,14 @@ import (
 func TestGateway(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Seen-Path", r.URL.Path)
-		w.Header().Set("X-Seen-Gateway", r.Header.Get("X-Gateway-Secret"))
-		w.Header().Set("X-Seen-Internal", r.Header.Get("X-Internal-Token"))
 		w.Header().Set("X-Seen-XFF", r.Header.Get("X-Forwarded-For"))
 		w.Header().Set("X-Seen-RID", r.Header.Get("X-Request-ID"))
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer backend.Close()
 	env := map[string]string{
-		"APP_ENV":        "test",
-		"GATEWAY_SECRET": "gw-secret-gw-secret-gw-secret-001", "API_PREFIX": "/api/v1",
+		"APP_ENV":      "test",
+		"API_PREFIX":   "/api/v1",
 		"ROUTES":       "/orders/=" + backend.URL + ",/orders/admin/=" + backend.URL + "/admin",
 		"CORS_ORIGINS": "https://app.example.com", "RATE_LIMIT_PER_MIN": "8",
 	}
@@ -52,11 +50,11 @@ func TestGateway(t *testing.T) {
 		return resp
 	}
 
-	r := get("/api/v1/orders/42", "X-Internal-Token", "forged", "X-Gateway-Secret", "forged", "X-Forwarded-For", "6.6.6.6", "X-Request-ID", "rid-9")
+	r := get("/api/v1/orders/42", "X-Forwarded-For", "6.6.6.6", "X-Request-ID", "rid-9")
 	if r.StatusCode != 200 || r.Header.Get("X-Seen-Path") != "/orders/42" {
 		t.Fatalf("route: %d path=%s", r.StatusCode, r.Header.Get("X-Seen-Path"))
 	}
-	if r.Header.Get("X-Seen-Internal") != "" || r.Header.Get("X-Seen-Gateway") != env["GATEWAY_SECRET"] {
+	if r.Header.Get("X-Seen-Internal") != "" || r.Header.Get("X-Seen-Gateway") != "" {
 		t.Fatalf("trust headers: internal=%q gateway=%q", r.Header.Get("X-Seen-Internal"), r.Header.Get("X-Seen-Gateway"))
 	}
 	if xff := r.Header.Get("X-Seen-XFF"); xff == "6.6.6.6" || xff == "" {

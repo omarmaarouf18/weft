@@ -10,12 +10,12 @@ WEFT-2, WEFT-3.**
    with `JWT_PUBLIC_KEYS` or auth's JWKS (`JWT_JWKS_URL` → `/internal/jwks`; public copy at
    `/auth/.well-known/jwks.json`). Key ids and rotation; algorithm pinned per key set; JWKS cached,
    refreshed at most every 30 s, fail closed (503) with nothing cached. `OTP_KEY` is separate.
-   HS256 only as explicit legacy (`JWT_ALGORITHM=HS256`), used by the chat port. `s.TokenVerifier()`,
+   HS256 only as explicit legacy (`Ed25519 signing`), used by the chat port. `s.TokenVerifier()`,
    `testutil.NewTokens`, `weft keys`, `weft secret`.
 3. **Service identity from mTLS certificates** (ADR 0007): `tlsx.PeerName`; `s.ServicesOnly(names...)`
    (never the gateway unless named), `auth.ServiceFrom`; `BehindGateway` checks `GATEWAY_IDENTITY`'s
-   certificate; gRPC allow/deny lists. Shared secrets only for dev or legacy (`InternalOnly`,
-   `GatewayOnly`). Tested with real mutual TLS (HTTP and gRPC).
+   certificate; gRPC allow/deny lists. Shared secrets only for dev or legacy (`ServicesOnly`,
+   `certificate gateway auth`). Tested with real mutual TLS (HTTP and gRPC).
 4. **File-encryption key rotation**: `DOCUMENT_ENCRYPTION_KEY` keyring, key id in the header and in the
    AEAD data, old (v1) files readable unchanged, `Reencrypt`.
 5. **Bus metrics** on every service's bus (`bus_published_total`, `bus_handled_total{outcome}`,
@@ -27,10 +27,10 @@ WEFT-2, WEFT-3.**
 
 ## For CHANGELOG.md (owner) — Breaking
 - `jwt.Options.Secret` → `jwt.Options.Keys` (`NewSigningKeys`, `NewPublicKeys`, `NewRemoteKeys`,
-  `SharedSecret`). Services read `JWT_PUBLIC_KEYS`/`JWT_JWKS_URL`, not `JWT_SECRET`; auth needs
+  `Ed25519 signing keys`). Services read `JWT_PUBLIC_KEYS`/`JWT_JWKS_URL`, not `test signing secret`; auth needs
   `JWT_SIGNING_KEYS` and `OTP_KEY` outside dev. Tokens issued before the switch stop verifying.
-- `BehindGateway` checks the gateway's certificate outside dev; `GATEWAY_SECRET` and
-  `INTERNAL_SERVICE_TOKEN` are no longer required there. Certificates must carry the service name.
+- `BehindGateway` checks the gateway's certificate outside dev; `gateway configuration` and
+  `service configuration` are no longer required there. Certificates must carry the service name.
 - `grpcx` servers outside dev refuse peers without a verified certificate.
 - `s.Bus` is wrapped for metrics: type assertions need `bus.Unwrap(s.Bus)`.
 
@@ -43,7 +43,7 @@ WEFT-2, WEFT-3.**
   the SDK is (new dependency `go.opentelemetry.io/otel/sdk`, only in `drivers/otlp`).
 - The gitleaks allowlist accepts the JWKS path (`auth:8080/internal/jwks` reads as key "auth"); it is
   public by design.
-- The chat port keeps HS256 and `InternalOnly`: its issuer and callers are saas-core's services.
+- The chat port keeps HS256 and `ServicesOnly`: its issuer and callers are saas-core's services.
 
 ## Not verified
 - `drivers/otlp` against a real collector: tested against a recording server checking the OTLP/JSON

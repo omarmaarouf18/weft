@@ -5,7 +5,7 @@
 //	POST /notifications/{id}/read               Bearer   -> 204
 //	POST /notifications/read-all                Bearer   -> 204
 //	GET  /notifications/ws                      Bearer or ?token=  (WebSocket, live pushes)
-//	POST /internal/notifications                X-Internal-Token  {user_id,title,body,data}
+//	POST /internal/notifications                service certificate  {user_id,title,body,data}
 //
 // Other services can also publish {user_id,title,body,data} on the
 // "notifications.send" topic instead of calling the internal route.

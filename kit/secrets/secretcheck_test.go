@@ -28,12 +28,12 @@ func TestCheck(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Check("JWT_SECRET", tc.value, tc.appEnv)
+			err := Check("test signing secret", tc.value, tc.appEnv)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}
 			if err != nil {
-				if !strings.Contains(err.Error(), "JWT_SECRET") {
+				if !strings.Contains(err.Error(), "test signing secret") {
 					t.Fatalf("error does not name the variable: %v", err)
 				}
 				if strings.Contains(err.Error(), tc.value) {

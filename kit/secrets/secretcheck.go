@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// MinSecretBytes is the minimum length of a shared secret (JWT_SECRET,
-// GATEWAY_SECRET, INTERNAL_SERVICE_TOKEN) outside APP_ENV=local|test. It
+// MinSecretBytes is the minimum length of a shared secret (test signing secret,
+// gateway configuration, service configuration) outside APP_ENV=local|test. It
 // matches `openssl rand -hex 32` (64 chars) with margin and the 32-character
 // floor in infrastructure/deploy/scripts/preflight.sh.
 const MinSecretBytes = 32

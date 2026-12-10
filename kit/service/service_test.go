@@ -131,13 +131,13 @@ func TestBodyLimit(t *testing.T) {
 
 func TestProductionRefusesUnsafeConfig(t *testing.T) {
 	_, err := New("orders", WithGetenv(envOf(map[string]string{
-		"APP_ENV": "production", "INTERNAL_SERVICE_TOKEN": "short",
+		"APP_ENV": "production",
 	})), WithRegistry(obs.NewRegistry()))
 	if err == nil {
 		t.Fatal("expected configuration errors")
 	}
 	msg := err.Error()
-	for _, want := range []string{"INTERNAL_SERVICE_TOKEN", "mutual TLS"} {
+	for _, want := range []string{"mutual TLS"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error does not mention %s:\n%s", want, msg)
 		}
@@ -148,7 +148,7 @@ func TestProductionRefusesUnsafeConfig(t *testing.T) {
 }
 
 func TestGRPCServerStartsWhenUsed(t *testing.T) {
-	s := newTestService(t, map[string]string{"INTERNAL_SERVICE_TOKEN": "tok"})
+	s := newTestService(t, map[string]string{})
 	s.GRPC()
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
@@ -176,9 +176,9 @@ func TestClientReadsTargetURLFromEnv(t *testing.T) {
 }
 
 func TestBehindGateway(t *testing.T) {
-	// Dev, no TLS: the shared secret stands in for the gateway's certificate.
+	// Dev, no TLS: public direct calls are allowed in the dev-only test setup.
 	s, err := New("orders", WithGetenv(envOf(map[string]string{
-		"APP_ENV": "test", "PORT": "0", "GATEWAY_SECRET": "gw-secret-gw-secret-gw-secret-0001",
+		"APP_ENV": "test", "PORT": "0",
 	})), BehindGateway(), WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
@@ -190,11 +190,8 @@ func TestBehindGateway(t *testing.T) {
 	}
 	defer s.Shutdown(context.Background())
 	base := "http://" + local(s.Addr())
-	if r, _ := get(t, base+"/orders"); r.StatusCode != 401 {
-		t.Fatalf("direct call bypassing the gateway: %d", r.StatusCode)
-	}
-	if r, _ := get(t, base+"/orders", "X-Gateway-Secret", "gw-secret-gw-secret-gw-secret-0001"); r.StatusCode != 200 {
-		t.Fatalf("through the gateway: %d", r.StatusCode)
+	if r, _ := get(t, base+"/orders"); r.StatusCode != 200 {
+		t.Fatalf("dev direct public call: %d", r.StatusCode)
 	}
 	if r, _ := get(t, base+"/internal/ping"); r.StatusCode != 200 {
 		t.Fatalf("/internal/ is guarded by ServicesOnly, not by the gateway check: %d", r.StatusCode)

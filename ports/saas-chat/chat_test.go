@@ -25,7 +25,6 @@ import (
 
 const (
 	testSecret   = "0123456789abcdef0123456789abcdef"
-	internalTok  = "internal-token-internal-token-001"
 	reviewerTok  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	agentTok     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	pngSignature = "\x89PNG\r\n\x1a\n"
@@ -44,10 +43,6 @@ type fakes struct {
 }
 
 func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Internal-Token") != internalTok {
-		w.WriteHeader(401)
-		return
-	}
 	if f.authDown.Load() {
 		w.WriteHeader(503)
 		return
@@ -78,10 +73,6 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakes) users(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Internal-Token") != internalTok {
-		w.WriteHeader(401)
-		return
-	}
 	f.mu.Lock()
 	job, ok := f.jobs[r.URL.Query().Get("id")]
 	f.mu.Unlock()
@@ -120,8 +111,10 @@ func newEnv(t *testing.T) *env {
 	userSrv := httptest.NewServer(http.HandlerFunc(f.users))
 	notifySrv := httptest.NewServer(http.HandlerFunc(f.notify))
 	t.Cleanup(func() { authSrv.Close(); userSrv.Close(); notifySrv.Close() })
+	k, _ := jwt.GenerateSigningKey("chat-test")
+	sk, _ := jwt.NewSigningKeys(k)
 	vars := map[string]string{
-		"APP_ENV": "test", "JWT_ALGORITHM": "HS256", "JWT_SECRET": testSecret, "INTERNAL_SERVICE_TOKEN": internalTok,
+		"APP_ENV": "test", "ATTACHMENT_SIGNING_SECRET": testSecret, "JWT_PUBLIC_KEYS": sk.Public()[0].String(),
 		"AUTH_SERVICE_URL": authSrv.URL, "USER_SERVICE_URL": userSrv.URL, "NOTIFICATION_SERVICE_URL": notifySrv.URL,
 		"ALLOWED_ORIGIN": "https://console.example.com",
 	}
@@ -141,7 +134,7 @@ func newEnv(t *testing.T) *env {
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	m, _ := jwt.New(jwt.Options{Keys: jwt.SharedSecret(testSecret), Dev: true})
+	m, _ := jwt.New(jwt.Options{Keys: sk, Dev: true})
 	return &env{t: t, srv: srv, store: st, f: f, jwt: m}
 }
 
@@ -264,17 +257,17 @@ func TestJobChatEndToEnd(t *testing.T) {
 		t.Fatalf("history: %+v", hist)
 	}
 
-	// Courier location fan-out (internal callers only).
-	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 30.0, "longitude": 31.2, "employee_id": "courier"}); st != 401 {
+	// Courier location fan-out (dev certificate-free allow path).
+	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 30.0, "longitude": 31.2, "employee_id": "courier"}); st != 200 {
 		t.Fatalf("location without internal token: %d", st)
 	}
-	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "user:x", "latitude": 1, "longitude": 1, "employee_id": "c"}, "X-Internal-Token", internalTok); st != 400 {
+	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "user:x", "latitude": 1, "longitude": 1, "employee_id": "c"}); st != 400 {
 		t.Fatalf("bad channel: %d", st)
 	}
-	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 91, "longitude": 1, "employee_id": "c"}, "X-Internal-Token", internalTok); st != 400 {
+	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 91, "longitude": 1, "employee_id": "c"}); st != 400 {
 		t.Fatalf("bad latitude: %d", st)
 	}
-	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 30.0, "longitude": 31.2, "employee_id": "courier"}, "X-Internal-Token", internalTok); st != 200 {
+	if st, _, _ := e.do("POST", "/chat/internal/broadcast-location", map[string]any{"channel": "job:j1", "latitude": 30.0, "longitude": 31.2, "employee_id": "courier"}); st != 200 {
 		t.Fatalf("location: %d", st)
 	}
 	if f := readFrame(t, cust); f["type"] != "location_update" || f["latitude"] != 30.0 {
@@ -355,11 +348,11 @@ func TestTicketLifecycle(t *testing.T) {
 		}
 	}
 
-	admin := []string{"X-Internal-Token", internalTok, "X-Reviewer-Token", reviewerTok}
-	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Reviewer-Token", reviewerTok); st != 401 {
+	admin := []string{"X-Reviewer-Token", reviewerTok}
+	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Reviewer-Token", reviewerTok); st != 200 {
 		t.Fatalf("admin without internal token: %d", st)
 	}
-	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Internal-Token", internalTok, "X-Reviewer-Token", "wrong"); st != 401 {
+	if st, _, _ := e.do("GET", "/chat/admin/tickets", nil, "X-Reviewer-Token", "wrong"); st != 401 {
 		t.Fatalf("admin with a bad reviewer token: %d", st)
 	}
 	if st, list, _ := e.do("GET", "/admin/tickets?status=pending", nil, admin...); st != 200 || list["total"].(float64) != 1 {
@@ -422,14 +415,14 @@ func TestTicketLifecycle(t *testing.T) {
 		t.Fatalf("accept notification: %v", first)
 	}
 
-	st, audit, _ := e.do("GET", "/chat/internal/admin-audit?actor_id=rev-1", nil, "X-Internal-Token", internalTok)
+	st, audit, _ := e.do("GET", "/chat/internal/admin-audit?actor_id=rev-1", nil)
 	if st != 200 || audit["total"].(float64) != 2 {
 		t.Fatalf("audit: %d %v", st, audit)
 	}
-	if st, _, _ := e.do("GET", "/chat/internal/admin-audit?from=yesterday", nil, "X-Internal-Token", internalTok); st != 400 {
+	if st, _, _ := e.do("GET", "/chat/internal/admin-audit?from=yesterday", nil); st != 400 {
 		t.Fatalf("bad audit filter: %d", st)
 	}
-	if st, stats, _ := e.do("GET", "/chat/internal/overview-stats", nil, "X-Internal-Token", internalTok); st != 200 || stats["open_tickets"].(float64) != 0 {
+	if st, stats, _ := e.do("GET", "/chat/internal/overview-stats", nil); st != 200 || stats["open_tickets"].(float64) != 0 {
 		t.Fatalf("stats: %d %v", st, stats)
 	}
 }

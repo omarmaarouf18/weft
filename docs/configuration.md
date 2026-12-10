@@ -23,8 +23,6 @@ drivers stop the service.
 | `TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH` | | Mutual TLS files; required outside dev |
 | `PUBLIC_TLS_CERT_PATH`, `PUBLIC_TLS_KEY_PATH` | | TLS of a `PublicListener` (else plain, behind a terminator) |
 | `GATEWAY_IDENTITY` | `gateway` | Certificate name of the gateway; `BehindGateway` services accept public routes only from it |
-| `INTERNAL_SERVICE_TOKEN` | | Dev (no TLS) or systems without service certificates: shared service-to-service secret |
-| `GATEWAY_SECRET` | | Dev (no TLS) or a gateway without a certificate: shared secret the gateway adds |
 | `<SERVICE>_URL` | | Base URL of another service, read by `s.Client("<service>")` (`user-service` → `USER_SERVICE_URL`) |
 | `<SERVICE>_GRPC` | | Address of another service, read by `s.Dial("<service>")` |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
@@ -45,7 +43,7 @@ A service that verifies end-user tokens (`s.TokenVerifier()`) reads one of:
 |---|---|
 | `JWT_PUBLIC_KEYS` | `"kid:base64(public key),..."`: fixed Ed25519 keys, no network |
 | `JWT_JWKS_URL` | The issuer's key set (for example `https://auth:8080/internal/jwks`), fetched over mutual TLS, cached, refreshed when stale or when a token names a new key; https outside dev |
-| `JWT_ALGORITHM` | `EdDSA` (default) or `HS256`: legacy mode, verifying with the shared `JWT_SECRET` |
+| `JWT_SIGNING_KEYS` | Ed25519 signing keyring (issuer only) |
 
 `go run ./tools/weft keys` prints a new key pair in these formats.
 
@@ -92,7 +90,7 @@ Each driver reads its own variables; they apply only to services that use the dr
 |---|---|---|
 | `JWT_SIGNING_KEYS` | required outside dev | `"kid:base64(seed),..."` Ed25519 keys; the first signs, all verify; random per process in dev |
 | `OTP_KEY` | required outside dev | Keys the one-time-code hashes; random per process in dev |
-| `JWT_ALGORITHM` | `EdDSA` | `HS256` only for the legacy mode, with `JWT_SECRET` |
+| `JWT_PUBLIC_KEYS` / `JWT_JWKS_URL` | Ed25519 verification keys |
 | `ACCESS_TTL` | `15m` | Access-token lifetime (5 min to 24 h) |
 | `REFRESH_TTL` | `720h` | Refresh-token lifetime |
 | `OTP_CHANNELS` | `email,phone` | Sign-in channels |

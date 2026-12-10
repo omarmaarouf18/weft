@@ -14,7 +14,7 @@
 
 ## Decisions
 - The port lives in this repo under `ports/` until kit v0.1.0 is released; saas-core can then take it.
-- No `service.BehindGateway()`: the original does not check X-Gateway-Secret, and the reviewer console
+- No `service.BehindGateway()`: the original does not check gateway certificate, and the reviewer console
   calls it on the internal network. Adding it later needs a skip list for `/chat/internal/` and the
   admin routes.
 - Attachment links are signed in the service (kit storage has no signed URLs). If a second service

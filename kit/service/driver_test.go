@@ -107,13 +107,13 @@ func TestDriversConfigureThenOpenThenCloseInReverse(t *testing.T) {
 
 func TestDriverConfigErrorsAreReportedTogether(t *testing.T) {
 	var events []string
-	_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "production", "INTERNAL_SERVICE_TOKEN": "short"})),
+	_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "production"})),
 		WithRegistry(obs.NewRegistry()),
 		With(&fakeDriver{name: "db", required: true, events: &events}, &fakeDriver{name: "cache", required: true, events: &events}))
 	if err == nil {
 		t.Fatal("expected configuration errors")
 	}
-	for _, want := range []string{"FAKE_DB_URL", "FAKE_CACHE_URL", "INTERNAL_SERVICE_TOKEN"} {
+	for _, want := range []string{"FAKE_DB_URL", "FAKE_CACHE_URL"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s:\n%v", want, err)
 		}

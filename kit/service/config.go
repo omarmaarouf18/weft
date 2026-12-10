@@ -18,8 +18,6 @@ import (
 //	ADMIN_PORT         probes and metrics of internet-facing services (default 9100)
 //	HTTP_READ_TIMEOUT  bound on reading one request including its body (default 60s)
 //	TLS_CERT_PATH, TLS_KEY_PATH, TLS_CA_PATH   mTLS files (required outside dev)
-//	INTERNAL_SERVICE_TOKEN                     dev only: service-to-service secret (services use certificates otherwise)
-//	GATEWAY_SECRET                             dev only: secret the gateway adds to public traffic
 //	GATEWAY_IDENTITY                           the gateway's certificate name (default "gateway")
 //	LOG_LEVEL                                  debug | info | warn | error
 //	SHUTDOWN_TIMEOUT                           graceful shutdown bound (default 20s)
@@ -33,8 +31,6 @@ type Config struct {
 	AdminAddr       string
 	ReadTimeout     time.Duration
 	TLS             tlsx.Files
-	InternalToken   string
-	GatewaySecret   string
 	GatewayIdentity string
 	LogLevel        string
 	ShutdownTimeout time.Duration
@@ -52,8 +48,6 @@ func LoadConfig(name string, env *config.Env) Config {
 		AdminAddr:       ":" + env.String("ADMIN_PORT", "9100"),
 		ReadTimeout:     env.Duration("HTTP_READ_TIMEOUT", 60*time.Second),
 		TLS:             tlsx.Files{Cert: env.String("TLS_CERT_PATH", ""), Key: env.String("TLS_KEY_PATH", ""), CA: env.String("TLS_CA_PATH", "")},
-		InternalToken:   env.OptionalSecret("INTERNAL_SERVICE_TOKEN"),
-		GatewaySecret:   env.OptionalSecret("GATEWAY_SECRET"),
 		GatewayIdentity: env.String("GATEWAY_IDENTITY", "gateway"),
 		LogLevel:        env.String("LOG_LEVEL", "info"),
 		ShutdownTimeout: env.Duration("SHUTDOWN_TIMEOUT", 20*time.Second),
