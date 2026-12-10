@@ -105,7 +105,7 @@ jobs:
 
   # Beta publish: after Gate + Stack pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it and push the tags
-  # atomically with RELEASE_TOKEN, then dispatch release.yml (GitHub skips push
+  # atomically with a GitHub App installation token, then dispatch release.yml (GitHub skips push
   # events when more than three tags are pushed at once). release.yml creates
   # the GitHub prerelease and the :beta images. Only runs when
   # BETA_PUBLISH == 'true' or on workflow_dispatch with dry_run=false.
@@ -245,21 +245,39 @@ jobs:
             ( cd "$lib" && GOWORK=off go build ./... )
           done
 
+      # Tags pushed with github.token would be refused by the tag ruleset, so a
+      # real publish mints a short-lived installation token for the weft GitHub
+      # App (it is a ruleset bypass actor). The token is limited to this
+      # repository and to Contents: write, and is revoked when the job ends.
+      - name: Require the GitHub App credentials
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        env:
+          APP_CLIENT_ID: ${{ vars.WEFT_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "${APP_CLIENT_ID:-}" ] || [ -z "${APP_PRIVATE_KEY:-}" ]; then
+            echo "::error::A real publish needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (see docs/CI_CD_AND_HOOKS.md, GitHub App)"
+            exit 1
+          fi
+
+      - name: Create the GitHub App token
+        id: app_token
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WEFT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Tag and push beta tags
         id: push_tags
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         env:
           BETA_TAG: ${{ steps.version.outputs.beta_tag }}
           RELEASE_COMMIT: ${{ steps.release_commit.outputs.release_commit }}
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
-          DRY_RUN: ${{ env.DRY_RUN }}
+          TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           set -euo pipefail
-          if [ "$DRY_RUN" = "false" ] && [ -z "${RELEASE_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is required for a real publish: it carries the ruleset bypass for the tag push"
-            exit 1
-          fi
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # Tag the repository at the release commit
@@ -271,7 +289,7 @@ jobs:
             git tag -a "$lib/$BETA_TAG" -m "$lib $BETA_TAG" "$RELEASE_COMMIT"
           done
 
-          # Push all tags atomically; the token bypasses the tag ruleset.
+          # Push all tags atomically; the App bypasses the tag ruleset.
           refs=("$BETA_TAG")
           for lib in "${libs[@]}"; do refs+=("$lib/$BETA_TAG"); done
           git push --atomic origin "${refs[@]/#/refs/tags/}"
@@ -305,7 +323,7 @@ jobs:
             echo "Would create tags: $BETA_TAG, kit/$BETA_TAG, drivers/redis/$BETA_TAG, drivers/mongo/$BETA_TAG, drivers/otlp/$BETA_TAG"
             echo "Would create a detached release commit with updated driver go.mod files"
             echo "Would verify with a GOWORK=off build of every library module"
-            echo "Would push tags atomically with RELEASE_TOKEN; release.yml then creates the prerelease and the :beta images"
+            echo "Would push tags atomically with a GitHub App token; release.yml then creates the prerelease and the :beta images"
             echo "Set repository variable BETA_PUBLISH=true to enable real publishing"
             echo "Or run workflow_dispatch with dry_run=false (BETA_PUBLISH must still be true)"
             echo "================="

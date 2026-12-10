@@ -6,10 +6,11 @@
 # receives write permissions and runs only when evaluation passes, dry_run is
 # false and the run is on dev.
 #
-# Opening the PR needs the owner's GO_UPGRADE_TOKEN secret (fine-grained PAT or
-# GitHub App token with Contents, Pull requests and Workflows read/write on this
-# repository). The default GITHUB_TOKEN cannot be used: it is refused for any
-# push that changes .github/workflows/*, which this bump does (go-version).
+# Opening the PR uses a short-lived installation token for the weft GitHub App
+# (repository variable WEFT_APP_CLIENT_ID, secret WEFT_APP_PRIVATE_KEY; see
+# docs/CI_CD_AND_HOOKS.md). The default GITHUB_TOKEN cannot be used: it is
+# refused for any push that changes .github/workflows/*, which this bump does
+# (go-version), and a PR it opens does not start the CI workflows.
 name: Go upgrade
 
 on:
@@ -69,7 +70,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
-          HAS_TOKEN: ${{ secrets.GO_UPGRADE_TOKEN != '' }}
+          HAS_APP: ${{ vars.WEFT_APP_CLIENT_ID != '' && secrets.WEFT_APP_PRIVATE_KEY != '' }}
         run: |
           # TODO(#35, #39): scheduled runs stay dry runs until the fail-closed and
           # benchmark stages exist; then default them to false here and in the
@@ -85,8 +86,8 @@ jobs:
               echo "::error::dry_run=false is only allowed on dev (this run is on $REF); the PR is opened against dev from the evaluated commit"
               exit 1
             fi
-            if [ "$HAS_TOKEN" != "true" ]; then
-              echo "::error::dry_run=false needs the GO_UPGRADE_TOKEN secret (token with Contents, Pull requests and Workflows read/write). The default GITHUB_TOKEN cannot push workflow-file changes."
+            if [ "$HAS_APP" != "true" ]; then
+              echo "::error::dry_run=false needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (GitHub App with Contents, Pull requests and Workflows read/write). The default GITHUB_TOKEN cannot push workflow-file changes."
               exit 1
             fi
           fi
@@ -192,11 +193,23 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # Minted here, after the long evaluation (installation tokens last one
+      # hour), limited to this repository and revoked when the job ends.
+      - name: Create the GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WEFT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
       # The commit that was evaluated, not whatever dev is now.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          token: ${{ secrets.GO_UPGRADE_TOKEN }}
+          token: ${{ steps.app_token.outputs.token }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -209,7 +222,7 @@ jobs:
 
       - name: Push branch and open PR
         env:
-          GH_TOKEN: ${{ secrets.GO_UPGRADE_TOKEN }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
           CURRENT: ${{ needs.evaluate.outputs.current }}
           CANDIDATE: ${{ needs.evaluate.outputs.candidate }}
         run: |

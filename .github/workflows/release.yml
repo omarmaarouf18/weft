@@ -3,7 +3,7 @@
 # without requiring a CHANGELOG section.
 #
 # One path only: ci.yml (beta) and release-stable.yml (stable) push tags with
-# RELEASE_TOKEN, then dispatch this workflow explicitly with the `tag` input.
+# the weft GitHub App token, then dispatch this workflow explicitly with the `tag` input.
 # Neither workflow creates a release or builds images itself.
 #
 # The explicit dispatch exists because GitHub skips push events when more than

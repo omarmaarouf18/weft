@@ -32,7 +32,7 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, stack smoke test, **publish-beta** job (after Gate + Stack on push to dev; pushes tags then dispatches `release.yml`) |
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
-| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with `RELEASE_TOKEN`), then dispatches `release.yml` with the version |
+| `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
 | `go-upgrade.yml` | weekly cron, `workflow_dispatch` | discover stable Go (>= 14d old), run gate + fail-closed + `benchstat`, open PR |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
@@ -45,7 +45,7 @@ The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR
 2. Creates a detached release commit with `kit-version.sh`
 3. Verifies with a `GOWORK=off` build of every library module
 4. Tags all modules atomically (`vX.Y.Z-beta.N`, `kit/...`, `drivers/...`)
-5. Pushes the tags with `RELEASE_TOKEN`, then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes five
+5. Pushes the tags with a short-lived token of the weft GitHub App (see [GitHub App](#github-app)), then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes five
 
 Controlled by:
 - Repository variable `BETA_PUBLISH` (default false → dry run)
@@ -55,8 +55,8 @@ Controlled by:
 
 Manual trigger with version input. Runs in `release` environment with owner as required reviewer.
 Validates the version, runs `scripts/gate.sh` in the same job (so the stamp matches the tree),
-then calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags with
-`RELEASE_TOKEN`). It then dispatches `release.yml` with the version, because GitHub skips push
+then calls `scripts/release.sh` (pre-checks, tag repo+libs, atomic push main+tags with a
+GitHub App token). It then dispatches `release.yml` with the version, because GitHub skips push
 events when more than three tags are pushed at once. `release.yml` creates the GitHub release and
 the stable images; this workflow does neither itself.
 
@@ -85,14 +85,63 @@ that adds the ruleset files).
 | `main.json` | `main` branch | PR required; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
 | `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
-Bypass actors use `RepositoryRole:Admin` (actor_id 5). For production, replace with a dedicated
-GitHub App (`actor_type: Integration`, the App id) and push with its installation token
-(`RELEASE_TOKEN` secret). The `release` environment is created by `scripts/apply-rulesets.sh` with
-the repository owner as required reviewer.
+Bypass actors are `RepositoryRole:Admin` (actor_id 5) plus, on `main.json` and `tags.json`, the weft
+GitHub App (`actor_type: Integration`). The App's numeric ID is not stored in the repository:
+`scripts/apply-rulesets.sh` adds it when you run it with `WEFT_APP_ID=<App ID>` (see
+[GitHub App](#github-app)). Without it only admins bypass, and the release workflows are refused.
+The `release` environment is created by `scripts/apply-rulesets.sh` with the repository owner as
+required reviewer.
 
 The explicit `gh workflow run` steps use `github.token`; their jobs grant `actions: write` for it
-(`workflow_dispatch` is the one event `github.token` may trigger). `RELEASE_TOKEN` is only needed for
-the tag push, to bypass the tag ruleset.
+(`workflow_dispatch` is the one event `github.token` may trigger). The GitHub App token is only
+needed for pushing tags and `main`, to bypass their rulesets.
+
+## GitHub App
+
+Release and Go-upgrade automation push as one GitHub App instead of a personal access token, so no
+long-lived token tied to a person exists. Each job mints an installation token with
+`actions/create-github-app-token` (pinned by SHA), limited to this repository and to the permissions
+that job needs, and the action revokes it when the job ends.
+
+| Workflow | Job | Token permissions | Why |
+|---|---|---|---|
+| `ci.yml` | `publish-beta` (live runs only) | Contents: write | push the five beta tags past the tag ruleset |
+| `release-stable.yml` | `release` | Contents: write, Workflows: write | fast-forward `main` (its range changes `.github/workflows/*`) and push tags |
+| `go-upgrade.yml` | `open-pr` | Contents, Pull requests, Workflows: write | push `auto/go-*` (the bump rewrites workflow `go-version` lines) and open the PR; a PR opened with an App token starts `ci.yml` |
+
+Dry runs and every other job use `github.token` only and never touch the App.
+
+### One-time setup
+
+1. **Create the App.** GitHub, Settings, Developer settings, GitHub Apps, New GitHub App
+   (<https://github.com/settings/apps/new>).
+   - GitHub App name: unique, for example `weft-release-bot`. Homepage URL: this repository's URL.
+   - Webhook: untick **Active** (no webhook is needed).
+   - Repository permissions: **Contents** Read and write, **Pull requests** Read and write,
+     **Workflows** Read and write. **Metadata** (Read-only) is added automatically. Nothing else.
+   - Where can this GitHub App be installed: **Only on this account**.
+2. **Note the IDs.** On the App's settings page copy the **Client ID** (starts with `Iv`) and the
+   **App ID** (a number). They are different values.
+3. **Generate a private key** (same page, Private keys, Generate a private key). GitHub downloads a
+   `.pem` file; this is the only copy.
+4. **Install the App.** Install App, choose your account, Only select repositories, `weft`.
+5. **Store the credentials**, then delete the `.pem` from your machine:
+   ```bash
+   gh variable set WEFT_APP_CLIENT_ID --body "<Client ID>"
+   gh secret set WEFT_APP_PRIVATE_KEY < ~/Downloads/<app-name>.<date>.private-key.pem
+   ```
+   (or in the repository: Settings, Secrets and variables, Actions: variable `WEFT_APP_CLIENT_ID`,
+   secret `WEFT_APP_PRIVATE_KEY` with the whole PEM including the `BEGIN` and `END` lines).
+6. **Let the App bypass the rulesets** (the App must be installed first):
+   ```bash
+   WEFT_APP_ID=<App ID> bash scripts/apply-rulesets.sh
+   ```
+7. **Check it** with a dry run: Actions, Go upgrade, Run workflow on `dev` with `dry_run=false`
+   fails fast with a clear message if the variable or secret is missing; `ci.yml` does the same for
+   a real beta publish (`BETA_PUBLISH=true`).
+
+To rotate the key, generate a new private key, update `WEFT_APP_PRIVATE_KEY`, then delete the old key
+on the App's page. To stop all release automation at once, suspend the App.
 
 ## Hooks
 
@@ -151,12 +200,13 @@ when run on `dev`.
 
 ### One-time setup for the PR step
 
-Opening the PR needs a repository secret `GO_UPGRADE_TOKEN`: a fine-grained personal access token
-(or GitHub App token) limited to this repository with **Contents**, **Pull requests** and
-**Workflows** read and write. The default `GITHUB_TOKEN` cannot be used, because GitHub refuses any
-push that changes `.github/workflows/*` and this bump rewrites the `go-version` lines. A run with
-`dry_run=false` and no secret fails immediately with that message. As a bonus, a PR opened with this
-token triggers `ci.yml` like any other PR, so a required CI check can report on it.
+Opening the PR needs the weft GitHub App ([GitHub App](#github-app)): the repository variable
+`WEFT_APP_CLIENT_ID` and the secret `WEFT_APP_PRIVATE_KEY`. The `open-pr` job mints a token with
+**Contents**, **Pull requests** and **Workflows** write. The default `GITHUB_TOKEN` cannot be used,
+because GitHub refuses any push that changes `.github/workflows/*` and this bump rewrites the
+`go-version` lines. A run with `dry_run=false` and no App configured fails immediately with that
+message. As a bonus, a PR opened with the App token triggers `ci.yml` like any other PR, so a
+required CI check can report on it.
 
 ### Tests
 
