@@ -10,3 +10,8 @@ coverage.out
 !.env.example
 staging-results/
 dev-keys.env
+
+# go build output of the main packages
+/examples/orders/orders
+/ports/saas-chat/saas-chat
+/tools/weft/weft
