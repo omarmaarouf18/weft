@@ -4,7 +4,7 @@
 # stages through the same scripts.
 #
 # Stages: versions, gofmt, go.mod tidiness, build + vet, tests (-race),
-# weft smoke, release dry run, go-upgrade script tests, gosec, govulncheck,
+# weft smoke, release dry run, go-upgrade and api-check script tests, gosec, govulncheck,
 # gitleaks, actionlint and compose validation (the last two when those tools are
 # installed locally; CI always has them).
 #
@@ -159,6 +159,10 @@ release_dry_run() {
 }
 stage release-dry-run release_dry_run
 stage go-upgrade-tests bash scripts/go-upgrade_test.sh
+# The API compatibility check itself runs against a pull request's base (the
+# "API compatibility" job in ci.yml, `make api-check` locally); here only its
+# script is tested.
+stage api-check-tests bash scripts/api-check_test.sh
 stage tools load_tools
 if [ -n "${GOSEC_BIN:-}" ]; then
 	stage gosec gosec_all

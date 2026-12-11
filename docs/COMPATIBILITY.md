@@ -392,8 +392,45 @@ The CHANGELOG's headings from `v1.0.0` are Added, Changed, Deprecated, Fixed, Se
 used only for `v0.x` and for a major version. "Changed" holds only what this page does not cover
 (dev-only behaviour, performance, message text), because a change to covered behaviour is breaking by
 definition. `.github/pull_request_template.md` and the issue briefs still say Breaking / Added /
-Fixed and are updated when the headings switch at `v1.0.0`. The compatibility check in CI (#13) enforces the Go API
-part of section 2.1 on every pull request; until it exists, review does.
+Fixed and are updated when the headings switch at `v1.0.0`.
+
+### The Go API check in CI
+
+The Go API part of section 2.1 is enforced by a machine, not only by review. Every pull request runs
+the `API compatibility` job (`scripts/api-check.sh`; locally `make api-check`). For `kit` and each
+driver it compares the exported API of the pull request, as merged, with the exported API of the
+base commit, using [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) (pinned in
+`tools/versions.env`), and fails on any incompatible change. It is a required check of `dev`.
+
+- **What it flags:** what `apidiff` calls incompatible: a removed or renamed package, type, function,
+  method, field, constant or variable, a changed signature, type or constant value, and a method added
+  to an exported interface (a driver or a consumer that implements it stops compiling; section 2.1).
+  Additions are not breaking and are only listed in the job log. `internal/` packages are not part of
+  the API. A removed library module or a changed module path counts as a break.
+- **What it does not flag:** everything outside the Go API (environment variables, HTTP, events,
+  formats, behaviour). The golden tests of section 8 and review cover those. A change in behaviour
+  with the same signature passes this check and may still be breaking.
+- **It fails closed.** A module that cannot be loaded (a compile error on either side, a missing base
+  commit) fails the job; it is never read as "no breaks".
+
+**Allowing an intended break.** Before `v1.0.0-rc.1` an owner-approved cleanup may break the API
+(section 1). To let one through, add one line per change to
+[`.github/api-breaks.allow`](../.github/api-breaks.allow) in the same pull request:
+
+```
+<module> | <change exactly as the check prints it> | <why, and who approved it>
+```
+
+The module is the directory (`kit`, `drivers/redis`), the change is the line the failing job printed
+after the module name, and the reason is required. An entry allows exactly that change in that
+module and nothing else, so a second break in the same pull request still fails. The file is part of
+the diff, so the owner sees every break in review. The check prints allowed breaks as such, and notes
+entries that no longer match anything: remove them once the change is in the base.
+
+From `v1.0.0-rc.1` an entry is a decision to ship a `v2`: it needs the owner's explicit approval
+named in the reason (section 1), and the check does not make that decision. After a `v1.0.0` release,
+the file is emptied; run `scripts/api-check.sh --base kit/v1.0.0` (any release tag works as the
+base) to compare a branch with what consumers have.
 
 ## 8. Open items
 
@@ -405,6 +442,6 @@ part of section 2.1 on every pull request; until it exists, review does.
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |
 | Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
-| API-compatibility check in CI | 7 | **#13** |
+| API-compatibility check in CI | 7 | done, [The Go API check in CI](#the-go-api-check-in-ci) |
 | Upgrade path of generated code | 3 | **#54** |
 | Release scripts for `release/v1` | 6 | **#29** |

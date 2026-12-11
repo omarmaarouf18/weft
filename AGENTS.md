@@ -77,7 +77,8 @@ If a doc and the code disagree, **stop and ask** rather than guessing which one 
     covers (Go API, environment variables, HTTP APIs, events, token claims, persisted data, file
     formats, metrics, log fields) breaks in v1.x: a break is a new major version, and removing
     something needs a `Deprecated:` notice in an earlier minor release. If a change might be
-    breaking, stop and ask.
+    breaking, stop and ask. CI blocks a Go API break (`API compatibility`, `make api-check`); an
+    entry in `.github/api-breaks.allow` is the owner's decision, never an agent's.
 
 ## 4. Repo map
 
