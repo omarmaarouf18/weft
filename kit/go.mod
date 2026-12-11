@@ -2,7 +2,7 @@ module github.com/omarmaarouf18/weft/kit
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.4.0

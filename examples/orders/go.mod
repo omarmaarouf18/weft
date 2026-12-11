@@ -2,7 +2,7 @@ module github.com/omarmaarouf18/weft/examples/orders
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/omarmaarouf18/weft/drivers/mongo v0.0.0
