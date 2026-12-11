@@ -8,7 +8,7 @@ it. The kit defines the what as small interfaces, the *capabilities*. Drivers pr
 | Capability | Interface | Guarantee | Used by |
 |---|---|---|---|
 | Durable events | `bus.Bus` | At least once per consumer group; instances of a group share work; retries, then a dead-letter stream | `s.Publish`, `s.Subscribe`, your consumers |
-| Values with a lifetime | `kv.Store` | Get / Set / Delete with TTL; `Take` is atomic (exactly one concurrent caller wins); `Replace` keeps the lifetime | `jwt` revocation, the auth service's codes and refresh tokens |
+| Values with a lifetime | `kv.Store` | Get / Set / Delete with TTL; `Take` is atomic (exactly one concurrent caller wins); `Replace` keeps the lifetime | `jwt` revocation (and its store generation marker, [SECURITY](SECURITY.md#revocation-store)), the auth service's codes and refresh tokens |
 | Broadcast | `pubsub.PubSub` | Every instance, at most once, nothing stored; order kept per publisher and channel | `ws` fan-out, account events from `jwt` |
 | Rate-limit store | `ratelimit.Store` | Atomic count-and-lock per key across instances | `ratelimit` limiters, the gateway, auth |
 
