@@ -121,8 +121,8 @@ Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:
      the same change (`make kit-version VERSION=<next version> DRIVERS=<name>`); requirements are
      never lowered. Before the first kit tag exists nothing can prove that a driver compiles against
      its floor (in the repository it builds against `../kit`), so reviewers check it. Once tags
-     exist, the clean-room consumer test (#25) proves it: a fresh module that requires
-     `kit@<floor>` and `drivers/<name>@<version>` and builds it.
+     exist, the clean-room consumer test proves it (see "Consumer test"): a fresh module that
+     requires `drivers/<name>@<version>` alone resolves the kit floor and builds it.
 5. **`replace` directives stay.** Drivers keep `replace .../kit => ../../kit` so a checkout builds
    against its own kit. Consumers ignore the replace directives of their dependencies, which is why
    point 4 matters.
@@ -144,6 +144,49 @@ refusals, `v1.0.0-rc.1` followed by `v1.0.0` (with `go mod tidy -diff` in every 
 remote and builds it. It shows `drivers/redis@v1.0.1` pulling kit `v1.0.0`. The gate runs the same
 rehearsal without the consumer step (`make release-dry-run NO_CONSUMER=1` does that by hand; the
 consumer step needs the Go module proxy).
+
+## Consumer test
+
+The workspace hides what a user sees: `go.work` and the `replace` directives make every module build
+against its neighbours. `scripts/consumer-test.sh` does what a user does, in a scratch directory
+outside the repository with `GOWORK=off` and the Go version of `tools/versions.env`:
+
+1. For `kit` and for each driver on its own: a fresh module that imports it, `go get`, `go mod tidy`,
+   `go build <module>/...`. A driver alone pulls the kit version its `go.mod` names, so this proves
+   the driver compiles against its kit floor (rule 4 above). Tag mode also asserts that the kit it
+   resolved is exactly the floor in the driver's `go.mod`, and nothing newer.
+2. A minimal service (`service.Main` with the redis, mongo and otlp drivers, one route) in a fresh
+   module that requires every library module: `go build`, `go vet`, `go test -race`, then the binary
+   runs (`-check-env`, `/healthz`, `/hello`, `-healthcheck`).
+
+```sh
+scripts/consumer-test.sh v1.0.0          # tag mode: public proxy and checksum database, nothing local
+scripts/consumer-test.sh --ref <commit>  # ref mode: a commit, branch or tag of the upstream repository
+make consumer-test REF=<commit>          # the same, from make
+```
+
+Tag mode is the real proof and needs the tags to exist. Ref mode fetches the weft modules straight
+from GitHub at that commit (a pseudo-version) and is for the times before a tag exists. A kit
+version that a driver names but that is not a tag (the `v0.0.0` placeholder before the first
+release, or the version a release PR is about to create) cannot be fetched, so ref mode maps it to
+the kit at the same commit with a consumer-side `replace` and prints a `NOTE`. Everything else is
+real: an existing tag is used as is, and a driver that needs a kit API newer than its floor fails.
+The commit must be pushed. The release fetches the tags through the public proxy, which can lag a
+few minutes behind a push; the script retries (`CONSUMER_TEST_RETRIES`, `CONSUMER_TEST_RETRY_SLEEP`).
+
+Where it runs (`.github/workflows/consumer-test.yml`, `release-stable.yml`):
+
+| When | Mode | What a failure does |
+|---|---|---|
+| nightly | `--ref dev`, and the newest `vX.Y.Z[-pre]` tag in tag mode (skipped while none exists) | the nightly run fails |
+| pull request that changes the script, the workflow, a `go.mod`, `semver.sh` or `modules.sh` | `--ref <PR head>` | the check fails |
+| `release-stable.yml`, before `scripts/release.sh` | `--ref <commit to release>` | **no tag is created** |
+| `release-stable.yml`, after the tags are pushed | tag mode, the released version | the workflow stops before the GitHub release and the images are created; the tags stay (never move a tag), so the fix is the next patch |
+| manual: Actions, Consumer test | a `version` (release candidates: run it with the rc tag) or a `ref` | the run fails |
+
+Release tags are pushed five at a time and GitHub then sends no push events, so there is no tag
+trigger. `scripts/release.sh` itself does not run the test: `make release-dry-run` calls it against
+a local bare remote the proxy cannot see. The workflow runs the test around it instead.
 
 ## Releases
 

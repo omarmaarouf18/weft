@@ -1,0 +1,150 @@
+# Consumer test — can someone outside this repository `go get` weft and build a
+# service? (scripts/consumer-test.sh, docs/WORKFLOW.md "Consumer test").
+#
+#   nightly            dev as a pseudo-version, and the newest release tag
+#   manual             any tag (version) or commit/branch (ref)
+#   pull request       when the script, this workflow, a go.mod or semver
+#                      helpers change: the PR head commit
+#   release-stable.yml runs the script itself, before the tags (the commit that
+#                      will be released) and after them (the tags, from the
+#                      public module proxy), so a failure blocks the release
+#
+# Release tags are pushed five at a time and GitHub sends no push events for
+# that, so there is no tag trigger: the release workflow runs the tag-mode
+# check itself, and a release candidate is checked by running this workflow by
+# hand with its version (or by the nightly run, which picks the newest tag).
+name: Consumer test
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag to check (e.g. v1.0.0-rc.1); leave empty to check a ref'
+        type: string
+        required: false
+      ref:
+        description: 'Commit, branch or tag to check when version is empty (default: dev)'
+        type: string
+        required: false
+        default: dev
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'scripts/consumer-test.sh'
+      - 'scripts/semver.sh'
+      - 'scripts/modules.sh'
+      - '.github/workflows/consumer-test.yml'
+      - '**/go.mod'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: consumer-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The development head (or the pull request head, or the ref asked for), as a
+  # pseudo-version. Kit versions that are not tags yet (the v0.0.0 placeholder
+  # before the first release) are mapped to the same commit and reported.
+  ref:
+    name: Consumer test (ref)
+    if: >-
+      github.event_name != 'workflow_dispatch' || github.event.inputs.version == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Choose the commit
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+          pull_request)
+            if [ "$PR_FORK" = "true" ]; then
+              echo "A pull request from a fork cannot be fetched as a module version; skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            ref="$PR_HEAD_SHA" ;;
+          workflow_dispatch) ref="${INPUT_REF:-dev}" ;;
+          *) ref="dev" ;;
+          esac
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # The scripts come from the commit under test, so a pull request that
+      # changes them is checked with its own version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pick.outputs.skip != 'true'
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.pick.outputs.skip != 'true'
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Resolve, build and run a service from a fresh module
+        if: steps.pick.outputs.skip != 'true'
+        env:
+          REF: ${{ steps.pick.outputs.ref }}
+        run: bash scripts/consumer-test.sh --ref "$REF"
+
+  # A published tag, through the public module proxy and checksum database,
+  # with nothing local: what a user actually experiences. On a schedule this is
+  # the newest tag; before the first release there is none and the job says so.
+  tag:
+    name: Consumer test (tag)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Choose the tag
+        id: pick
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          . scripts/semver.sh
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Newest root release tag (vX.Y.Z[-pre]); module tags (kit/vX.Y.Z) are
+          # created with it.
+          newest=""
+          while IFS= read -r tag; do
+            semver_valid "$tag" || continue
+            if [ -z "$newest" ] || [ "$(semver_cmp "$tag" "$newest")" -gt 0 ]; then newest="$tag"; fi
+          done < <(git tag -l 'v*')
+          if [ -z "$newest" ]; then
+            echo "::notice::No release tag exists yet; nothing to check in tag mode."
+            echo "version=" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$newest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the tag from the module proxy and build a service
+        if: steps.pick.outputs.version != ''
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: bash scripts/consumer-test.sh "$VERSION"

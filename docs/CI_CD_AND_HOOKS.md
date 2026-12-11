@@ -22,6 +22,12 @@ tree has no stamp); on GitHub it runs in `.github/workflows/ci.yml`. Both read t
 | actionlint | workflows | any finding (local: only if installed) |
 | compose-validate | `scripts/compose-validate.sh` | invalid compose (local: only if Docker exists) |
 
+In CI the gate job also starts MongoDB and Redis service containers and sets `TEST_MONGO_URI` and
+`TEST_REDIS_URI`, so the tests that need a real server run there (the Redis driver's `TestReal*`:
+the conformance suites, stream trimming and claiming, blocking reads past the read timeout, a stalled
+server, dropped connections). Locally they are skipped unless you set the variables, for example
+`TEST_REDIS_URI=redis://localhost:6379/15 go test ./drivers/redis/` (the tests flush that database).
+
 CI adds a **stack smoke test**: it builds every image, starts `deploy/docker-compose.yml`, waits for
 every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` through the gateway.
 
@@ -33,6 +39,7 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
+| `consumer-test.yml` | nightly cron, pull requests touching the script or a `go.mod`, workflow_dispatch (version or ref) | clean-room consumer test: a fresh module outside the repo `go get`s kit and each driver, builds and runs a minimal service (`scripts/consumer-test.sh`, docs/WORKFLOW.md "Consumer test"); `release-stable.yml` runs the same script before the tags (the commit) and after them (the tags) |
 | `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
