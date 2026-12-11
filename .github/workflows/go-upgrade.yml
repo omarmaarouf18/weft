@@ -1,20 +1,36 @@
-# Go upgrade — weekly check for a new stable Go toolchain (>= 14 days old).
-# Runs check-versions, the full gate (scripts/gate.sh), fail-closed tests (#35),
-# and interleaved benchstat benchmarks (#39) before opening a PR to dev.
+# Go upgrade — keeps the Go toolchain and the dependencies it needs up to date.
+#
+# Two things run here:
+#
+# * Daily: govulncheck on every module. A reachable vulnerability with a published
+#   fix (a Go release for the standard library, a module version for a
+#   dependency) is fixed the same day: the toolchain goes to the release that
+#   fixes it, with no 14-day wait, and each dependency to the fixed version only.
+#   The gate runs on the result and, when it passes, a PR to dev is opened and,
+#   with the repository variable AUTO_MERGE_UPGRADES=true, set to merge itself
+#   once Gate and Stack smoke test are green. A new advisory therefore does not
+#   leave every PR red for longer than a day.
+# * Mondays: the routine bump to the newest stable Go that is >= 14 days old.
+#   Still a dry run until the fail-closed (#35) and benchmark (#39) suites exist.
+#
+# The schedule runs this file from the default branch (main) but evaluates and
+# opens PRs against dev. Until dev has been released to main, main's copy of this
+# file is the one the cron runs (see docs/CI_CD_AND_HOOKS.md).
 #
 # Least-privilege split: `evaluate` runs with contents:read; only `open-pr`
-# receives write permissions and runs only when evaluation passes, dry_run is
-# false and the run is on dev.
+# receives write permissions and runs only when evaluation passes and dry_run is
+# false.
 #
 # Opening the PR uses a short-lived installation token for the weft GitHub App
 # (repository variable WEFT_APP_CLIENT_ID, secret WEFT_APP_PRIVATE_KEY; see
 # docs/CI_CD_AND_HOOKS.md). The default GITHUB_TOKEN cannot be used: it is
-# refused for any push that changes .github/workflows/*, which this bump does
-# (go-version), and a PR it opens does not start the CI workflows.
+# refused for any push that changes .github/workflows/*, which a toolchain bump
+# does (go-version), and a PR it opens does not start the CI workflows.
 name: Go upgrade
 
 on:
   schedule:
+    - cron: '17 5 * * *'
     - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
@@ -54,91 +70,148 @@ jobs:
       TEST_MONGO_URI: mongodb://localhost:27017
     outputs:
       should_run: ${{ steps.select.outputs.should_run }}
+      mode: ${{ steps.select.outputs.mode }}
       current: ${{ steps.select.outputs.current }}
       candidate: ${{ steps.select.outputs.candidate }}
+      osv_ids: ${{ steps.scan.outputs.osv_ids }}
+      base_sha: ${{ steps.base.outputs.sha }}
       passed: ${{ steps.run.outputs.passed }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
     steps:
+      # A scheduled run starts on main (the default branch); the work is always
+      # against dev. A manual run evaluates the ref it was started on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve dry-run mode
-        id: mode
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          REF: ${{ github.ref }}
-          HAS_APP: ${{ vars.WEFT_APP_CLIENT_ID != '' && secrets.WEFT_APP_PRIVATE_KEY != '' }}
+      - name: Read the evaluated commit and the current Go version
+        id: base
         run: |
-          # TODO(#35, #39): scheduled runs stay dry runs until the fail-closed and
-          # benchmark stages exist; then default them to false here and in the
-          # dry_run input. A non-dry run without those stages fails, never skips.
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            dry_run="$INPUT_DRY_RUN"
-          else
-            dry_run=true
-          fi
-          if [ "$dry_run" != "true" ]; then
-            # Fail before the 45-minute evaluation, not after it.
-            if [ "$REF" != "refs/heads/dev" ]; then
-              echo "::error::dry_run=false is only allowed on dev (this run is on $REF); the PR is opened against dev from the evaluated commit"
-              exit 1
-            fi
-            if [ "$HAS_APP" != "true" ]; then
-              echo "::error::dry_run=false needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (GitHub App with Contents, Pull requests and Workflows read/write). The default GITHUB_TOKEN cannot push workflow-file changes."
-              exit 1
-            fi
-          fi
-          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # shellcheck source=/dev/null
+          . tools/versions.env
+          echo "current=$GO_VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p "${{ runner.temp }}/go-upgrade"
 
-      - name: Select Go candidate
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.base.outputs.current }}
+          cache-dependency-path: '**/go.sum'
+
+      - name: Install govulncheck
+        run: bash scripts/install-tools.sh govulncheck >> "$GITHUB_ENV"
+
+      # The same reachability test the gate's govulncheck stage uses, so a clean
+      # scan means that stage passes. A scan that cannot run fails the job: it
+      # never reads as "nothing to fix".
+      - name: Scan for reachable vulnerabilities with a fix
+        id: scan
+        run: |
+          out="$(bash scripts/vuln-fix.sh scan "${{ runner.temp }}/go-upgrade/findings.tsv")"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Reachable vulnerabilities"
+            echo ""
+            if [ -s "${{ runner.temp }}/go-upgrade/findings.tsv" ]; then
+              echo "| Module dir | Advisory | Vulnerable module | Fixed in |"
+              echo "|---|---|---|---|"
+              awk -F'\t' '{ printf "| %s | %s | %s | %s |\n", $1, $2, $3, ($4 == "" ? "no fix yet" : $4) }' "${{ runner.temp }}/go-upgrade/findings.tsv"
+            else
+              echo "None."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide what to do
         id: select
         env:
           FORCED_VERSION: ${{ inputs.go_version }}
+          GO_FIX: ${{ steps.scan.outputs.go_fix }}
+          DEP_FIXES: ${{ steps.scan.outputs.dep_fixes }}
+          ROUTINE: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 6 * * 1' }}
         run: |
-          args=()
-          if [ -n "$FORCED_VERSION" ]; then
-            args+=(--version "$FORCED_VERSION")
-          fi
-          out="$(bash scripts/go-upgrade.sh select "${args[@]}")"
+          out="$(bash scripts/go-upgrade.sh plan --forced "${FORCED_VERSION:-}" --go-fix "${GO_FIX:-}" --dep-fixes "${DEP_FIXES:-0}" --routine "$ROUTINE")"
           printf '%s\n' "$out"
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           should_run="$(printf '%s\n' "$out" | awk -F= '$1=="should_run"{print $2}')"
           if [ "$should_run" != "true" ]; then
-            reason="$(printf '%s\n' "$out" | awk -F= '$1=="reason"{print $2}')"
+            reason="$(printf '%s\n' "$out" | awk -F= '$1=="reason"{print substr($0, 8)}')"
             {
-              echo "## Go toolchain upgrade check"
+              echo "## Go upgrade check"
               echo ""
               echo "No upgrade needed: $reason"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Resolve dry-run mode
+        id: mode
         if: steps.select.outputs.should_run == 'true'
-        with:
-          go-version: ${{ steps.select.outputs.current }}
-          cache-dependency-path: '**/go.sum'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+          MODE: ${{ steps.select.outputs.mode }}
+          HAS_APP: ${{ vars.WEFT_APP_CLIENT_ID != '' && secrets.WEFT_APP_PRIVATE_KEY != '' }}
+        run: |
+          # A security fix is a real run on a schedule: waiting for a human to
+          # press a button is what left every PR red. The routine bump stays a
+          # dry run until the fail-closed and benchmark stages exist
+          # (TODO #35, #39: then make it real here and default the dry_run input
+          # to false). A manual run does what its dry_run input says.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            dry_run="$INPUT_DRY_RUN"
+          elif [ "$MODE" = "security" ]; then
+            dry_run=false
+          else
+            dry_run=true
+          fi
+          if [ "$dry_run" != "true" ]; then
+            # Fail before the long evaluation, not after it.
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" != "refs/heads/dev" ]; then
+              echo "::error::dry_run=false is only allowed on dev (this run is on $REF); the PR is opened against dev from the evaluated commit"
+              exit 1
+            fi
+            if [ "$HAS_APP" != "true" ]; then
+              echo "::error::A real run needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (GitHub App with Contents, Pull requests and Workflows read/write). The default GITHUB_TOKEN cannot push workflow-file changes."
+              exit 1
+            fi
+          fi
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
 
       - name: Pre-warm candidate toolchain and CI tools
         if: steps.select.outputs.should_run == 'true'
         env:
+          CURRENT: ${{ steps.select.outputs.current }}
           CANDIDATE: ${{ steps.select.outputs.candidate }}
         run: |
-          GOTOOLCHAIN="go$CANDIDATE" go version
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          bash scripts/install-tools.sh benchstat
+          if [ "$CANDIDATE" != "$CURRENT" ]; then
+            GOTOOLCHAIN="go$CANDIDATE" go version
+            bash scripts/install-tools.sh benchstat
+          fi
 
       - name: Apply candidate toolchain
-        if: steps.select.outputs.should_run == 'true'
+        if: steps.select.outputs.should_run == 'true' && steps.select.outputs.candidate != steps.select.outputs.current
         env:
           CANDIDATE: ${{ steps.select.outputs.candidate }}
+        run: bash scripts/go-upgrade.sh apply "$CANDIDATE"
+
+      - name: Apply dependency fixes
+        if: steps.select.outputs.should_run == 'true' && steps.scan.outputs.dep_fixes != '0'
+        env:
+          GOTOOLCHAIN: go${{ steps.select.outputs.candidate }}
+        run: bash scripts/vuln-fix.sh apply-deps "${{ runner.temp }}/go-upgrade/findings.tsv"
+
+      # The exact change that was evaluated; open-pr applies this file, it does
+      # not recompute the change.
+      - name: Save the change
+        if: steps.select.outputs.should_run == 'true'
         run: |
-          mkdir -p "${{ runner.temp }}/go-upgrade"
-          bash scripts/go-upgrade.sh apply "$CANDIDATE"
           git diff > "${{ runner.temp }}/go-upgrade/upgrade.patch"
+          git diff --stat
 
       - name: Run upgrade gate
         id: run
@@ -146,11 +219,15 @@ jobs:
         env:
           CURRENT: ${{ steps.select.outputs.current }}
           CANDIDATE: ${{ steps.select.outputs.candidate }}
+          MODE: ${{ steps.select.outputs.mode }}
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
         run: |
           args=(--current "$CURRENT" --candidate "$CANDIDATE" --out-dir "${{ runner.temp }}/go-upgrade")
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--allow-pending-stages)
+          fi
+          if [ "$MODE" = "security" ]; then
+            args+=(--security-fix)
           fi
           if bash scripts/go-upgrade.sh run "${args[@]}"; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
@@ -180,10 +257,9 @@ jobs:
           exit 1
 
   open-pr:
-    name: Open Go upgrade PR
+    name: Open upgrade PR
     needs: evaluate
     if: >-
-      github.ref == 'refs/heads/dev' &&
       needs.evaluate.outputs.should_run == 'true' &&
       needs.evaluate.outputs.passed == 'true' &&
       needs.evaluate.outputs.dry_run == 'false'
@@ -208,7 +284,7 @@ jobs:
       # The commit that was evaluated, not whatever dev is now.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.evaluate.outputs.base_sha }}
           token: ${{ steps.app_token.outputs.token }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -221,43 +297,98 @@ jobs:
           go-version: ${{ needs.evaluate.outputs.current }}
 
       - name: Push branch and open PR
+        id: pr
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          MODE: ${{ needs.evaluate.outputs.mode }}
           CURRENT: ${{ needs.evaluate.outputs.current }}
           CANDIDATE: ${{ needs.evaluate.outputs.candidate }}
+          OSV_IDS: ${{ needs.evaluate.outputs.osv_ids }}
+          AUTO_MERGE: ${{ vars.AUTO_MERGE_UPGRADES }}
         run: |
-          branch="auto/go-$CANDIDATE"
+          set -euo pipefail
+          work="${{ runner.temp }}/go-upgrade"
+          if [ "$MODE" = "security" ]; then
+            # One rolling branch: a re-run rebuilds it from the current dev tip,
+            # so it is never behind and never piles up next to an older fix.
+            branch="auto/security-fix"
+            if [ "${#OSV_IDS}" -le 60 ] && [ -n "$OSV_IDS" ]; then
+              title="build: fix reachable vulnerabilities (${OSV_IDS//,/, })"
+            else
+              title="build: fix reachable vulnerabilities"
+            fi
+          else
+            branch="auto/go-$CANDIDATE"
+            title="build: bump Go to $CANDIDATE"
+          fi
+
           git checkout -B "$branch"
-          bash scripts/go-upgrade.sh apply "$CANDIDATE"
+          # The change that was evaluated, byte for byte.
+          git apply --index "$work/upgrade.patch"
           bash scripts/check-versions.sh
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u
-          git commit -m "build: bump Go to $CANDIDATE"
-          # auto/go-* is owned by this workflow: a re-run replaces it.
+          git config user.name "weft-ci-bot-omar[bot]"
+          git config user.email "6147185+weft-ci-bot-omar[bot]@users.noreply.github.com"
+          git commit -m "$title"
+          # auto/* is owned by this workflow: a re-run replaces it.
           git push --force origin "$branch"
 
           {
             echo "## What and why"
             echo ""
-            echo "Automated Go toolchain bump from \`$CURRENT\` to \`$CANDIDATE\`."
-            echo ""
-            cat "${{ runner.temp }}/go-upgrade/summary.md"
+            if [ "$MODE" = "security" ]; then
+              echo "Automated fix for reachable vulnerabilities that have a published fix (\`${OSV_IDS//,/\`, \`}\`). Found by \`govulncheck\` on dev; without this change the Gate stage fails on every PR."
+              echo ""
+              if [ "$CANDIDATE" != "$CURRENT" ]; then
+                echo "- Go toolchain: \`$CURRENT\` to \`$CANDIDATE\` (the release that fixes the standard-library findings; no 14-day wait for a security fix)"
+              fi
+              awk -F'\t' '$3 != "stdlib" && $4 != "" { printf "- `%s`: `%s` to `%s` (%s)\n", $1, $3, $4, $2 }' "$work/findings.tsv"
+              echo ""
+            else
+              echo "Automated Go toolchain bump from \`$CURRENT\` to \`$CANDIDATE\`."
+              echo ""
+            fi
+            cat "$work/summary.md"
             echo ""
             echo "## Checks"
             echo ""
-            echo "Every stage in the table above passed (a real run never accepts a PENDING or skipped stage)."
-            echo "Thresholds are the ones in \`scripts/go-upgrade.sh\`; the benchstat table above is the evidence."
+            echo "Every stage in the table above passed. The gate includes \`govulncheck\`, which is what proves the fix; thresholds are the ones in \`scripts/go-upgrade.sh\`."
             echo "- [x] \`bash scripts/check-versions.sh\` passes on this branch"
             echo ""
             echo "## For CHANGELOG"
             echo ""
-            echo "- Changed: Go toolchain bumped from $CURRENT to $CANDIDATE"
-          } > "${{ runner.temp }}/go-upgrade/pr-body.md"
+            if [ "$MODE" = "security" ]; then
+              echo "- Security: fixed reachable vulnerabilities ${OSV_IDS//,/, } (Go \`$CANDIDATE\`, updated dependencies)"
+            else
+              echo "- Changed: Go toolchain bumped from $CURRENT to $CANDIDATE"
+            fi
+          } > "$work/pr-body.md"
 
-          existing="$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[0].number')"
+          existing="$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
-            gh pr edit "$existing" --title "build: bump Go to $CANDIDATE" --body-file "${{ runner.temp }}/go-upgrade/pr-body.md"
+            gh pr edit "$existing" --title "$title" --body-file "$work/pr-body.md"
+            pr="$existing"
           else
-            gh pr create --base dev --head "$branch" --title "build: bump Go to $CANDIDATE" --body-file "${{ runner.temp }}/go-upgrade/pr-body.md"
+            gh pr create --base dev --head "$branch" --title "$title" --body-file "$work/pr-body.md"
+            pr="$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[0].number')"
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          echo "Opened or updated PR #$pr: $title" >> "$GITHUB_STEP_SUMMARY"
+
+      # Opt-in: repository variable AUTO_MERGE_UPGRADES=true and the repository
+      # setting "Allow auto-merge". GitHub then merges the PR itself once the
+      # required checks of the dev ruleset (Gate, Stack smoke test) are green;
+      # nothing is merged while one is red. Failing to enable it is a warning,
+      # not a failure: the PR is open and a human can merge it.
+      - name: Enable auto-merge
+        if: vars.AUTO_MERGE_UPGRADES == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          TITLE: ${{ steps.pr.outputs.title }}
+        run: |
+          if gh pr merge "$PR" --auto --merge --subject "merge: $TITLE (#$PR)"; then
+            echo "Auto-merge enabled on PR #$PR (merges when Gate and Stack smoke test pass)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not enable auto-merge on PR #$PR. Turn on 'Allow auto-merge' in the repository settings, or merge it by hand."
           fi

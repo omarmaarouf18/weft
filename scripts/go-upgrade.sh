@@ -7,6 +7,17 @@
 #   select [--version X.Y.Z]
 #       Find the newest stable Go release >= MIN_RELEASE_AGE_DAYS old (or
 #       validate a forced version) and print key=value results.
+#   plan [--forced X.Y.Z] [--go-fix X.Y.Z] [--dep-fixes N] [--routine true|false]
+#       Decide what the workflow should do, from the facts it has gathered, and
+#       print key=value results (should_run, current, candidate, reason, mode).
+#       mode is `security` when scripts/vuln-fix.sh found a reachable
+#       vulnerability that has a fix (--go-fix: the Go release that fixes it,
+#       --dep-fixes: how many third-party findings have a fixed version), else
+#       `routine`, else `none`. A security fix goes to the fixed Go release at once
+#       (no MIN_RELEASE_AGE_DAYS wait: a patch release for an advisory is the
+#       reason to move) and never beyond it; a dependency-only fix keeps the
+#       current toolchain (candidate == current). Routine mode is the
+#       MIN_RELEASE_AGE_DAYS discovery, taken only with --routine true.
 #   apply <version>
 #       Update GO_VERSION, toolchain lines (go.work + all go.mod), hardcoded
 #       workflow go-version lines, and Dockerfile FROM golang:<version>.
@@ -14,7 +25,7 @@
 #   bench-compare [--threshold PCT] [--alpha P] <old.txt> <new.txt>
 #       Compare benchmark results with benchstat; fail if any benchmark is
 #       statistically slower (p < alpha) by more than threshold %.
-#   run --current X.Y.Z --candidate X.Y.Z [--out-dir DIR] [--allow-pending-stages]
+#   run --current X.Y.Z --candidate X.Y.Z [--out-dir DIR] [--allow-pending-stages] [--security-fix]
 #       Run the upgrade gate in order and stop at the first failure:
 #         1. check-versions.sh
 #         2. gate.sh (full gate under candidate toolchain; a skipped gate
@@ -181,6 +192,41 @@ for cand in candidates:
 
 out(False, "", f"no stable release >= {min_age}d old newer than {cur_str}")
 PY
+}
+
+cmd_plan() {
+	local forced="" go_fix="" dep_fixes=0 routine=false cur sel
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		--forced) forced="${2:-}"; shift 2 ;;
+		--go-fix) go_fix="${2:-}"; shift 2 ;;
+		--dep-fixes) dep_fixes="${2:-0}"; shift 2 ;;
+		--routine) routine="${2:-false}"; shift 2 ;;
+		*) die "plan: unknown argument $1" ;;
+		esac
+	done
+	[[ "$dep_fixes" =~ ^[0-9]+$ ]] || die "plan: --dep-fixes must be a number, got '$dep_fixes'"
+	[ -z "$go_fix" ] || valid_semver "$go_fix" || die "plan: invalid --go-fix '$go_fix'"
+	cur="$(current_go_version)"
+	local mode=routine
+	if [ -n "$go_fix" ] || [ "$dep_fixes" -gt 0 ]; then mode=security; fi
+
+	if [ -n "$forced" ]; then
+		sel="$(cmd_select --version "$forced")"
+	elif [ -n "$go_fix" ]; then
+		sel="$(cmd_select --version "$go_fix")"
+		sel="$(printf '%s\n' "$sel" | sed "s/^reason=.*/reason=security fix: go$go_fix fixes a reachable vulnerability/")"
+	elif [ "$dep_fixes" -gt 0 ]; then
+		sel="$(printf 'should_run=true\ncurrent=%s\ncandidate=%s\nreason=security fix: %s reachable dependency vulnerabilit%s with a fixed version\n' \
+			"$cur" "$cur" "$dep_fixes" "$([ "$dep_fixes" -eq 1 ] && echo y || echo ies)")"
+	elif [ "$routine" = "true" ]; then
+		sel="$(cmd_select)"
+	else
+		sel="$(printf 'should_run=false\ncurrent=%s\ncandidate=\nreason=no reachable vulnerability has a fix, and this is not a routine toolchain check\n' "$cur")"
+		mode=none
+	fi
+	printf '%s\n' "$sel"
+	echo "mode=$mode"
 }
 
 cmd_apply() {
@@ -358,13 +404,14 @@ discover_fail_closed_tests() {
 }
 
 cmd_run() {
-	local cur="" cand="" out_dir="" allow_pending=0
+	local cur="" cand="" out_dir="" allow_pending=0 security_fix=0
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
 		--current) cur="${2:-}"; shift 2 ;;
 		--candidate) cand="${2:-}"; shift 2 ;;
 		--out-dir) out_dir="${2:-}"; shift 2 ;;
 		--allow-pending-stages) allow_pending=1; shift ;;
+		--security-fix) security_fix=1; shift ;;
 		*) die "run: unknown argument $1" ;;
 		esac
 	done
@@ -461,6 +508,9 @@ cmd_run() {
 			elif [ "$allow_pending" -eq 1 ]; then
 				echo "WARNING: fail-closed stage (#35) is not present yet; dry-run continuing (non-dry-run refuses)" >&2
 				record_stage "fail-closed" "PENDING (#35)" "No scripts/fail-closed.sh or TestFailClosed suite yet; allowed only in dry_run=true"
+			elif [ "$security_fix" -eq 1 ]; then
+				echo "WARNING: fail-closed stage (#35) is not present yet; allowed for a security fix" >&2
+				record_stage "fail-closed" "NOT PRESENT (#35)" "No scripts/fail-closed.sh or TestFailClosed suite yet; allowed because this change fixes a reachable vulnerability"
 			else
 				echo "ERROR: fail-closed stage (#35) not found; refusing upgrade" >&2
 				record_stage "fail-closed" "FAIL" "Missing scripts/fail-closed.sh or TestFailClosed suite (#35)"
@@ -474,10 +524,16 @@ cmd_run() {
 		echo "=== Stage 4: benchmarks (#39, interleaved -count=$BENCH_COUNT) ==="
 		local bench_mods
 		bench_mods="$(discover_benchmarks "go$cand" || true)"
-		if [ -z "$bench_mods" ]; then
+		if [ "$cand" = "$cur" ]; then
+			echo "stage 4 skipped: the toolchain does not change ($cur)"
+			record_stage "benchmarks" "N/A" "Toolchain unchanged ($cur); there is nothing to compare"
+		elif [ -z "$bench_mods" ]; then
 			if [ "$allow_pending" -eq 1 ]; then
 				echo "WARNING: no Benchmark* tests found (#39); dry-run continuing (non-dry-run refuses)" >&2
 				record_stage "benchmarks" "PENDING (#39)" "No benchmarks present yet; allowed only in dry_run=true"
+			elif [ "$security_fix" -eq 1 ]; then
+				echo "WARNING: no Benchmark* tests found (#39); allowed for a security fix" >&2
+				record_stage "benchmarks" "NOT PRESENT (#39)" "No benchmarks present yet; allowed because this change fixes a reachable vulnerability"
 			else
 				echo "ERROR: no Benchmark* tests found (#39); refusing upgrade" >&2
 				record_stage "benchmarks" "FAIL" "Missing Benchmark* suite (#39)"
@@ -534,7 +590,11 @@ cmd_run() {
 
 	# Write summary.md and failed_stage.txt
 	{
-		echo "## Go toolchain upgrade check: \`$cur\` -> \`$cand\`"
+		if [ "$cand" = "$cur" ]; then
+			echo "## Dependency fix check (Go \`$cur\` unchanged)"
+		else
+			echo "## Go toolchain upgrade check: \`$cur\` -> \`$cand\`"
+		fi
 		echo ""
 		if [ -n "$failed_stage" ]; then
 			echo "**Result: FAILED** at stage \`$failed_stage\` (staying on \`$cur\` as control)."
@@ -565,11 +625,12 @@ cmd_run() {
 
 case "${1:-}" in
 select) shift; cmd_select "$@" ;;
+plan) shift; cmd_plan "$@" ;;
 apply) shift; cmd_apply "$@" ;;
 bench-compare) shift; cmd_bench_compare "$@" ;;
 run) shift; cmd_run "$@" ;;
 *)
-	echo "usage: scripts/go-upgrade.sh {select|apply|bench-compare|run} ..." >&2
+	echo "usage: scripts/go-upgrade.sh {select|plan|apply|bench-compare|run} ..." >&2
 	exit 2
 	;;
 esac

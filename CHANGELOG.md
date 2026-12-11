@@ -115,6 +115,7 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   `X.Y.Z`, `X.Y`, `latest`.
 - A weekly Go toolchain upgrade workflow that opens a PR only if the gate, the fail-closed tests and a
   benchmark comparison pass (scheduled runs stay dry runs until those tests exist).
+- `go-upgrade.yml` also fixes reachable vulnerabilities on its own every day: it moves Go to the release that fixes a standard-library advisory (no 14-day wait) and each vulnerable dependency to its fixed version, runs the gate and opens a PR to `dev`, which auto-merges when `AUTO_MERGE_UPGRADES` is `true`. The routine Go bump stays weekly.
 
 ## v0.1.0
 
