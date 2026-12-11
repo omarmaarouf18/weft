@@ -85,6 +85,32 @@ jobs:
             bash scripts/gitleaks-scan.sh range "$PUSH_BEFORE" "$GITHUB_SHA"
           fi
 
+  # The v1 promise for Go consumers: a pull request must not break the exported
+  # API of kit or a driver (docs/COMPATIBILITY.md). apidiff compares the merge
+  # result with the pull request's base commit; an intended break is listed,
+  # with a reason, in .github/api-breaks.allow. Needs no services, so it runs
+  # next to the gate.
+  api:
+    name: API compatibility
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Compare the exported Go API with the base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/api-check.sh --base "$PR_BASE"
+
   # The real stack: build every image and run a sign-in through the gateway.
   stack:
     name: Stack smoke test

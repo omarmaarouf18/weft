@@ -30,6 +30,9 @@
           },
           {
             "context": "Stack smoke test"
+          },
+          {
+            "context": "API compatibility"
           }
         ]
       }
