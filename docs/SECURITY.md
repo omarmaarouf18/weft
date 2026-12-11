@@ -45,6 +45,10 @@ secrets need not live in the process environment.
 | Service identity | no verified certificate outside dev → 401 |
 | Readiness | `/readyz` fails, the load balancer drains the instance |
 
+Each row is exercised by a test that kills the dependency under a running component, checks that it
+denies, brings the dependency back and checks that the same component serves again without a restart
+(`make outage-test`; which test proves which row: [OPERATIONS.md, Outage drills](OPERATIONS.md#outage-drills)).
+
 ## Tokens (services/auth)
 
 - **Signing** (ADR 0006): Ed25519. Only auth holds private keys (`JWT_SIGNING_KEYS`). Services verify

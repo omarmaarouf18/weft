@@ -64,3 +64,40 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 | File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Put `newid:<hex>` first and keep the old key (with its id, or the bare old key); deploy; call `Reencrypt` for every stored object; remove the old key. |
 | One-time codes (`OTP_KEY`) | Replace and deploy: only codes issued in the last 5 minutes stop working. |
 | Service certificates | Issue new ones from the same CA and roll out; to change the CA, trust both CAs in `TLS_CA_PATH` during the switch. |
+
+## Outage drills
+
+The fail-closed table in [SECURITY.md](SECURITY.md#fail-closed) is tested, not just written. Each test
+runs a real component (the token verifier behind `RequireUser`, the Redis and MongoDB drivers, a service
+with its readiness probes, the gateway), then makes its dependency unreachable the way a dead server
+does (connections reset, new ones refused), checks the component denies, brings the dependency back and
+checks the **same** component, client and connection pool serve again with no restart.
+
+| Failure | What must hold | Test |
+|---|---|---|
+| Redis down | A valid token is not admitted: `RequireUser` answers 503 and no handler runs; revoking fails loudly; after recovery the markers set before the outage still hold and the failed revocation can be retried | `drivers/redis` `TestOutageRevocationFailsClosedAndRecovers` |
+| Redis down | Rate limits and lockouts deny with a retry time; a failure recorded during the outage locks; nothing denied during it is stored | `drivers/redis` `TestOutageRateLimitsDenyAndRecover` |
+| Redis down | The gateway answers 429 with `Retry-After` and no request reaches a backend; it serves again by itself | `services/gateway` `TestOutageRateLimitDeniesAtTheGatewayAndRecovers` |
+| Redis or MongoDB down | `/readyz` is 503 with the failed check named, `/healthz` stays 200 (a restart would not help), and `/readyz` is 200 again after recovery | `drivers/redis` `TestOutageReadinessGoesRedAndRecovers`, `drivers/mongo` `TestOutageReadinessGoesRedAndRecovers` |
+| MongoDB down | Reads and writes fail within the caller's deadline, nothing is acknowledged that was not written, and the same client works again with the earlier data intact | `drivers/mongo` `TestOutageReadinessGoesRedAndRecovers` |
+| Redis down | A consumer loses nothing: messages published by other instances during the outage, and one being handled when Redis died, are delivered after it returns (at least once); `Publish` from the cut-off instance returns an error instead of dropping the message | `drivers/redis` `TestOutageBusConsumerResumesWithoutLoss` |
+| Redis down | The revocation announcement channel (`account:events`) resubscribes | `drivers/redis` `TestOutagePubSubResubscribes` |
+| Token issuer down | Nothing cached: 503, not 401; cached keys keep working, even stale; a token of an unseen key, or a forged one under a known key id, is refused; after a restart with a rotated key set the new key is picked up with no verifier restart | `kit/auth` `TestIssuerOutageFailsClosedAndRecovers` |
+| No verified certificate | 401 outside dev (not an outage; listed because it is a row of the table) | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`, `kit/grpcx` `identity_test.go` |
+
+The Redis driver tests run on miniredis everywhere and on a real server as well when `TEST_REDIS_URI` is
+set; the gateway test skips without it and the MongoDB test skips without `TEST_MONGO_URI`; the issuer
+test needs no server. CI sets both URIs. To run them on your machine against a throwaway Redis and
+MongoDB (the Redis database in the URI is flushed):
+
+```
+docker run -d --rm -p 6379:6379 redis:7-alpine
+docker run -d --rm -p 27017:27017 mongo:7
+TEST_REDIS_URI=redis://localhost:6379/15 TEST_MONGO_URI=mongodb://localhost:27017 make outage-test
+```
+
+What these tests do not cover: a server that restarts *empty* (flushed, or failed over to an empty
+replica), which is the revocation store's generation marker ([SECURITY.md](SECURITY.md#revocation-store)),
+and a server that accepts connections but never answers, which `TestRealStalledServerFailsLimitsWithError`
+covers for rate limits. A drill against the full compose stack (`docker compose stop redis`, then
+`start`, with `scripts/smoke.sh`-style requests in between) is still manual.
