@@ -61,6 +61,14 @@ consumer-test:
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
 
+# make outage-test — kill Redis, MongoDB and the token issuer under running components
+# and check that they deny, then recover without a restart (docs/OPERATIONS.md,
+# "Outage drills"). Needs a throwaway Redis and MongoDB: the Redis database in the URI is flushed.
+#   TEST_REDIS_URI=redis://localhost:6379/15 TEST_MONGO_URI=mongodb://localhost:27017 make outage-test
+outage-test:
+	@[ -n "$$TEST_REDIS_URI" ] && [ -n "$$TEST_MONGO_URI" ] || { echo "set TEST_REDIS_URI and TEST_MONGO_URI (see docs/OPERATIONS.md, Outage drills)"; exit 1; }
+	@go test -race -count=1 -run 'Outage' ./kit/auth/... ./drivers/redis/... ./drivers/mongo/... ./services/gateway/...
+
 # make new-service NAME=billing
 new-service:
 	@[ -n "$(NAME)" ] || { echo "usage: make new-service NAME=<name>"; exit 1; }
