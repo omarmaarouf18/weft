@@ -33,7 +33,7 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
-| `go-upgrade.yml` | weekly cron, `workflow_dispatch` | discover stable Go (>= 14d old), run gate + fail-closed + `benchstat`, open PR |
+| `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
@@ -107,7 +107,7 @@ that job needs, and the action revokes it when the job ends.
 |---|---|---|---|
 | `ci.yml` | `publish-beta` (live runs only) | Contents: write | push the five beta tags past the tag ruleset |
 | `release-stable.yml` | `release` | Contents: write, Workflows: write | fast-forward `main` (its range changes `.github/workflows/*`) and push tags |
-| `go-upgrade.yml` | `open-pr` | Contents, Pull requests, Workflows: write | push `auto/go-*` (the bump rewrites workflow `go-version` lines) and open the PR; a PR opened with an App token starts `ci.yml` |
+| `go-upgrade.yml` | `open-pr` | Contents, Pull requests, Workflows: write | push `auto/*` (a toolchain bump rewrites workflow `go-version` lines), open the PR and enable auto-merge; a PR opened with an App token starts `ci.yml` |
 
 Dry runs and every other job use `github.token` only and never touch the App.
 
@@ -159,9 +159,43 @@ on the App's page. To stop all release automation at once, suspend the App.
 pins it documents, tidies, and runs the version guard. Then `make check` and commit the go.mod and
 go.sum changes. Dependabot opens the same updates weekly as pull requests.
 
-## Go toolchain upgrades
+## Go toolchain and dependency upgrades
 
-`.github/workflows/go-upgrade.yml` and `scripts/go-upgrade.sh` automate Go toolchain bumps:
+`.github/workflows/go-upgrade.yml`, `scripts/go-upgrade.sh` and `scripts/vuln-fix.sh` keep the Go
+toolchain and the dependencies that carry a security fix up to date without a human in the loop.
+
+### Security fixes (daily, automatic)
+
+A new advisory must not leave every PR red until someone notices. Every day (05:17 UTC) the
+workflow:
+
+1. **Scans** (`scripts/vuln-fix.sh scan`): `govulncheck` in every module, using the same
+   "reachable from weft code" test as the gate's govulncheck stage. A scan that cannot run (database
+   unreachable, load error) fails the job; it never reads as clean.
+2. **Plans** (`scripts/go-upgrade.sh plan`): for a standard-library finding the candidate is the Go
+   release that fixes it, taken at once (no 14-day wait for a security fix) and never beyond it; for a
+   third-party finding the toolchain stays and `go get module@fixed` raises that dependency to
+   exactly the fixed version in the module that reported it, then tidies (`scripts/vuln-fix.sh
+   apply-deps`). Nothing else is upgraded. A finding with no fixed version yet is listed in the job
+   summary and cannot be fixed by the workflow; it stays a red gate until upstream ships a fix.
+3. **Runs the gate** on the result with `go-upgrade.sh run --security-fix`: `check-versions`, the full
+   `scripts/gate.sh` under the candidate toolchain (including govulncheck, which proves the fix; a
+   skipped gate stage fails), and, if they exist, the fail-closed and benchmark suites. A fail-closed
+   (#35) or benchmark (#39) suite that does not exist yet is recorded as `NOT PRESENT` in the PR
+   instead of failing a security fix; one that exists still blocks.
+4. **Opens the PR** (`open-pr`): pushes the rolling branch `auto/security-fix` (rebuilt from the
+   current `dev` tip on every run, so it is never behind), applies the exact patch that was evaluated,
+   and opens or updates `build: fix reachable vulnerabilities (GO-...)` against `dev`.
+5. **Auto-merges** when the repository variable `AUTO_MERGE_UPGRADES` is `true` (see below): GitHub
+   merges the PR itself once the dev ruleset's required checks (`Gate`, `Stack smoke test`) are green.
+   Nothing merges while one of them is red.
+
+If nothing is reachable and fixable, the run ends after the scan in about two minutes.
+
+### Routine Go bumps (Mondays)
+
+Separately, on Mondays and on manual runs, the newest stable Go that is at least `MIN_RELEASE_AGE_DAYS`
+(14) days old is evaluated:
 
 1. **Discovery (`select`)**: checks `https://go.dev/dl/?mode=json&include=all` for the newest stable
    Go release at least `MIN_RELEASE_AGE_DAYS` (14) days old (using the `Last-Modified` header of the
@@ -184,19 +218,30 @@ go.sum changes. Dependabot opens the same updates weekly as pull requests.
    `10%` fails the upgrade. Tune `BENCH_MAX_SLOWDOWN_PCT`, `BENCH_ALPHA`, `BENCH_COUNT`, or
    `MIN_RELEASE_AGE_DAYS` at the top of `scripts/go-upgrade.sh`.
 5. **Outcome**: if all stages pass (and `dry_run` is `false`), the `open-pr` job checks out the
-   evaluated commit, pushes `auto/go-X.Y.Z` and opens `build: bump Go to X.Y.Z` targeting `dev` for
-   human review. If any stage fails, no PR is opened, the failing stage and `benchstat` table are
-   written to the job summary, and the outputs are saved as the `go-upgrade-report` artifact.
+   evaluated commit, pushes `auto/go-X.Y.Z` and opens `build: bump Go to X.Y.Z` targeting `dev`
+   (auto-merged like a security fix when `AUTO_MERGE_UPGRADES` is `true`). If any stage fails, no PR
+   is opened, the failing stage and `benchstat` table are written to the job summary, and the
+   outputs are saved as the `go-upgrade-report` artifact.
 
-A missing stage never passes silently. Until the fail-closed (#35) and benchmark (#39) suites exist,
-only dry runs can succeed: scheduled runs are always dry runs, and a manual run with
-`dry_run=false` fails at the first missing stage. The stage table marks each missing stage `PENDING`.
-When those issues merge, change the scheduled mode in `go-upgrade.yml` (step "Resolve dry-run mode")
-and the `dry_run` input default.
+A missing stage never passes silently on a routine bump. Until the fail-closed (#35) and benchmark
+(#39) suites exist, only dry runs of the routine bump can succeed: the Monday run is always a dry
+run, and a manual run with `dry_run=false` fails at the first missing stage. The stage table marks
+each missing stage `PENDING`. When those issues merge, change the routine mode in `go-upgrade.yml`
+(step "Resolve dry-run mode") and the `dry_run` input default. Security fixes are the exception
+described above because waiting for those suites would leave the gate red.
 
 To force or dry-run a candidate manually, run the **Go upgrade** workflow via `workflow_dispatch`
 with `go_version` (e.g. `1.27.4`) and `dry_run` (`true` by default). `dry_run=false` is accepted only
-when run on `dev`.
+when run on `dev`. A manual run without `go_version` scans first and falls back to the routine
+discovery.
+
+### Where the schedule runs
+
+GitHub runs a cron from the workflow file on the **default branch** (`main`), while this repository
+integrates on `dev`. The workflow therefore checks out and targets `dev` explicitly on a schedule, but
+the file that decides what to do is `main`'s copy. Until a stable release fast-forwards `main` to a
+`dev` that has this version of `go-upgrade.yml`, the cron runs the older file; a manual run on `dev`
+uses the new one. After the release nothing needs to be done.
 
 ### One-time setup for the PR step
 
@@ -208,11 +253,30 @@ because GitHub refuses any push that changes `.github/workflows/*` and this bump
 message. As a bonus, a PR opened with the App token triggers `ci.yml` like any other PR, so a
 required CI check can report on it.
 
+### Turning on auto-merge
+
+The PR step always opens the PR. To let it merge itself, two things have to be on (both are the
+owner's to change; the workflow only reads them):
+
+1. Repository settings, General, Pull Requests: tick **Allow auto-merge**.
+   (`gh api -X PATCH repos/omarmaarouf18/weft -F allow_auto_merge=true`)
+2. Repository variable `AUTO_MERGE_UPGRADES` = `true`.
+   (`gh variable set AUTO_MERGE_UPGRADES --body true`)
+
+The workflow then runs `gh pr merge --auto --merge`. Auto-merge waits for the required checks of the
+`dev` ruleset, so a red gate or red stack test blocks it. If the setting is off the step only warns.
+Merging to `dev` also triggers the beta publish when `BETA_PUBLISH` is `true`; that is the same path
+every merged PR takes. To stop the automatic merges, delete the variable (or set it to anything but
+`true`); the PRs keep being opened.
+
 ### Tests
 
 `scripts/go-upgrade_test.sh` runs as a gate stage. It covers discovery (14-day rule, missing dates,
-rc versions, network errors), `apply` (library `go` directives untouched), `bench-compare`
-(threshold, noise, package names) and `run` stopping at each failing stage with a stub gate and a
+rc versions, network errors), `plan` (security fix first, no age wait for it, routine only when
+asked), `apply` (library `go` directives untouched), `bench-compare`
+(threshold, noise, package names), `vuln-fix.sh` (stub govulncheck: reachable only, highest Go fix,
+failure never reads as clean; fake `go` for `apply-deps`), `run --security-fix` and `run` stopping at
+each failing stage with a stub gate and a
 fake `go`. It needs `benchstat`; offline without it, those tests print `SKIPPED` locally and fail in
 CI.
 

@@ -113,6 +113,34 @@ assert_fails "non-ASCII digits must be rejected" env GO_SKIP_DOWNLOAD_CHECK=1 ba
 assert_fails "trailing text must be rejected" env GO_SKIP_DOWNLOAD_CHECK=1 bash "$ROOT/scripts/go-upgrade.sh" select --version "$V_OK;touch-x"
 echo "OK"
 
+echo "== test 1b: plan (security fix first, no 14-day wait for it, routine only when asked)"
+plan() { env GO_SKIP_DOWNLOAD_CHECK=1 GO_DL_JSON_FILE="$FIX/dl.json" GO_RELEASE_DATES_FILE="$FIX/dates.json" GO_UPGRADE_NOW_EPOCH=1796601600 \
+	bash "$ROOT/scripts/go-upgrade.sh" plan "$@"; }
+# A stdlib advisory fixed in the 3-day-old release goes there now, not to the 27-day-old one.
+out="$(plan --go-fix "$V_RECENT" --dep-fixes 2 --routine true)"
+assert_contains "$out" "mode=security" "a fixable reachable vulnerability is a security fix"
+assert_contains "$out" "should_run=true" "a security fix runs"
+assert_contains "$out" "candidate=$V_RECENT" "a security fix goes to the release that fixes it, without the age wait"
+# A dependency-only fix keeps the toolchain.
+out="$(plan --dep-fixes 1)"
+assert_contains "$out" "mode=security" "a dependency fix is a security fix"
+assert_contains "$out" "candidate=$CUR" "a dependency-only fix keeps the current toolchain"
+assert_contains "$out" "should_run=true" "a dependency-only fix runs"
+# Nothing to fix: routine discovery only when asked (weekly), else nothing to do.
+out="$(plan --routine true)"
+assert_contains "$out" "mode=routine" "routine discovery is the routine mode"
+assert_contains "$out" "candidate=$V_OK" "routine discovery keeps the 14-day rule"
+out="$(plan)"
+assert_contains "$out" "mode=none" "nothing to fix and not a routine day"
+assert_contains "$out" "should_run=false" "nothing to fix means nothing to run"
+# A forced version wins over discovery and keeps the mode of the findings.
+out="$(plan --forced "$V_APPLY")"
+assert_contains "$out" "candidate=$V_APPLY" "a forced version is the candidate"
+assert_contains "$out" "mode=routine" "a forced version without findings is routine"
+assert_fails "plan rejects a malformed Go fix version" plan --go-fix 1.26
+assert_fails "plan rejects a non-numeric dependency count" plan --dep-fixes many
+echo "OK"
+
 echo "== test 2: apply + check-versions + library go directive untouched"
 REPO_COPY="$TMP/repo-apply"
 copy_repo "$REPO_COPY"
@@ -311,6 +339,101 @@ if [ "$HAVE_BENCHSTAT" -eq 1 ]; then
 	expect_pass
 	assert_contains "$(cat "$OUT/summary.md")" "benchstat" "summary carries the benchstat table"
 fi
+echo "OK"
+
+echo "== test 5: security fix (--security-fix) and scripts/vuln-fix.sh"
+# 5a. a security fix tolerates a suite that does not exist yet, never a failing one.
+new_scenario "$GATE_OK"
+SCEN_ENV=(FAKE_NO_BENCH=1)
+do_run --security-fix
+expect_pass
+assert_contains "$(cat "$OUT/summary.md")" "NOT PRESENT (#35)" "security fix names the missing fail-closed suite"
+assert_contains "$(cat "$OUT/summary.md")" "NOT PRESENT (#39)" "security fix names the missing benchmarks"
+
+new_scenario "$GATE_OK"
+printf '#!/usr/bin/env bash\necho "fail-closed: broken"\nexit 1\n' >"$REPO_RUN/scripts/fail-closed.sh"
+SCEN_ENV=(FAKE_NO_BENCH=1)
+do_run --security-fix
+expect_fail fail-closed
+
+# 5b. a security fix never waives the gate (which holds govulncheck).
+new_scenario 'echo "!! govulncheck FAILED"; echo "GATE FAILED: govulncheck"; exit 1'
+SCEN_ENV=(FAKE_NO_BENCH=1)
+do_run --security-fix
+expect_fail gate
+new_scenario "$SKIP_GATE"
+SCEN_ENV=(FAKE_NO_BENCH=1)
+do_run --security-fix
+expect_fail gate
+
+# 5c. dependency-only fix: the toolchain does not change, so there is nothing to benchmark.
+new_scenario "$GATE_OK"
+SCEN_ENV=(FAKE_NO_BENCH=1)
+RC=0
+env GO_UPGRADE_GO="$TMP/fakebin/go" "${SCEN_ENV[@]}" bash "$REPO_RUN/scripts/go-upgrade.sh" run \
+	--current "$CUR" --candidate "$CUR" --out-dir "$OUT" --security-fix >"$OUT.log" 2>&1 || RC=$?
+expect_pass
+assert_contains "$(cat "$OUT/summary.md")" "Dependency fix check" "summary says this is a dependency fix"
+assert_contains "$(cat "$OUT/summary.md")" "Toolchain unchanged" "summary says the benchmarks do not apply"
+
+# 5d. vuln-fix.sh scan: stub govulncheck, one reachable stdlib finding fixed in two
+# releases' worth of versions, one third-party finding per module, one finding
+# that is not reachable from weft code and one with no fix yet.
+mkdir -p "$TMP/vuln"
+cat >"$TMP/vuln/govulncheck" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${STUB_FAIL:-}" ] || { echo "fetching vulnerabilities: dial tcp: no route" >&2; exit 1; }
+echo '{"config":{"protocol_version":"v1.0.0"}}'
+P=github.com/omarmaarouf18/weft
+mod_pkg() { printf '{"module":"%s","package":"%s/x"}' "$P" "$P"; }
+finding() { # finding <osv> <module> <fixed> <reachable:yes|no>
+	local frame='{"module":"golang.org/x/other","package":"golang.org/x/other/y"}'
+	[ "$4" = yes ] && frame="$(mod_pkg)"
+	local fixed=""
+	[ -z "$3" ] || fixed="\"fixed_version\":\"$3\","
+	printf '{"finding":{"osv":"%s",%s"trace":[{"module":"%s","version":"v0","package":"p"},%s]}}\n' "$1" "$fixed" "$2" "$frame"
+}
+finding GO-T-1 stdlib go1.99.4 yes
+finding GO-T-2 stdlib go1.99.7 yes
+finding GO-T-9 stdlib go1.99.50 no
+if [ "$(basename "$PWD")" = kit ]; then
+	finding GO-T-3 golang.org/x/net v0.64.0 yes
+	finding GO-T-4 example.com/nofix "" yes
+fi
+exit 3
+STUB
+chmod +x "$TMP/vuln/govulncheck"
+SCAN_OUT="$(GOVULNCHECK_BIN="$TMP/vuln/govulncheck" bash "$ROOT/scripts/vuln-fix.sh" scan "$TMP/vuln/findings.tsv")"
+assert_contains "$SCAN_OUT" "go_fix=1.99.7" "scan picks the highest reachable stdlib fix"
+assert_contains "$SCAN_OUT" "unfixed=GO-T-4" "scan reports the finding with no fix"
+assert_contains "$SCAN_OUT" "osv_ids=GO-T-1,GO-T-2,GO-T-3,GO-T-4" "scan reports reachable findings only (GO-T-9 is not reachable)"
+assert_eq "$(grep -c "^kit	GO-T-3	golang.org/x/net	v0.64.0$" "$TMP/vuln/findings.tsv")" "1" "findings file names module dir, id, module and fix"
+assert_contains "$SCAN_OUT" "dep_fixes=1" "scan counts one fixable third-party finding"
+assert_fails "a govulncheck failure must fail the scan, not read as clean" \
+	env STUB_FAIL=1 GOVULNCHECK_BIN="$TMP/vuln/govulncheck" bash "$ROOT/scripts/vuln-fix.sh" scan "$TMP/vuln/none.tsv"
+
+# 5e. a clean tree reports nothing to fix.
+cat >"$TMP/vuln/clean" <<'STUB'
+#!/usr/bin/env bash
+echo '{"config":{"protocol_version":"v1.0.0"}}'
+STUB
+chmod +x "$TMP/vuln/clean"
+CLEAN_OUT="$(GOVULNCHECK_BIN="$TMP/vuln/clean" bash "$ROOT/scripts/vuln-fix.sh" scan "$TMP/vuln/clean.tsv")"
+assert_contains "$CLEAN_OUT" "go_fix=" "clean scan has an empty go_fix"
+assert_contains "$CLEAN_OUT" "dep_fixes=0" "clean scan has no dependency fixes"
+
+# 5f. apply-deps runs `go get module@fixed` only for fixable third-party findings.
+mkdir -p "$TMP/vuln/bin"
+cat >"$TMP/vuln/bin/go" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$(basename "$PWD")" "$*" >>"$VULN_GO_LOG"
+FAKE
+chmod +x "$TMP/vuln/bin/go"
+: >"$TMP/vuln/go.log"
+PATH="$TMP/vuln/bin:$PATH" VULN_GO_LOG="$TMP/vuln/go.log" bash "$ROOT/scripts/vuln-fix.sh" apply-deps "$TMP/vuln/findings.tsv" >/dev/null
+assert_eq "$(cat "$TMP/vuln/go.log")" "kit|get golang.org/x/net@v0.64.0
+kit|mod tidy
+$(basename "$ROOT")|work sync" "apply-deps gets the fixed version, tidies the module and syncs the workspace"
 echo "OK"
 
 echo "ALL go-upgrade TESTS PASSED"

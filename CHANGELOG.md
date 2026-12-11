@@ -5,6 +5,8 @@ All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (G
 
 ## Unreleased
 
+- Changed: `go-upgrade.yml` now fixes reachable vulnerabilities on its own every day: it moves Go to the release that fixes a standard-library advisory (no 14-day wait) and each vulnerable dependency to its fixed version, runs the gate and opens a PR to `dev`, which auto-merges when `AUTO_MERGE_UPGRADES` is `true`. The routine Go bump stays weekly.
+
 ## v0.1.0
 
 First release, extracted from saas-core and elmetr-academy.
