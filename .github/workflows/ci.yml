@@ -85,32 +85,56 @@ jobs:
             bash scripts/gitleaks-scan.sh range "$PUSH_BEFORE" "$GITHUB_SHA"
           fi
 
-  # The real stack: build every image and run a sign-in through the gateway.
+  # The real stack: build every image, then run scripts/smoke.sh twice: against
+  # the plain dev stack, and against the same images with mutual TLS between
+  # every service (deploy/docker-compose.mtls.yml, throwaway certificates).
+  # smoke.sh checks sign-in, JWKS verification, refresh-token reuse, WebSocket
+  # close on logout and, on the mTLS stack, who may call which listener.
+  # "Stack smoke test" is a required status check on dev (.github/rulesets).
   stack:
     name: Stack smoke test
     runs-on: ubuntu-latest
     needs: gate
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # scripts/smoke.sh builds a small WebSocket client (services/e2e/wsprobe).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
 
       - name: Start the stack
         run: |
           cp deploy/.env.example deploy/.env
           docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build -d --wait --wait-timeout 300
 
-      - name: Sign in through the gateway
+      - name: Smoke test, plain stack
         run: bash scripts/smoke.sh http://localhost:8080
+
+      - name: Stop the plain stack
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env down -v
+
+      - name: Start the stack with mutual TLS between services
+        run: |
+          bash scripts/smoke-certs.sh
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env up --build -d --wait --wait-timeout 300
+
+      - name: Smoke test, mutual TLS
+        env:
+          MTLS: '1'
+        run: bash scripts/smoke.sh https://localhost:8080
 
       - name: Logs on failure
         if: failure()
-        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs --no-color --tail=200
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env logs --no-color --tail=200
 
       - name: Stop the stack
         if: always()
-        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env down -v
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env down -v
 
   # Beta publish: after Gate + Stack pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it and push the tags
