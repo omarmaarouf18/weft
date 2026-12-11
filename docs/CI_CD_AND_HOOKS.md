@@ -28,8 +28,30 @@ the conformance suites, stream trimming and claiming, blocking reads past the re
 server, dropped connections). Locally they are skipped unless you set the variables, for example
 `TEST_REDIS_URI=redis://localhost:6379/15 go test ./drivers/redis/` (the tests flush that database).
 
-CI adds a **stack smoke test**: it builds every image, starts `deploy/docker-compose.yml`, waits for
-every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` through the gateway.
+CI adds a **stack smoke test** (the `Stack smoke test` job, a required status check on `dev` and
+`main`). It builds every image, then runs `scripts/smoke.sh` twice against the real compose stack:
+
+1. **Plain dev stack** (`deploy/docker-compose.yml`): sign-in with a one-time code through the
+   gateway, orders, the notification inbox, `/internal/` blocked at the gateway, JWKS (auth publishes
+   its key; orders and notification refuse tokens with a random signature, edited claims or no
+   signature), refresh-token rotation and reuse detection (reusing a spent refresh token revokes the
+   session, and `refresh_token_reuse` is logged), and a WebSocket that the server closes after logout
+   and that the logged-out token cannot reopen (`services/e2e/wsprobe`, a small Go client; bash
+   cannot watch a socket end).
+2. **mTLS stack** (`deploy/docker-compose.mtls.yml` on top, certificates from
+   `scripts/smoke-certs.sh`, `MTLS=1`): the same checks through a gateway serving TLS, plus, on the
+   real ports of auth, notification and orders: no client certificate or one from another CA is
+   refused at the handshake, a peer's certificate cannot reach a public route, the gateway's
+   certificate cannot reach an internal route, the gateway's certificate is accepted on public routes
+   and a peer's on internal ones, auth's JWKS needs a certificate, and a notification posted with a
+   peer certificate reaches the open WebSocket.
+
+The mTLS stack keeps `APP_ENV=local` (the log email provider and the one-time code in the auth log
+need it); with all three TLS files set, every listener still demands and verifies a client
+certificate, so only the dev conveniences of a service without TLS files stay. The overlay also
+gives the gateway a public TLS certificate: a plain public listener next to TLS files fails
+`/app -healthcheck`, because the probe then speaks TLS to a plain port. Run it yourself with
+`make up-mtls` and `MTLS=1 bash scripts/smoke.sh https://localhost:8080`.
 
 ## Workflows
 
@@ -89,7 +111,7 @@ that adds the ruleset files).
 | Ruleset | Target | Protection |
 |---|---|---|
 | `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test` (and API check when #13 exists), no force pushes, no deletion |
-| `main.json` | `main` branch | PR required; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
+| `main.json` | `main` branch | PR required, required status checks: `Gate`, `Stack smoke test`; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
 | `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
 Bypass actors are `RepositoryRole:Admin` (actor_id 5) plus, on `main.json` and `tags.json`, the weft

@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test test new-service up down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -70,8 +70,15 @@ up:
 	@[ -f deploy/.env ] || cp deploy/.env.example deploy/.env
 	docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build -d
 
+# The same stack with mutual TLS between services (throwaway certificates);
+# check it with: MTLS=1 bash scripts/smoke.sh https://localhost:8080
+up-mtls:
+	@[ -f deploy/.env ] || cp deploy/.env.example deploy/.env
+	@bash scripts/smoke-certs.sh
+	docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env up --build -d
+
 down:
-	docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
+	docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env down
 
 tools:
 	@bash scripts/install-tools.sh
