@@ -168,6 +168,7 @@ go run ./tools/weft new service billing   # services/billing + compose + gateway
 | [Security](docs/SECURITY.md) | Trust boundaries, tokens, fail-closed rules |
 | [Operations](docs/OPERATIONS.md) | Ports, probes, metrics, production checklist |
 | [Compatibility](docs/COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
+| [Upgrading from v0.1.0](docs/UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](docs/adr/) | Architecture decision records |
 | [Dependencies](docs/DEPENDENCIES.md) | Direct dependencies, why each, and the pin rules |
 | [Contributing](CONTRIBUTING.md), [Workflow](docs/WORKFLOW.md), [CI/CD](docs/CI_CD_AND_HOOKS.md) | Working on weft itself |

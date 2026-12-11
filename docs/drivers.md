@@ -127,6 +127,7 @@ Provides all four capabilities over one connection.
 | Standalone | `NewBus`, `NewKV`, `NewPubSub`, `NewLimits` build a capability over any `*redis.Client` |
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
 | Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) |
+| Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
 ### `drivers/otlp`
 
