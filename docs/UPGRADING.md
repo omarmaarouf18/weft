@@ -236,6 +236,11 @@ Do the preparation first (it changes nothing for users), then cut over everythin
 4. Check: `/readyz` of every service is green; `curl https://<public host>/auth/.well-known/jwks.json`
    returns your key; sign in, call an authenticated route, refresh, sign out and check the token is
    refused.
+5. Expect one line in the log of the first service to check a token: "revocation store has no
+   generation marker". v1 records the age of the revocation store in Redis (`jwt:store_generation`,
+   [ADR 0011](adr/0011-revocation-store-generation-marker.md)) and treats a store without it as new.
+   Everyone signs in again at this cutover anyway, so nothing more is lost; the marker then guards
+   against the store being flushed later ([SECURITY.md](SECURITY.md#revocation-store)).
 
 **Rolling back** to v0.1.0 is possible while you keep the old `JWT_SECRET`, `GATEWAY_SECRET` and
 `INTERNAL_SERVICE_TOKEN` values: tokens issued by v1 stop verifying (users refresh), refresh tokens and

@@ -6,6 +6,13 @@
 //
 // Revocation checks fail closed: if the store cannot be reached (after one
 // quick retry for a transient blip) the token is rejected.
+//
+// They also fail closed when the store loses its data. A flush, a failover
+// to an empty replica or an eviction deletes the revocation markers, which
+// would make revoked tokens valid again. The store therefore carries a
+// generation marker (keyGeneration); when it is missing, the store is
+// treated as new: every token issued up to that moment is rejected, so users
+// sign in again, and the marker is written afresh. See docs/SECURITY.md.
 package jwt
 
 import (
@@ -31,6 +38,11 @@ var (
 	ErrSessionRevoked = errors.New("jwt: session has been revoked")
 	// ErrNoStore: revocation needs a kv.Store outside dev.
 	ErrNoStore = errors.New("jwt: revocation store not configured")
+	// ErrStoreReset is wrapped, together with ErrTokenRevoked, in the error
+	// for a token issued before the revocation store lost its data: its
+	// revocation status can no longer be known, so the user must sign in
+	// again.
+	ErrStoreReset = errors.New("jwt: revocation store lost its data")
 )
 
 // Access-token lifetime bounds. MaxAccessTTL must stay at or below the TTL of
@@ -84,6 +96,9 @@ type Options struct {
 	// Issuer, when set, is written to and required in the iss claim.
 	Issuer string
 	// Dev allows running without a Store (revocation checks are skipped).
+	// With a Store, Dev also skips the store-generation check below: a dev
+	// store is usually in-process and starts empty on every restart, so
+	// every restart would otherwise sign everyone out.
 	Dev bool
 	// Events receives a JSON notice on EventsChannel on every session or
 	// user revocation, so long-lived connections (SSE, WebSockets; see
@@ -106,6 +121,10 @@ type Manager struct {
 	log     *slog.Logger
 	health  *blipTracker
 	now     func() time.Time
+	// sleep waits d or until ctx ends; replaced in tests.
+	sleep func(ctx context.Context, d time.Duration)
+	// reseed serialises starting a new store generation in this process.
+	reseed sync.Mutex
 }
 
 // New validates o and builds a Manager.
@@ -133,7 +152,7 @@ func New(o Options) (*Manager, error) {
 	}
 	return &Manager{
 		keys: o.Keys, store: o.Store, events: o.Events, ttl: ttl, issuer: o.Issuer, dev: o.Dev,
-		channel: ch, log: lg, health: newBlipTracker(), now: time.Now,
+		channel: ch, log: lg, health: newBlipTracker(), now: time.Now, sleep: sleepCtx,
 	}, nil
 }
 
@@ -141,6 +160,12 @@ func New(o Options) (*Manager, error) {
 func (m *Manager) AccessTTL() time.Duration { return m.ttl }
 
 // Issue signs a new access token for s.
+//
+// With a store it first makes sure the store's generation marker exists, so
+// a token is never issued into a store whose revocation history is lost. On
+// a brand-new or just-flushed store this waits up to one second (see
+// docs/SECURITY.md), and it fails, rather than signing, when the store
+// cannot be reached.
 func (m *Manager) Issue(s Subject) (string, error) {
 	if s.UserID == "" {
 		return "", errors.New("jwt: subject user id is required")
@@ -149,7 +174,21 @@ func (m *Manager) Issue(s Subject) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("jwt: token id: %w", err)
 	}
+	var floor int64
+	if m.store != nil && !m.dev {
+		ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
+		floor, err = m.generation(ctx)
+		cancel()
+		if err != nil {
+			return "", err
+		}
+	}
 	now := m.now()
+	if now.Unix() <= floor {
+		// Only reachable with a clock behind the node that started the
+		// generation. A token must be younger than the floor to survive it.
+		now = time.Unix(floor+1, 0)
+	}
 	c := Claims{
 		UserID: s.UserID, Role: s.Role, TenantID: s.TenantID, Email: s.Email,
 		AMR: s.AMR, SID: s.SID, Client: s.Client,
@@ -215,9 +254,12 @@ func (m *Manager) Verify(ctx context.Context, token string) (*Claims, error) {
 	return claims, nil
 }
 
-// CheckRevocation applies the three revocation markers: the token id
-// denylist, the session denylist, and the per-user "invalidated before"
-// timestamp. It fails closed when the store is unreachable.
+// CheckRevocation applies the revocation markers: the store generation (a
+// token issued before the store last lost its data is rejected), the token
+// id denylist, the session denylist, and the per-user "invalidated before"
+// timestamp. It fails closed when the store is unreachable. Claims without
+// an issued-at time (a session check on a refresh) skip only the
+// generation's age test.
 func (m *Manager) CheckRevocation(ctx context.Context, c *Claims) error {
 	if c == nil {
 		return ErrInvalidToken
@@ -227,6 +269,15 @@ func (m *Manager) CheckRevocation(ctx context.Context, c *Claims) error {
 			return nil
 		}
 		return ErrNoStore
+	}
+	if !m.dev {
+		floor, err := m.generation(ctx)
+		if err != nil {
+			return err
+		}
+		if c.IssuedAt != nil && c.IssuedAt.Unix() <= floor {
+			return fmt.Errorf("%w: %w (issued before %s)", ErrTokenRevoked, ErrStoreReset, time.Unix(floor, 0).UTC().Format(time.RFC3339))
+		}
 	}
 	if c.ID != "" {
 		found, err := lookup(ctx, m, "token denylist", func(ctx context.Context) (bool, error) {
@@ -282,7 +333,84 @@ const (
 	keyDenylist   = "jwt:denylist:"
 	keySession    = "jwt:sid:"
 	keyUserBefore = "jwt:invalidated_before:"
+	// keyGeneration holds the unix second up to which every token is
+	// rejected. It never expires: its absence means the store lost data.
+	keyGeneration = "jwt:store_generation"
+	// generationTimeout bounds Issue's store access, including the wait of
+	// a new generation.
+	generationTimeout = 5 * time.Second
 )
+
+// generation returns the generation floor: tokens issued at or before this
+// unix second are rejected. A missing or unreadable marker means the store
+// was flushed (or is brand new), so a new generation starts.
+func (m *Manager) generation(ctx context.Context) (int64, error) {
+	floor, ok, err := m.readGeneration(ctx)
+	if err != nil || ok {
+		return floor, err
+	}
+	return m.newGeneration(ctx)
+}
+
+func (m *Manager) readGeneration(ctx context.Context) (int64, bool, error) {
+	v, err := lookup(ctx, m, "store generation", func(ctx context.Context) ([]byte, error) {
+		b, _, err := m.store.Get(ctx, keyGeneration)
+		return b, err
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	if len(v) == 0 {
+		return 0, false, nil
+	}
+	floor, perr := strconv.ParseInt(string(v), 10, 64)
+	if perr != nil || floor < 0 {
+		m.log.Error("jwt: malformed store generation marker, starting a new generation")
+		return 0, false, nil
+	}
+	return floor, true, nil
+}
+
+// newGeneration records that the store has no history before now. Tokens
+// and markers have one-second resolution, so a token issued in the current
+// second cannot be told apart from one issued before the data was lost; the
+// marker is therefore written only once that second has passed, and while it
+// is missing every caller waits here or in Issue, so nothing is accepted or
+// signed in between. Concurrent callers, here and in other processes, are
+// harmless: whoever finds the marker already written adopts it.
+func (m *Manager) newGeneration(ctx context.Context) (int64, error) {
+	m.reseed.Lock()
+	defer m.reseed.Unlock()
+	if floor, ok, err := m.readGeneration(ctx); err != nil || ok {
+		return floor, err
+	}
+	floor := m.now().Unix()
+	m.log.Warn("jwt: revocation store has no generation marker (new store or lost data): rejecting every token issued up to now, users must sign in again",
+		slog.Time("floor", time.Unix(floor, 0).UTC()))
+	if d := time.Unix(floor+1, 0).Sub(m.now()); d > 0 {
+		m.sleep(ctx, d)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("jwt: security check failed (store generation not recorded): %w", err)
+	}
+	if cur, ok, err := m.readGeneration(ctx); err != nil || ok {
+		return cur, err
+	}
+	if err := m.store.Set(ctx, keyGeneration, []byte(strconv.FormatInt(floor, 10)), 0); err != nil {
+		m.log.Error("jwt: recording the store generation failed, rejecting token (fail closed)", slog.String("error", err.Error()))
+		return 0, fmt.Errorf("jwt: security check failed (store generation not recorded): %w", err)
+	}
+	return floor, nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
 
 // RevokeToken denylists one token until the end of its refresh window.
 // Expired tokens can be revoked (so they cannot be refreshed).
