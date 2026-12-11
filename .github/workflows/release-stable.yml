@@ -2,8 +2,10 @@
 # main is protected. It validates the version, runs the full gate in this job
 # (so scripts/release.sh finds the stamp for this exact tree), then runs
 # scripts/release.sh, which fast-forwards main to dev and pushes every tag in
-# one atomic push. It then dispatches release.yml explicitly, because GitHub
-# skips push events when more than three tags are pushed at once.
+# one atomic push. It runs the clean-room consumer test (scripts/consumer-test.sh)
+# before the release (the commit) and after it (the tags). It then dispatches
+# release.yml explicitly, because GitHub skips push events when more than
+# three tags are pushed at once.
 #
 # Runs in the 'release' environment with a required reviewer.
 name: Release Stable
@@ -64,6 +66,14 @@ jobs:
       - name: Run the gate (make check)
         run: bash scripts/gate.sh
 
+      # Before anything is tagged: a fresh module outside this repository must be
+      # able to fetch every library module at the commit being released, build a
+      # service and run it. A kit version a driver names that is not a tag yet
+      # (the version being released) is mapped to this commit; a driver that does
+      # not compile against its kit floor fails here. scripts/consumer-test.sh.
+      - name: Consumer test of the commit to release
+        run: bash scripts/consumer-test.sh --ref "$(git rev-parse HEAD)"
+
       # main and the tag namespaces are protected by rulesets that the weft GitHub
       # App bypasses, so the push uses a short-lived installation token for it.
       # Workflows: write is needed because the fast-forward of main carries
@@ -87,6 +97,16 @@ jobs:
           set -euo pipefail
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           bash scripts/release.sh "$VERSION"
+
+      # The tags now exist: fetch them the way a user does, through the public
+      # module proxy and checksum database, and build a service. A failure stops
+      # the workflow before the GitHub release and the images are created; the
+      # tags stay (a tag is never moved), so the fix is the next patch release.
+      - name: Consumer test of the released tags
+        env:
+          VERSION: ${{ inputs.version }}
+          CONSUMER_TEST_RETRIES: '12'
+        run: bash scripts/consumer-test.sh "$VERSION"
 
       # GitHub skips push events when more than three tags are pushed at once
       # (a release pushes five), so dispatch the release workflow explicitly.

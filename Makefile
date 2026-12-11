@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version test new-service up down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test test new-service up down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -50,6 +50,13 @@ kit-version:
 # a consumer can resolve every tag (add NO_CONSUMER=1 offline).
 release-dry-run:
 	@bash scripts/release-dry-run.sh $(if $(NO_CONSUMER),--no-consumer,)
+
+# make consumer-test VERSION=v1.0.0 | make consumer-test REF=<commit> — clean-room
+# consumer test: a fresh module outside the repo go-gets the library modules and
+# builds a service (needs the network; docs/WORKFLOW.md, "Consumer test").
+consumer-test:
+	@[ -n "$(VERSION)$(REF)" ] || { echo "usage: make consumer-test VERSION=vX.Y.Z | make consumer-test REF=<commit|branch|tag>"; exit 1; }
+	@bash scripts/consumer-test.sh $(if $(REF),--ref "$(REF)","$(VERSION)")
 
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
