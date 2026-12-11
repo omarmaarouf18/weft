@@ -22,6 +22,12 @@ tree has no stamp); on GitHub it runs in `.github/workflows/ci.yml`. Both read t
 | actionlint | workflows | any finding (local: only if installed) |
 | compose-validate | `scripts/compose-validate.sh` | invalid compose (local: only if Docker exists) |
 
+In CI the gate job also starts MongoDB and Redis service containers and sets `TEST_MONGO_URI` and
+`TEST_REDIS_URI`, so the tests that need a real server run there (the Redis driver's `TestReal*`:
+the conformance suites, stream trimming and claiming, blocking reads past the read timeout, a stalled
+server, dropped connections). Locally they are skipped unless you set the variables, for example
+`TEST_REDIS_URI=redis://localhost:6379/15 go test ./drivers/redis/` (the tests flush that database).
+
 CI adds a **stack smoke test**: it builds every image, starts `deploy/docker-compose.yml`, waits for
 every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` through the gateway.
 
