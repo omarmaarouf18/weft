@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test test new-service up down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check test new-service up down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -57,6 +57,12 @@ release-dry-run:
 consumer-test:
 	@[ -n "$(VERSION)$(REF)" ] || { echo "usage: make consumer-test VERSION=vX.Y.Z | make consumer-test REF=<commit|branch|tag>"; exit 1; }
 	@bash scripts/consumer-test.sh $(if $(REF),--ref "$(REF)","$(VERSION)")
+
+# make api-check [BASE=<ref>] — fail on a breaking change to the exported Go API of kit and the
+# drivers compared with BASE (default: where this branch left origin/dev). What counts and how to
+# allow an intended break: docs/COMPATIBILITY.md, section 7.
+api-check:
+	@bash scripts/api-check.sh $(if $(BASE),--base "$(BASE)",)
 
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
