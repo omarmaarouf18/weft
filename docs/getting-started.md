@@ -101,8 +101,12 @@ in-memory twin always, with the same assertions.
 ```sh
 cp deploy/.env.example deploy/.env
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build
-bash scripts/smoke.sh   # signs in through the gateway end to end
+bash scripts/smoke.sh   # signs in through the gateway end to end (needs Go for the WebSocket check)
 ```
+
+To try the production transport locally, `make up-mtls` starts the same stack with mutual TLS between
+the services (throwaway certificates), and `MTLS=1 bash scripts/smoke.sh https://localhost:8080` checks
+who may call which listener.
 
 ## 7. Go to production
 
