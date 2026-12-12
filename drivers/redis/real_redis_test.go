@@ -455,3 +455,13 @@ func TestRealLimitsSurviveScriptFlush(t *testing.T) {
 		t.Fatalf("Allow after SCRIPT FLUSH = %+v, %v; want locked, no error", r, err)
 	}
 }
+
+// A flushed database must not make signed-out users signed in again (#46).
+func TestRealRevocationSurvivesFlush(t *testing.T) {
+	rdb := realRedis(t)
+	checkRevocationSurvivesFlush(t, rdb, func() {
+		if err := rdb.FlushDB(context.Background()).Err(); err != nil {
+			t.Fatalf("flush: %v", err)
+		}
+	})
+}

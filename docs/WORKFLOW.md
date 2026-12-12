@@ -4,7 +4,7 @@
 
 | Branch | Who moves it | How |
 |---|---|---|
-| `dev` | owner | merges PRs from agent branches; PRs require Gate + Stack checks |
+| `dev` | owner | merges PRs from agent branches; PRs require Gate, Stack and API compatibility checks |
 | `main` | automation | only `release-stable.yml` workflow (fast-forward to a green `dev`, plus tags) |
 | `agent/<TASK-ID>-<slug>` | one agent | commits in its own worktree; never pushed |
 
@@ -72,8 +72,8 @@ reviewer):
    - `make check` → `make commit FILES="..." MSG="feat(WEFT-12): ..."` per logical change;
    - write `docs/worklog/WEFT-12.md` (template in `docs/worklog/README.md`): what changed, decisions,
      questions, literal gate output.
-3. Owner: review, create PR from `agent/WEFT-12-bus-metrics` to `dev`, wait for CI (Gate + Stack
-   smoke test), merge (merge commit style: 'merge: ... (#N)'), `git checkout dev && git pull origin dev`,
+3. Owner: review, create PR from `agent/WEFT-12-bus-metrics` to `dev`, wait for CI (Gate, Stack
+   smoke test, API compatibility), merge (merge commit style: 'merge: ... (#N)'), `git checkout dev && git pull origin dev`,
    fold the worklog into `CHANGELOG.md` / `AI_CONTEXT.md`, `make check`, `make worktree-remove TASK=WEFT-12`.
 
 ## The gate and stamps

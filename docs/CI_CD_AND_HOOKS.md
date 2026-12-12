@@ -16,6 +16,7 @@ tree has no stamp); on GitHub it runs in `.github/workflows/ci.yml`. Both read t
 | weft-smoke | generate a service in a temp copy, vet and test it | generator output that does not build or pass |
 | release-dry-run | `scripts/release-dry-run.sh --no-consumer`: `kit-version.sh` and `release.sh` in a throwaway clone with a local bare remote | a release that tags the wrong modules, a driver requirement the release script accepts or refuses wrongly (docs/WORKFLOW.md, Module versions) |
 | go-upgrade-tests | `scripts/go-upgrade_test.sh` | a regression in the Go upgrade gate scripts (needs benchstat; offline without it: skipped locally, CI always blocks) |
+| api-check-tests | `scripts/api-check_test.sh` | a regression in the API check script (see below; needs apidiff; offline without it: skipped locally, CI always blocks) |
 | gosec | per module | any finding (justified exceptions use `#nosec <rule> -- reason`) |
 | govulncheck | `scripts/govulncheck-module.sh` | any vulnerability reachable from this repo's code, stdlib included (database unreachable locally: warning; CI always blocks) |
 | gitleaks | `scripts/gitleaks-scan.sh` | any secret (values are always redacted) |
@@ -28,14 +29,14 @@ the conformance suites, stream trimming and claiming, blocking reads past the re
 server, dropped connections). Locally they are skipped unless you set the variables, for example
 `TEST_REDIS_URI=redis://localhost:6379/15 go test ./drivers/redis/` (the tests flush that database).
 
-CI adds a **stack smoke test**: it builds every image, starts `deploy/docker-compose.yml`, waits for
+CI adds an **API compatibility** check (pull requests only, below) and a **stack smoke test**: it builds every image, starts `deploy/docker-compose.yml`, waits for
 every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` through the gateway.
 
 ## Workflows
 
 | File | Trigger | What |
 |---|---|---|
-| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, stack smoke test, **publish-beta** job (after Gate + Stack on push to dev; pushes tags then dispatches `release.yml`) |
+| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, API compatibility (pull requests), stack smoke test, **publish-beta** job (after Gate + Stack on push to dev; pushes tags then dispatches `release.yml`) |
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
@@ -44,6 +45,19 @@ every container health check (`/app -healthcheck`), and runs `scripts/smoke.sh` 
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
+
+### API compatibility job (`ci.yml`)
+
+`scripts/api-check.sh` runs on every pull request in the `API compatibility` job (and locally as
+`make api-check [BASE=<ref>]`). It exports the base commit (the pull request's base, or the merge
+base with `origin/dev` locally) with `git archive`, then for `kit` and each driver writes the export
+data of both trees with `apidiff -m -w` and compares them with `apidiff -m`. Any incompatible change
+that is not listed in `.github/api-breaks.allow` fails the job and names the module and the change;
+a module that cannot be loaded fails it too. Additions are listed in the log. The tool is pinned as
+`APIDIFF_VERSION` in `tools/versions.env` and built by `scripts/install-tools.sh apidiff`. How to
+allow an intended break, and what the check does and does not cover, is in
+[COMPATIBILITY.md](COMPATIBILITY.md#the-go-api-check-in-ci). The gate stage `api-check-tests` tests the
+script on a throwaway repository; the check itself needs a base, so it is not a gate stage.
 
 ### Beta publish job (`ci.yml`)
 
@@ -88,7 +102,7 @@ that adds the ruleset files).
 
 | Ruleset | Target | Protection |
 |---|---|---|
-| `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test` (and API check when #13 exists), no force pushes, no deletion |
+| `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`, no force pushes, no deletion |
 | `main.json` | `main` branch | PR required; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
 | `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
@@ -194,7 +208,7 @@ workflow:
    current `dev` tip on every run, so it is never behind), applies the exact patch that was evaluated,
    and opens or updates `build: fix reachable vulnerabilities (GO-...)` against `dev`.
 5. **Auto-merges** when the repository variable `AUTO_MERGE_UPGRADES` is `true` (see below): GitHub
-   merges the PR itself once the dev ruleset's required checks (`Gate`, `Stack smoke test`) are green.
+   merges the PR itself once the dev ruleset's required checks (`Gate`, `Stack smoke test`, `API compatibility`) are green.
    Nothing merges while one of them is red.
 
 If nothing is reachable and fixable, the run ends after the scan in about two minutes.
@@ -290,7 +304,7 @@ CI.
 ## Bumping a tool
 
 Edit `tools/versions.env` (pin rule: a release at least 14 days old) for `GOSEC_VERSION`,
-`GOSEC_XTOOLS_VERSION`, `GOVULNCHECK_VERSION`, `GITLEAKS_VERSION`, or `BENCHSTAT_VERSION`. Go
+`GOSEC_XTOOLS_VERSION`, `GOVULNCHECK_VERSION`, `GITLEAKS_VERSION`, `BENCHSTAT_VERSION`, or `APIDIFF_VERSION`. Go
 toolchain upgrades are handled automatically by `go-upgrade.yml` above.
 
 ## Dry-running the beta publish
