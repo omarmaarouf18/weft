@@ -50,6 +50,10 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`)
 - [ ] Every datastore and broker behind a driver uses authentication and is reachable only from the
   internal network; drivers the service cannot run without are marked `Required()`
+- [ ] The key-value store behind revocation (Redis) has persistence on (AOF), `maxmemory-policy
+  noeviction`, and only a caught-up replica is promoted. If it is emptied anyway, everyone is signed
+  out and the log shows "revocation store has no generation marker"
+  ([SECURITY.md](SECURITY.md#revocation-store))
 - [ ] Gateway behind a TLS terminator (set `TRUSTED_PROXIES`) or with `PUBLIC_TLS_*`; `ADMIN_PORT` internal
 - [ ] auth: `EMAIL_PROVIDER=resend` (+ key, from) and/or `SMS_PROVIDER=webhook` (+ https URL)
 - [ ] `CORS_ORIGINS` and `WS_ORIGINS` set to the real app origins

@@ -41,6 +41,7 @@ secrets need not live in the process environment.
 |---|---|
 | Token signature | keys unavailable (JWKS unreachable, nothing cached) → 503; cached keys keep working while the issuer is down |
 | Token revocation (token, session, user) | store unreachable → request rejected (one 500 ms retry for a blip) |
+| Token revocation, store emptied (flush, failover to an empty replica) | generation marker missing → every token issued up to that moment is rejected (401, sign in again); see "Revocation store" |
 | Rate limits and lockouts | store unreachable or not configured → 429 |
 | Service identity | no verified certificate outside dev → 401 |
 | Readiness | `/readyz` fails, the load balancer drains the instance |
@@ -70,6 +71,29 @@ secrets need not live in the process environment.
   revoke existing tokens so the new role applies at once. Revocation markers live in the shared
   `kv.Store`; each revocation is published on `account:events` (`pubsub`), and WebSocket hubs on every
   instance close the affected connections.
+
+## Revocation store
+
+Revocation markers live in the shared `kv.Store` ([ADR 0011](adr/0011-revocation-store-generation-marker.md)).
+A store that is *down* fails closed (503). A store that is *up but empty* is the dangerous case: after a
+`FLUSHALL`, a failover to an empty replica or a restore of an old snapshot, a missing marker would
+read as "not revoked" and signed-out users would be signed in again.
+
+- The store holds a generation marker, `jwt:store_generation`, with no lifetime. When it is missing,
+  `jwt` assumes the store lost its data: it records the current second as a floor, and every token
+  issued at or before that second is refused with 401 (`ErrTokenRevoked` wrapping `ErrStoreReset`).
+  Users sign in again; tokens issued afterwards work and can be revoked as usual. The new marker is
+  written after the second has ended, and the request that noticed waits for it (up to one second), so
+  nothing is accepted in between. It is logged at WARN.
+- `Issue` writes the marker first, so a new token never lands in a store without history. A brand-new
+  deployment, and the first start after upgrading to this behaviour, pass through the same path once.
+  Dev managers (`APP_ENV=local|test`) skip it.
+- Cost: one more store read per token verification.
+- **What it cannot detect:** losing some markers while the generation marker survives. Run the store so
+  that cannot happen: persistence on (Redis AOF, as `deploy/docker-compose.yml` does), `maxmemory-policy
+  noeviction` (any eviction policy may drop a revocation marker under memory pressure), and a replica
+  promoted only when it has caught up. If you cannot, treat the worst case as a revoked token valid
+  until it expires (access tokens: 15 minutes by default, at most 24 hours) and shorten `ACCESS_TTL`.
 
 ## Transport
 
