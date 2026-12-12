@@ -12,5 +12,6 @@
 | [0008](0008-v1-compatibility-policy.md) | What semver covers from v1.0.0, deprecation, supported versions and the `release/v1` branch (see [COMPATIBILITY](../COMPATIBILITY.md)) | accepted |
 | [0009](0009-extensible-driver-contracts.md) | Extend driver capabilities with optional interfaces without breaking existing implementations | accepted |
 | [0010](0010-remove-legacy-auth-modes.md) | Remove HS256 shared-secret tokens and the shared-header service auth before v1; dev keeps an explicit, dev-gated path | accepted |
+| [0011](0011-revocation-store-generation-marker.md) | A generation marker in the revocation store: when the store loses its data, every earlier token is rejected instead of revoked tokens becoming valid again | accepted |
 
 New ADRs copy `0000-template.md`.
