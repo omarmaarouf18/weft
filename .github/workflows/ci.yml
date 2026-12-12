@@ -32,6 +32,8 @@ jobs:
     # and the Redis driver's TestReal* tests against a real Redis
     # (TEST_REDIS_URI; they flush database 15). Locally both are skipped
     # unless the variables are set, and the fakes (in-memory, miniredis) run.
+    # The Test*Outage* tests kill each of them (through a local TCP proxy)
+    # under a running component and check it denies and recovers.
     services:
       mongo:
         image: mongo:7
