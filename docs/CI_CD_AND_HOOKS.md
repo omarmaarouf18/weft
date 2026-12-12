@@ -125,7 +125,7 @@ that adds the ruleset files).
 | Ruleset | Target | Protection |
 |---|---|---|
 | `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`, no force pushes, no deletion |
-| `main.json` | `main` branch | PR required, required status checks: `Gate`, `Stack smoke test`; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
+| `main.json` | `main` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
 | `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
 Bypass actors are `RepositoryRole:Admin` (actor_id 5) plus, on `main.json` and `tags.json`, the weft
