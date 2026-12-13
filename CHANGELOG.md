@@ -93,6 +93,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   [ARCHITECTURE.md](docs/ARCHITECTURE.md), ADRs 0005 to 0010, the framework docs rewritten stack-neutral,
   the upgrade guide ([UPGRADING.md](docs/UPGRADING.md)). MIT [LICENSE](LICENSE).
 
+- `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
+
 ### Changed
 - `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
   `HTTPClient`, `TokenVerifier`, `ServicesOnly`.
@@ -102,9 +104,14 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   earlier are yours and are not changed: see [UPGRADING.md](docs/UPGRADING.md).
 - `gorilla/websocket` stays on an untagged commit on purpose: no tag contains the fix for
   GO-2026-6278 (see DEPENDENCIES.md).
+- Token verification reads the revocation store once more per token. Outside dev, `jwt.Manager.Issue`
+  needs a reachable store, and the first check or sign-in on a new store waits up to one second once.
 
 ### Fixed
 - Dependencies updated for reachable vulnerabilities in grpc, OpenTelemetry and `gorilla/websocket`.
+- Revoked tokens became valid again after the revocation store lost its data (for example a Redis
+  flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
+  data fails closed (`jwt.ErrStoreReset`) instead of accepting tokens that were revoked.
 
 ### Build, release and tooling
 - Modules are tagged in lockstep: `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`. A driver requires the
@@ -116,6 +123,14 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - A weekly Go toolchain upgrade workflow that opens a PR only if the gate, the fail-closed tests and a
   benchmark comparison pass (scheduled runs stay dry runs until those tests exist).
 - `go-upgrade.yml` also fixes reachable vulnerabilities on its own every day: it moves Go to the release that fixes a standard-library advisory (no 14-day wait) and each vulnerable dependency to its fixed version, runs the gate and opens a PR to `dev`, which auto-merges when `AUTO_MERGE_UPGRADES` is `true`. The routine Go bump stays weekly.
+- The `Stack smoke test` also covers JWKS verification (a random signature, edited claims or no
+  signature are refused), refresh-token rotation and reuse detection, WebSocket close on logout, and
+  mutual TLS between services (a second run against `deploy/docker-compose.mtls.yml`, certificates from
+  `scripts/smoke-certs.sh`, `make up-mtls`). The `main` ruleset requires `Gate`, `Stack smoke test` and
+  `API compatibility`, as `dev` does.
+- `make outage-test` and tests that kill Redis, MongoDB and the token issuer under running components
+  and check that they deny and recover.
+- An API compatibility check on every pull request (`scripts/api-check.sh`, the `API compatibility` job, `make api-check`): `apidiff` compares the exported Go API of `kit` and each driver with the pull request's base and fails on a breaking change. An intended break is listed, with a reason, in `.github/api-breaks.allow` ([COMPATIBILITY.md](docs/COMPATIBILITY.md), section 7).
 
 ## v0.1.0
 

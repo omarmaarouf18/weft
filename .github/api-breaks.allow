@@ -1,0 +1,17 @@
+# Intended breaking changes to the exported Go API of kit and the drivers.
+#
+# scripts/api-check.sh (the "API compatibility" job, `make api-check`) fails a pull
+# request that breaks the exported Go API of a library module unless this file lists
+# the break. Read docs/COMPATIBILITY.md, section 7, before adding a line: the v1
+# policy allows a break only when the owner has decided it.
+#
+# One line per change, exactly as the check prints it:
+#
+#   <module> | <change> | <why, and who approved it>
+#
+#   kit | ./bus.ValidateName: changed from func(string, string) error to func(string, []byte) error | owner approved in #123, A2 cleanup
+#
+# Blank lines and lines starting with # are ignored. An entry without a reason is an
+# error. An entry matches only that change in that module; a line whose break is
+# already in the base the next pull request compares with ("no longer matches" note)
+# should be removed.
