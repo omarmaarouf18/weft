@@ -3,9 +3,9 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
-## Unreleased
+## v1.0.0
 
-Everything since v0.1.0, planned as **v1.0.0**. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
+Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
 v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY.md).
 
 ### Breaking
@@ -148,6 +148,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - Revoked tokens became valid again after the revocation store lost its data (for example a Redis
   flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
   data fails closed (`jwt.ErrStoreReset`) instead of accepting tokens that were revoked.
+- The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
+  files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
+  listener; `TLS_*` files (outbound only) never do.
 
 ### Build, release and tooling
 - Modules are tagged in lockstep: `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`. A driver requires the
