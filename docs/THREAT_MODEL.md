@@ -10,7 +10,8 @@ disclosure, **D**enial of service, **E**levation of privilege. The boundaries ar
 
 **Rule.** Every row names a test. A change that adds or removes a control updates its row in the
 same pull request, and a threat found without a control is fixed, with its test, before its row is
-added. Tests are named `package` `TestName`; `make check` runs all of them.
+added. Tests are named `package` `TestName`; `make check` runs all of them. `kit/internal/threatmodel` fails when a test named on this page no longer exists, so a
+renamed or deleted test cannot leave a row claiming a proof that is gone.
 
 ## Assets
 
