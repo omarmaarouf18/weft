@@ -74,6 +74,10 @@ and must not depend on the exact set of fields. Both structs stay comparable, so
 slice, map or function. Existing `Service` fields are not renamed or removed in v1.x. New capabilities
 remain optional unless a caller or service explicitly checks for them.
 
+Optional interfaces that exist today: `service.Provider` on a driver (what it will provide, known
+before it connects) and `kv.BatchGetter` on a `kv.Store` (read several keys in one request; use
+`kv.GetMany`, which falls back to one `Get` per key; the suite is `kvtest.RunGetMany`).
+
 Conformance checks for a new optional interface come as a separate helper (for example a
 `bustest.RunDeadLetterReplay` next to `bustest.Run`) that skips when the driver does not implement the
 interface. A driver that passes `bustest.Run` today keeps passing it in v1.x.
@@ -86,7 +90,7 @@ See [ADR 0009](adr/0009-extensible-driver-contracts.md) for the compatibility de
 
 | | Dev (`APP_ENV=local\|test`) | Production |
 |---|---|---|
-| `s.Bus` | in-memory, with a warning | in-memory, with a warning |
+| `s.Bus` | in-memory, with a warning | the service **refuses to start**; `service.WithoutBus()` opts a service that never publishes or subscribes out, and its `s.Bus` then returns `service.ErrNoBus` |
 | `s.KV`, `s.PubSub`, `s.Limits` | in-memory stand-ins, with a warning | `nil` |
 | `jwt.New` without a store | allowed (revocation skipped) | refuses to start |
 | rate limiters without a store | n/a (stand-in) | deny every request (fail closed) |
@@ -94,6 +98,13 @@ See [ADR 0009](adr/0009-extensible-driver-contracts.md) for the compatibility de
 
 Mark a driver `Required()` when the service must not run without it: outside dev its missing settings
 then stop the service at start-up.
+
+The in-process bus keeps events in memory, so outside dev it would lose every event on restart and
+never reach another instance. That is why a production service without a bus driver does not start
+rather than start with a warning. A driver can let the service (and `-check-env`) know before it
+connects by implementing the optional `service.Provider` (`Provides() []string`, called after
+`Configure`). A driver without it is assumed able to provide anything, and the bus is checked after
+`Open`.
 
 ### Combining drivers
 

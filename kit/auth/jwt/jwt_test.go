@@ -26,6 +26,15 @@ func (d *downStore) Get(ctx context.Context, k string) ([]byte, bool, error) {
 	return d.Store.Get(ctx, k)
 }
 
+// GetMany makes downStore a kv.BatchGetter, as the Redis driver's store is,
+// so the revocation tests below run on the one-request path.
+func (d *downStore) GetMany(ctx context.Context, keys []string) ([]kv.Value, error) {
+	if d.down {
+		return nil, errors.New("connection refused")
+	}
+	return kv.GetMany(ctx, d.Store, keys...)
+}
+
 func newManager(t *testing.T) (*Manager, *downStore) {
 	t.Helper()
 	st := &downStore{Store: kv.NewMemory(kv.MemoryOptions{})}
@@ -180,5 +189,25 @@ func TestRevocationsAreAnnounced(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("event %s not published", want)
 		}
+	}
+}
+
+// TestDefaultAccessTTLIsFifteenMinutes: an issuer built without an explicit
+// lifetime issues 15-minute tokens, not day-long ones.
+func TestDefaultAccessTTLIsFifteenMinutes(t *testing.T) {
+	m, _ := newManager(t)
+	if m.AccessTTL() != 15*time.Minute || DefaultAccessTTL != 15*time.Minute {
+		t.Fatalf("AccessTTL = %v, DefaultAccessTTL = %v, want 15m", m.AccessTTL(), DefaultAccessTTL)
+	}
+	tok, err := m.Issue(Subject{UserID: "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.Verify(context.Background(), tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ExpiresAt.Sub(c.IssuedAt.Time); got != 15*time.Minute {
+		t.Fatalf("token lifetime = %v, want 15m", got)
 	}
 }

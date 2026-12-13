@@ -66,6 +66,42 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   `X-Internal-Token` from client requests. A backend that is not on weft and checks either header
   must move to certificates.
 
+**A smaller public API before the v1 freeze**
+- `kit/textguard` is removed: its word list is specific to one application's app-store rules and
+  moves to saas-core. Nothing in weft imported it.
+- `kit/secrets` is now `kit/internal/secrets`. Use `config.Env.Secret` and
+  `config.Env.OptionalSecret`, which apply the same rule; `secrets.MinSecretBytes` and `secrets.Check`
+  are no longer importable.
+- **Experimental** (doc comment starts with `Experimental:`, outside the v1 promise, see
+  [COMPATIBILITY.md section 3](docs/COMPATIBILITY.md#3-what-is-not-covered)): `kit/storage` (the bytes
+  it writes stay covered as a file format), `kit/redact` and `kit/passwordpolicy`. They stay
+  importable because ports and drivers in other modules use them, but their API may change in any
+  release until it is promoted in a minor release.
+
+**Production startup refuses a missing event bus; `-check-env` runs the real checks**
+- Outside dev a service whose drivers provide no event bus now fails at start-up instead of falling
+  back to the in-process bus with a warning, which lost events on restart and never reached other
+  instances. Add a bus driver (`redis.New(...)`), or pass the new `service.WithoutBus()` if the service
+  neither publishes nor subscribes (the gateway does); its `s.Bus` then returns `service.ErrNoBus`.
+  Dev (`APP_ENV=local|test`) keeps the in-memory bus.
+- `-check-env` used to read only the shared settings, so it printed "ok" for a service that then
+  failed to start on a missing `REDIS_URI`, an unreadable certificate or a missing bus driver. It now
+  runs the same checks as start-up (shared settings, TLS files, every driver's `Configure`, the bus
+  driver) and still connects to nothing.
+- New optional `service.Provider` (`Provides() []string`) lets a driver say what it will provide
+  before it connects; the redis, mongo and otlp drivers implement it.
+
+**Access token default and revocation cost**
+- `jwt.DefaultAccessTTL`, the lifetime of a token when `Options.AccessTTL` is zero, is **15 minutes**
+  (was 24 hours), matching the auth service's `ACCESS_TTL` default and the documented one. Code that
+  builds a `jwt.Manager` without `AccessTTL` now issues 15-minute tokens; set `AccessTTL` (up to
+  `MaxAccessTTL`, 24 hours) to keep longer ones. Refresh tokens are unchanged.
+- Checking a token's revocation now takes **one store request**, not up to four: `CheckRevocation`
+  reads the store generation, token, session and user markers together. New optional
+  `kv.BatchGetter` (`GetMany`), the helper `kv.GetMany` and the opt-in suite `kvtest.RunGetMany`;
+  the in-memory store and the Redis driver (one `MGET`) implement it, and a store without it is read
+  marker by marker as before.
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
