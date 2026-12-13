@@ -88,7 +88,7 @@ The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR
 2. Creates a detached release commit with `kit-version.sh`
 3. Verifies with a `GOWORK=off` build of every library module
 4. Tags all modules atomically (`vX.Y.Z-beta.N`, `kit/...`, `drivers/...`)
-5. Pushes the tags with a short-lived token of the weft GitHub App (see [GitHub App](#github-app)), then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes five
+5. Pushes the tags with a short-lived token of the weft GitHub App (see [GitHub App](#github-app)), then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes six
 
 Controlled by:
 - Repository variable `BETA_PUBLISH` (default false → dry run)
@@ -148,7 +148,7 @@ that job needs, and the action revokes it when the job ends.
 
 | Workflow | Job | Token permissions | Why |
 |---|---|---|---|
-| `ci.yml` | `publish-beta` (live runs only) | Contents: write | push the five beta tags past the tag ruleset |
+| `ci.yml` | `publish-beta` (live runs only) | Contents: write | push the six beta tags past the tag ruleset |
 | `release-stable.yml` | `release` | Contents: write, Workflows: write | fast-forward `main` (its range changes `.github/workflows/*`) and push tags |
 | `go-upgrade.yml` | `open-pr` | Contents, Pull requests, Workflows: write | push `auto/*` (a toolchain bump rewrites workflow `go-version` lines), open the PR and enable auto-merge; a PR opened with an App token starts `ci.yml` |
 

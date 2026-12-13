@@ -18,7 +18,11 @@
 #      that the resolved kit is exactly the one the driver's go.mod names;
 #   2. a minimal service in a fresh module that requires every library module
 #      at the version under test: go build, go vet, go test, then run the
-#      binary (-check-env, /healthz, -healthcheck, a route).
+#      binary (-check-env, /healthz, -healthcheck, a route);
+#   3. the weft CLI: go install tools/weft at the version under test, then
+#      `weft new service` in an empty directory. Tag mode checks that the
+#      generated go.mod requires kit and the drivers at that same version
+#      with no replace directive, and builds and tests it as generated.
 #
 # Tag mode is the real proof: public Go module proxy, checksum database,
 # no replace directives, nothing local. Run it against a tag that exists.
@@ -331,6 +335,52 @@ else
 		kill "$SRV_PID" 2>/dev/null || true
 		wait "$SRV_PID" 2>/dev/null || true
 		SRV_PID=""
+	fi
+fi
+
+# --- 3. the weft CLI, installed and generating a service ---------------------
+step "3. go install the weft CLI and generate a service outside the repository"
+WEFT="$REPO/tools/weft"
+mkdir -p "$WORK/bin" "$WORK/cli"
+# go install pkg@version takes no -mod flag and ignores the current module.
+if ! (cd "$WORK/cli" && retry "go install $WEFT@$target" env GOFLAGS= GOBIN="$WORK/bin" go install "$WEFT@$target"); then
+	bad "go install $WEFT@$target"
+else
+	ok "go install $WEFT@$target"
+	"$WORK/bin/weft" version >"$LOG" 2>&1 || true
+	wv="$(sed -n '1s/^weft //p' "$LOG")"
+	if [ "$mode" = tag ] && [ "$wv" != "$target" ]; then
+		bad "weft version says '$wv', want $target"
+	else
+		ok "weft version: $wv"
+	fi
+	# Ref mode: the CLI's own pseudo-version is not the kit's, so the
+	# generated requirements are pointed at the resolved library versions
+	# below, the way require_libs does for the other steps.
+	gen=(new service billing --module example.invalid/billing)
+	[ "$mode" = tag ] || gen+=(--weft-version "${PSEUDO[kit]}")
+	if ! (cd "$WORK/cli" && run "weft ${gen[*]}" "$WORK/bin/weft" "${gen[@]}"); then
+		bad "weft new service in an empty directory"
+	else
+		cd "$WORK/cli/billing"
+		if grep -q '^replace' go.mod; then bad "the generated go.mod has a replace directive"; else ok "no replace directive in the generated go.mod"; fi
+		if [ "$mode" = tag ]; then
+			miss=""
+			for lib in kit drivers/mongo drivers/redis; do
+				grep -qE "^[[:space:]]$REPO/$lib $target\$" go.mod || miss="$miss $lib"
+			done
+			[ -z "$miss" ] && ok "the generated go.mod requires kit and drivers at $target" || bad "the generated go.mod does not require$miss at $target"
+			prep=true
+		else
+			prep="require_libs kit drivers/mongo drivers/redis"
+		fi
+		if ! { $prep && run "go mod tidy" go mod tidy; }; then
+			bad "the generated service cannot resolve its requirements"
+		else
+			run "go build" go build ./... && ok "the generated service builds" || bad "the generated service does not build"
+			run "go vet" go vet ./... && ok "go vet" || bad "go vet of the generated service"
+			run "go test" go test -race -count=1 ./... && ok "its generated test passes" || bad "the generated service's test fails"
+		fi
 	fi
 fi
 

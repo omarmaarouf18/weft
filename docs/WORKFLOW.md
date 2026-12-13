@@ -57,7 +57,7 @@ reviewer):
 2. **Tag and push**: tags `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` are created on the
    current `dev` commit, then `main` is fast-forwarded to `dev` and all tags are pushed
    atomically.
-3. **Release workflow**: after `release.sh` pushes the five tags, the workflow dispatches
+3. **Release workflow**: after `release.sh` pushes the six tags, the workflow dispatches
    `release.yml` explicitly with the version (GitHub skips push events for more than three
    tags). It creates the GitHub release from the version's `CHANGELOG.md` section and calls
    `images.yml` for `:X.Y.Z`, `:X.Y`, `:latest` (plus provenance attestations). `:latest`
@@ -92,7 +92,7 @@ The repository is one Go workspace of several modules, but only some of them are
 | `kit` | `kit/vX.Y.Z` | third-party modules only | the framework consumers import |
 | `drivers/redis`, `drivers/mongo`, `drivers/otlp` | `drivers/<name>/vX.Y.Z` | `kit` at the lowest version it works with | one module per backend (ADR 0005) |
 | `services`, `examples/orders`, `ports/saas-chat` | never | `kit` at the highest version a driver requires (`v0.0.0` before the first release), drivers at `v0.0.0`, plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules. `make kit-version` raises their kit requirement so `go mod tidy` stays clean |
-| `tools/weft` | not yet | nothing | #53 will tag it `tools/weft/vX.Y.Z` so `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z` works; it then must have no `replace` directive, because `go install pkg@version` refuses a module that has one |
+| `tools/weft` | `tools/weft/vX.Y.Z` | nothing | the CLI: `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`. A weft built from tag vX.Y.Z generates services that require kit and the drivers at vX.Y.Z, so the three are always tagged together (`scripts/modules.sh --tagged`). It must never get a `replace` directive, because `go install pkg@version` refuses a module that has one |
 
 Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:
 
@@ -184,7 +184,7 @@ Where it runs (`.github/workflows/consumer-test.yml`, `release-stable.yml`):
 | `release-stable.yml`, after the tags are pushed | tag mode, the released version | the workflow stops before the GitHub release and the images are created; the tags stay (never move a tag), so the fix is the next patch |
 | manual: Actions, Consumer test | a `version` (release candidates: run it with the rc tag) or a `ref` | the run fails |
 
-Release tags are pushed five at a time and GitHub then sends no push events, so there is no tag
+Release tags are pushed six at a time and GitHub then sends no push events, so there is no tag
 trigger. `scripts/release.sh` itself does not run the test: `make release-dry-run` calls it against
 a local bare remote the proxy cannot see. The workflow runs the test around it instead.
 

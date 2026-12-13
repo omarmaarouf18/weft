@@ -300,7 +300,7 @@ jobs:
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          mapfile -t libs < <(bash scripts/modules.sh --libs)
+          mapfile -t libs < <(bash scripts/modules.sh --tagged)
           for lib in "${libs[@]}"; do
             echo "building $lib with GOWORK=off"
             ( cd "$lib" && GOWORK=off go build ./... )
@@ -344,8 +344,8 @@ jobs:
           # Tag the repository at the release commit
           git tag -a "$BETA_TAG" -m "weft $BETA_TAG" "$RELEASE_COMMIT"
 
-          # Tag each library module
-          mapfile -t libs < <(bash scripts/modules.sh --libs)
+          # Tag each library module and the weft CLI (modules.sh --tagged)
+          mapfile -t libs < <(bash scripts/modules.sh --tagged)
           for lib in "${libs[@]}"; do
             git tag -a "$lib/$BETA_TAG" -m "$lib $BETA_TAG" "$RELEASE_COMMIT"
           done
@@ -359,7 +359,7 @@ jobs:
           for ref in "${refs[@]}"; do echo "  $ref"; done
 
       # GitHub skips push events when more than three tags are pushed at once
-      # (a release pushes five), so dispatch the release workflow explicitly.
+      # (a release pushes six), so dispatch the release workflow explicitly.
       - name: Trigger the release workflow
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         env:

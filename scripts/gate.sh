@@ -90,7 +90,29 @@ weft_smoke() {
 	fi
 	(cd "$tmp" && go run ./tools/weft new service gate-smoke >/dev/null &&
 		! gofmt -l services/gate-smoke | grep . && go vet ./services/gate-smoke/ && go test -count=1 ./services/gate-smoke/) || rc=$?
+	[ "$rc" -ne 0 ] || weft_standalone_smoke "$tmp" || rc=$?
 	rm -rf "$tmp"
+	return "$rc"
+}
+
+# Outside the repository weft creates a module of its own that requires
+# released kit and drivers. Here they are pointed at this checkout with
+# replace directives, so the template is built against the code it will be
+# released with. scripts/consumer-test.sh covers the real install.
+weft_standalone_smoke() {
+	local repo="$1" out rc=0 m
+	out="$(mktemp -d)"
+	(cd "$repo/tools/weft" && go build -o "$out/weft" .) || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		(cd "$out" && ./weft new service gate-standalone --weft-version v1.0.0 >/dev/null &&
+			cd gate-standalone && ! grep -q replace go.mod &&
+			for m in kit drivers/mongo drivers/redis; do
+				go mod edit -replace "github.com/omarmaarouf18/weft/$m=$repo/$m" || exit 1
+			done &&
+			GOWORK=off GOFLAGS=-mod=mod go mod tidy && ! gofmt -l . | grep . &&
+			GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...) || rc=$?
+	fi
+	rm -rf "$out"
 	return "$rc"
 }
 
