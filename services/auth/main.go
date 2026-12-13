@@ -122,6 +122,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 		destLimiter: ratelimit.NewRateLimiter(s.Limits, 5, 15*time.Minute, "auth:otp:dest"),
 		ipLimiter:   ratelimit.NewRateLimiter(s.Limits, 30, 15*time.Minute, "auth:otp:ip"),
 		lockout:     ratelimit.NewAuthRateLimiter(s.Limits, "auth:otp:verify"),
+		attempts:    s.Limits,
 	}
 	return a, nil
 }

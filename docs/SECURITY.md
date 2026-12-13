@@ -68,7 +68,8 @@ denies, brings the dependency back and checks that the same component serves aga
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
   consumed refresh token revokes the whole session** (theft detection).
 - One-time codes: 6 digits, HMAC'd with their own key (`OTP_KEY`), 5 minutes, single use (atomic
-  take), burned after 5 wrong attempts. Wrong codes also feed a per-address lockout (5 failures in
+  take), burned after 5 wrong attempts. Each attempt is counted in the shared limits store before the
+  code is compared, so parallel guesses across instances cannot compare more than 5 times per code. Wrong codes also feed a per-address lockout (5 failures in
   24 h lock 30 s, doubling to 5 min). Requests are limited per address (5 / 15 min) and per IP
   (30 / 15 min). The response never reveals whether an address has an account.
 - Logout revokes the session; `/internal/users/{id}/revoke` signs a user out everywhere; role changes
