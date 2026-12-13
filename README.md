@@ -88,9 +88,9 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `httpx` | Middleware, safe errors, request ids, security-event auditor |
 | `tlsx` | TLS loading and the transport policy (mutual TLS outside dev) |
 | `resilience` | Retries with jitter, circuit breakers, response caps |
-| `storage` | Encrypted local file storage with key rotation |
-| `logx`, `redact` | Structured logging with secret redaction |
-| `passwordpolicy`, `textguard`, `secrets`, `testutil` | Small shared rules and helpers |
+| `logx` | Structured logging with secret redaction |
+| `testutil` | Test helpers |
+| `storage`, `redact`, `passwordpolicy` | **Experimental**, outside the v1 promise: encrypted local file storage with key rotation, URI and token redaction, a password strength rule |
 
 ### Ready services
 

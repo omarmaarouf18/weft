@@ -66,6 +66,18 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   `X-Internal-Token` from client requests. A backend that is not on weft and checks either header
   must move to certificates.
 
+**A smaller public API before the v1 freeze**
+- `kit/textguard` is removed: its word list is specific to one application's app-store rules and
+  moves to saas-core. Nothing in weft imported it.
+- `kit/secrets` is now `kit/internal/secrets`. Use `config.Env.Secret` and
+  `config.Env.OptionalSecret`, which apply the same rule; `secrets.MinSecretBytes` and `secrets.Check`
+  are no longer importable.
+- **Experimental** (doc comment starts with `Experimental:`, outside the v1 promise, see
+  [COMPATIBILITY.md section 3](docs/COMPATIBILITY.md#3-what-is-not-covered)): `kit/storage` (the bytes
+  it writes stay covered as a file format), `kit/redact` and `kit/passwordpolicy`. They stay
+  importable because ports and drivers in other modules use them, but their API may change in any
+  release until it is promoted in a minor release.
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite

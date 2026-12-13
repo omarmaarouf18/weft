@@ -15,3 +15,6 @@
 # error. An entry matches only that change in that module; a line whose break is
 # already in the base the next pull request compares with ("no longer matches" note)
 # should be removed.
+
+kit | package github.com/omarmaarouf18/weft/kit/secrets: removed | owner approved before the v1 freeze (architecture review, 2026-12-13): moved to kit/internal/secrets, reached through config.Env.Secret
+kit | package github.com/omarmaarouf18/weft/kit/textguard: removed | owner approved before the v1 freeze (architecture review, 2026-12-13): application-specific store-safety word list, moves to saas-core
