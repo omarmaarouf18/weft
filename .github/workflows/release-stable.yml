@@ -109,7 +109,7 @@ jobs:
         run: bash scripts/consumer-test.sh "$VERSION"
 
       # GitHub skips push events when more than three tags are pushed at once
-      # (a release pushes five), so dispatch the release workflow explicitly.
+      # (a release pushes six), so dispatch the release workflow explicitly.
       - name: Trigger the release workflow
         env:
           GH_TOKEN: ${{ github.token }}

@@ -10,7 +10,7 @@
 #
 #   1. refusals: placeholder requirements, a v2 tag without /v2 paths;
 #   2. v1.0.0-rc.1, then v1.0.0: make kit-version, tidy and build the modules,
-#      commit, release: every library module tagged, the drivers and the
+#      commit, release: every library module and tools/weft tagged, the drivers and the
 #      applications move from the placeholder to the rc and then to v1.0.0;
 #   3. v1.0.1, a patch release that does not touch the drivers: allowed, and
 #      the drivers keep requiring kit v1.0.0 (the lowest policy);
@@ -18,8 +18,9 @@
 #      stable release, a kit tag that does not exist;
 #   5. consumer resolution (skipped with --no-consumer, needs the Go module
 #      proxy for third-party dependencies): a new module that runs `go get`
-#      for each tagged module resolves and builds, and drivers/<name>@v1.0.1
-#      pulls kit v1.0.0, not v1.0.1.
+#      for each tagged module resolves and builds, drivers/<name>@v1.0.1
+#      pulls kit v1.0.0, not v1.0.1, and go install tools/weft@v1.0.1
+#      generates a service that requires kit v1.0.1 and builds.
 #
 # The full gate is not run here: the rehearsal writes a stamp for the temp
 # repository by hand. It tests the release mechanics, not the code.
@@ -190,6 +191,23 @@ EOF
 		"github.com/omarmaarouf18/weft/drivers/otlp@v1.0.1"
 	[ "${KITV:-}" = v1.0.1 ] && ok "asking for kit@v1.0.1 explicitly resolves kit v1.0.1" || bad "kit@v1.0.1 should resolve kit v1.0.1"
 	consume first-release "github.com/omarmaarouf18/weft/drivers/mongo@v1.0.0" "github.com/omarmaarouf18/weft/drivers/otlp@v1.0.0"
+
+	# The CLI is tagged with the libraries: go install it from the tag and
+	# let it generate a service that requires the same release.
+	mkdir -p "$WORK/consumer/cli"
+	if (cd "$WORK/consumer/cli" && "${cenv[@]}" GOFLAGS= GOBIN="$WORK/bin" go install github.com/omarmaarouf18/weft/tools/weft@v1.0.1) 2>"$WORK/get.err"; then
+		ok "go install tools/weft@v1.0.1"
+		[ "$("$WORK/bin/weft" version | head -1)" = "weft v1.0.1" ] && ok "weft version says v1.0.1" || bad "weft version: $("$WORK/bin/weft" version | head -1)"
+		if (cd "$WORK/consumer/cli" && "$WORK/bin/weft" new service billing >/dev/null &&
+			cd billing && grep -q "^	$KIT v1.0.1$" go.mod && ! grep -q '^replace' go.mod &&
+			"${cenv[@]}" go mod tidy >/dev/null 2>"$WORK/get.err" && "${cenv[@]}" go build ./... 2>"$WORK/get.err"); then
+			ok "weft new service requires kit v1.0.1 and builds outside the repository"
+		else
+			bad "the service weft@v1.0.1 generated: $(tail -3 "$WORK/get.err")"
+		fi
+	else
+		bad "go install tools/weft@v1.0.1: $(tail -3 "$WORK/get.err")"
+	fi
 fi
 
 echo

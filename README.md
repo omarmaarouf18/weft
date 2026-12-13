@@ -56,7 +56,7 @@ A complete example with authentication, persistence and events in both direction
 | **kit** | The framework: service bootstrap and the building blocks | `github.com/omarmaarouf18/weft/kit` |
 | **drivers** | Infrastructure behind the kit's interfaces | `.../drivers/redis`, `.../drivers/mongo`, `.../drivers/otlp` |
 | **services** | Ready services, run as they are | binaries / images |
-| **weft CLI** | Generator for new services | `go run ./tools/weft` |
+| **weft CLI** | Generator for new services | `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`, or `go run ./tools/weft` here |
 
 ### Capabilities and drivers
 
@@ -156,7 +156,8 @@ curl localhost:8080/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 A new service:
 
 ```sh
-go run ./tools/weft new service billing   # services/billing + compose + gateway route
+go run ./tools/weft new service billing   # here: services/billing + compose + gateway route
+weft new service billing                  # elsewhere, after go install: ./billing, its own module
 ```
 
 [Getting started](docs/getting-started.md) walks through both, then testing and deployment.
