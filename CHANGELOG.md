@@ -133,6 +133,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
   `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
   that decode a committed fixture of each payload and ignore unknown fields.
+- [docs/notification-api.md](docs/notification-api.md) and `services/notification/openapi.yaml`: the
+  notification service's routes, errors and WebSocket frames, and [docs/gateway.md](docs/gateway.md): the 13
+  numbered guarantees of the gateway. Tests run every documented route, status code, frame and guarantee against
+  the real handlers and fail when the page and the code differ. No behaviour changed.
 - `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
 - `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
 - `ports/saas-chat`: saas-core's chat service on weft, with a port report in

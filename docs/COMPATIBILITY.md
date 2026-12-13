@@ -120,7 +120,9 @@ condition, the authentication each route requires (Bearer token, certificate ide
 `/internal/` routes), the error body shape (`error`, `code`, `request_id`) and the `code` values,
 documented headers, query parameters, the WebSocket protocol of `/notifications/ws`, and the
 gateway's behaviour: route matching, `API_PREFIX`, header stripping, blocking `/internal/`, CORS and
-rate-limit responses. `/internal/` routes are covered for the services allowed to call them.
+rate-limit responses. `/internal/` routes are covered for the services allowed to call them. The contracts are
+[notification-api.md](notification-api.md) with `services/notification/openapi.yaml`, and
+[gateway.md](gateway.md); tests run every route, status code, frame and guarantee they list.
 
 Also covered, because deployments are built around them:
 - **Service identity** (ADR 0007): a service is identified by the first DNS SAN, else the CN, of its
