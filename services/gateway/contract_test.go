@@ -208,6 +208,15 @@ func TestGatewayGuarantees(t *testing.T) {
 		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "127.0.0.1" {
 			t.Errorf("an invalid first entry falls back to the peer; upstream saw %q", got)
 		}
+		// Other client-address headers cannot carry a forged address either.
+		send(t, "GET", untrusted.url+"/orders/1", "X-Real-IP", "6.6.6.6", "Forwarded", "for=6.6.6.6")
+		s := untrusted.last()
+		if got := s.hdr.Get("X-Real-IP"); got != "127.0.0.1" {
+			t.Errorf("X-Real-IP must be the same address as X-Forwarded-For; upstream saw %q", got)
+		}
+		if got := s.hdr.Get("Forwarded"); got != "" {
+			t.Errorf("a client's Forwarded header must not reach the upstream; upstream saw %q", got)
+		}
 	})
 
 	guarantee(t, "G7", func(t *testing.T) {

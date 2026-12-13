@@ -93,6 +93,8 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] `APP_ENV=production` (or anything but local/test)
 - [ ] Internal CA, and per-service cert + key (`TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH`) whose
   first DNS SAN is the service name; the gateway's matches `GATEWAY_IDENTITY`
+- [ ] Service certificates are short-lived and renewed before they expire: weft does not read
+  revocation lists, so a leaked certificate is trusted until it expires
 - [ ] auth: `JWT_SIGNING_KEYS` (`weft keys`) and `OTP_KEY` (`weft secret`), mounted as files
   (`*_FILE`); every other service: `JWT_JWKS_URL` (https) or `JWT_PUBLIC_KEYS`
 - [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`)
