@@ -433,6 +433,7 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.svc.Audit.Emit(r.Context(), "logout", c.UserID, c.TenantID, "", httpx.GetIP(r))
 	w.WriteHeader(http.StatusNoContent)
 }
 
