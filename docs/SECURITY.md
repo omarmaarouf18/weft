@@ -56,10 +56,10 @@ denies, brings the dependency back and checks that the same component serves aga
   with the public keys, fixed (`JWT_PUBLIC_KEYS`) or fetched from auth's JWKS (`JWT_JWKS_URL`,
   `/internal/jwks` over mutual TLS; `/auth/.well-known/jwks.json` publicly). A compromised service can
   verify tokens but never mint one.
-- **Key ids and rotation**: every token names its key (`kid`). To rotate, put a new key first in
-  `JWT_SIGNING_KEYS` and keep the old one after it; verifiers pick the new key up from JWKS (or add it
-  to `JWT_PUBLIC_KEYS` first). Remove the old key after the longest token lifetime. `weft keys`
-  generates keys.
+- **Key ids and rotation**: every token names its key (`kid`). To rotate, add a new key second in
+  `JWT_SIGNING_KEYS` (and to `JWT_PUBLIC_KEYS`), then move it first, then remove the old key after the
+  longest token lifetime; verifiers on JWKS pick keys up by themselves. The steps are in
+  [OPERATIONS.md](OPERATIONS.md#rotating-keys). `weft keys` generates keys.
 - **Algorithm pinning**: every key set accepts EdDSA only, so `alg: none` and HS/EdDSA confusion fail.
   The legacy HS256 mode (`JWT_ALGORITHM=HS256` with a shared `JWT_SECRET`) is removed (ADR 0010);
   setting either variable stops the service at start-up.
@@ -114,8 +114,9 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - `storage` encrypts every file with AES-256-GCM, the object key bound into the authenticated data.
 - `DOCUMENT_ENCRYPTION_KEY` is a keyring: `"k2:<hex>,k1:<hex>"` encrypts with `k2` and decrypts with
-  both; a key without an id reads files written before the keyring. Rotate by adding a key first,
-  running `Reencrypt` over the stored objects, then removing the old key. The key id is part of the
+  both; a key without an id reads files written before the keyring. Rotate by adding a key second,
+  moving it first, running `Reencrypt` over the stored objects, then removing the old key
+  ([OPERATIONS.md](OPERATIONS.md#rotating-keys)). The key id is part of the
   authenticated data, so a file cannot be relabelled to another key.
 
 ## Data handling

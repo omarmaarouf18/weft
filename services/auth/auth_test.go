@@ -54,9 +54,11 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
-	env := map[string]string{
-		"APP_ENV": "test",
-	}
+	return newHarnessEnv(t, map[string]string{"APP_ENV": "test"})
+}
+
+// newHarnessEnv starts an auth service configured by env.
+func newHarnessEnv(t *testing.T, env map[string]string) *harness {
 	s, err := service.New("auth", service.WithGetenv(func(k string) string { return env[k] }), service.WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
