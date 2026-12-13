@@ -21,6 +21,7 @@
 | [Events](events.md) | Every topic and channel weft publishes or consumes: payloads, delivery, the additive-only rule |
 | [Upgrading from v0.1.0](UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](adr/README.md) | Why things are the way they are |
+| [Brand](brand/WEFT_BRAND.md) | The logo, its construction, colours and the asset files |
 | Package documentation | `go doc github.com/omarmaarouf18/weft/kit/<package>` |
 | [Dependencies](DEPENDENCIES.md) | Every direct dependency: why, version policy, maintenance |
 

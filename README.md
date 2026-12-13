@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
+  <img src="docs/brand/wordmark.svg" alt="weft" height="72">
+</picture>
+
 # weft
 
 > In weaving, the weft is the thread that runs across and binds the lengthwise threads into one
