@@ -190,6 +190,34 @@ a local bare remote the proxy cannot see. The workflow runs the test around it i
 
 ## Releases
 
+### v1.0.0 go/no-go (owner)
+
+v1.0.0 ships because the evidence below says so, not because a date arrived. The owner works
+through it on the v1.0.0 tracker (#5) and records the decision there, with a link to each proof.
+
+Before `v1.0.0-rc.1` is tagged:
+
+- [ ] Every issue labelled P0 is closed, each with the PR or the check that proves it.
+- [ ] `dev` is green on every required check (Gate, Stack smoke test, API compatibility).
+- [ ] The consumer test passes against the commit to tag (`make consumer-test REF=<commit>`, see
+      "Consumer test").
+- [ ] The golden format tests pass (docs/COMPATIBILITY.md 2.6): a v1.x reads what v1.0 wrote.
+- [ ] The bake period and the project the rc runs in are written on #5 before the rc is tagged,
+      so the bar cannot move after the fact.
+
+While `v1.0.0-rc.1` bakes:
+
+- [ ] The consumer test passes in tag mode against the rc tag (Actions, Consumer test, `version`).
+- [ ] The rc runs in that real project for the whole bake period, on the rc's images and modules.
+- [ ] Every finding becomes an issue. A P0 finding is fixed on `dev` and needs a new rc
+      (`-rc.2`, ...); the bake period starts again with it.
+
+Go, and only then `v1.0.0`:
+
+- [ ] No P0 bug is open.
+- [ ] The bake period ended with no open finding the owner judges blocking.
+- [ ] The decision ("go" or "no-go", with the reason) is recorded on #5.
+
 ### Stable release (owner)
 
 1. Move the "Unreleased" notes in `CHANGELOG.md` under `## vX.Y.Z`. If this is the first release, or a
