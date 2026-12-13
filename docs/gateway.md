@@ -41,7 +41,8 @@ say the route exists. Internal routes are for service-to-service calls with a ce
 (ADR 0007).
 
 **G4. Encoded path tricks are refused.** A path whose raw form carries an encoded dot or slash
-(`%2e`, `%2f`, in either case) answers `404` and is never forwarded.
+(`%2e`, `%2f`, in either case), or a backslash (raw or `%5c`, which some servers read as a slash),
+answers `404` and is never forwarded.
 
 **G5. Shared-secret headers are removed.** `X-Internal-Token` and `X-Gateway-Secret` are deleted
 from every client request before it is forwarded, so a backend that still trusts them cannot be
