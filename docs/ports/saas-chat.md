@@ -121,6 +121,28 @@ new attachments volume.
 Contract details found while preparing it, now pinned by `TestTicketBadTokenStatus`: an invalid
 user token is 403 on `POST /chat/tickets` and 401 on `GET /chat/tickets/mine`, as in the original.
 
+## Production soak (#40)
+
+#40 asks for days of real traffic in a production-like staging. The port went further: it serves
+saas-core's production traffic.
+
+| | |
+|---|---|
+| Image | `ghcr.io/omarmaarouf18/weft-saas-chat:sha-c01e05a`, built from weft `c01e05a` (2026-12-10, dev after #78) |
+| Pinned in saas-core's production compose | first on 2026-12-10 15:23 UTC, this tag since 2026-12-10 19:46 UTC (the deploy repository's history) |
+| Running | about two days by 2026-12-13, by the owner's account; the exact start and any restarts are not recorded |
+| Traffic shape | not recorded |
+| Incidents | none reported by the owner by 2026-12-13; logs and metrics not yet reviewed |
+
+Still open before #40 can close:
+
+- Record the traffic shape and look at the logs and metrics for errors, restarts and memory.
+- Run the release candidate there. `c01e05a` predates later kit changes that the port runs on:
+  15-minute access tokens with revocation checked in one store request, fail-closed revocation
+  (#46), a production start refused without an event bus, the API shrink before the freeze, the
+  Go 1.26.12 security bump and the frozen environment contract (#16). The soak does not yet cover
+  the code v1.0.0 will ship.
+
 ## Verdict
 
 The framework carried a real service without a workaround. The one missing capability (WebSocket
