@@ -36,6 +36,14 @@ COMPOSE=(docker compose -f deploy/docker-compose.yml)
 COMPOSE+=(--env-file deploy/.env)
 fail() { echo "SMOKE FAILED: $*"; exit 1; }
 step() { echo "smoke: $*"; }
+# logged <service> <text>: whether the service's log holds the text. The log
+# is read whole before grep sees it: piping docker compose logs into grep -q
+# fails under pipefail whenever grep stops reading before the end (SIGPIPE).
+logged() {
+	local log
+	log="$("${COMPOSE[@]}" logs --no-color "$1" 2>/dev/null)" || return 1
+	grep -qF -- "$2" <<<"$log"
+}
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -130,7 +138,7 @@ expect "a used refresh token" 401 "$(code -X POST "$API/auth/refresh" -H 'Conten
 expect "/auth/me after reuse (token from the refresh)" 401 "$(code "$API/auth/me" -H "$(bearer "$second_access")")"
 expect "/auth/me after reuse (token from sign-in)" 401 "$(code "$API/auth/me" -H "$(bearer "$first_access")")"
 expect "the rotated refresh token after reuse" 401 "$(code -X POST "$API/auth/refresh" -H 'Content-Type: application/json' -d "{\"refresh_token\":\"$second_refresh\"}")"
-"${COMPOSE[@]}" logs --no-color auth 2>/dev/null | grep -q refresh_token_reuse || fail "auth did not log refresh_token_reuse"
+logged auth refresh_token_reuse || fail "auth did not log refresh_token_reuse"
 # Only the reused session died; the main user's session is untouched.
 expect "/auth/me of an unrelated session" 200 "$(code "$API/auth/me" "${auth[@]}")"
 
@@ -175,7 +183,7 @@ if [ -n "$MTLS" ]; then
 
 	# Each service says so itself: the listener it started is mutual TLS.
 	for svc in auth notification orders; do
-		"${COMPOSE[@]}" logs --no-color "$svc" 2>/dev/null | grep -q 'transport=mtls' || fail "$svc did not start an mTLS listener"
+		logged "$svc" 'transport=mtls' || fail "$svc did not start an mTLS listener"
 		echo "  ok: $svc serves mTLS"
 	done
 	# service: base URL, a public route, an internal route and the status a
