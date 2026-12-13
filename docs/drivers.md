@@ -74,6 +74,10 @@ and must not depend on the exact set of fields. Both structs stay comparable, so
 slice, map or function. Existing `Service` fields are not renamed or removed in v1.x. New capabilities
 remain optional unless a caller or service explicitly checks for them.
 
+Optional interfaces that exist today: `service.Provider` on a driver (what it will provide, known
+before it connects) and `kv.BatchGetter` on a `kv.Store` (read several keys in one request; use
+`kv.GetMany`, which falls back to one `Get` per key; the suite is `kvtest.RunGetMany`).
+
 Conformance checks for a new optional interface come as a separate helper (for example a
 `bustest.RunDeadLetterReplay` next to `bustest.Run`) that skips when the driver does not implement the
 interface. A driver that passes `bustest.Run` today keeps passing it in v1.x.

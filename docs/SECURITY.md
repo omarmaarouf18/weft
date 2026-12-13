@@ -92,7 +92,9 @@ read as "not revoked" and signed-out users would be signed in again.
 - `Issue` writes the marker first, so a new token never lands in a store without history. A brand-new
   deployment, and the first start after upgrading to this behaviour, pass through the same path once.
   Dev managers (`APP_ENV=local|test`) skip it.
-- Cost: one more store read per token verification.
+- Cost: none per verification beyond the revocation check itself. The generation marker is read in the
+  same single request as the token, session and user markers (one `MGET` on Redis, through the optional
+  `kv.BatchGetter`); a store without it is read marker by marker.
 - **What it cannot detect:** losing some markers while the generation marker survives. Run the store so
   that cannot happen: persistence on (Redis AOF, as `deploy/docker-compose.yml` does), `maxmemory-policy
   noeviction` (any eviction policy may drop a revocation marker under memory pressure), and a replica

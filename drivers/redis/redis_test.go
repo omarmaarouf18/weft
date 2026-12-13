@@ -38,6 +38,10 @@ func TestBusConformance(t *testing.T) {
 }
 
 func TestKVConformance(t *testing.T) {
+	kvtest.RunGetMany(t, func(t *testing.T) kvtest.Harness {
+		mr := miniredis.RunT(t)
+		return kvtest.Harness{Store: weftredis.NewKV(client(t, mr), "test:"), Advance: mr.FastForward}
+	})
 	kvtest.Run(t, func(t *testing.T) kvtest.Harness {
 		mr := miniredis.RunT(t)
 		return kvtest.Harness{Store: weftredis.NewKV(client(t, mr), "test:"), Advance: mr.FastForward}

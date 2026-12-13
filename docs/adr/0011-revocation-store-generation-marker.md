@@ -33,8 +33,10 @@ Option (a), in `kit/auth/jwt`, with no change to the token format.
 - `Issue` ensures the marker before it signs (and fails if the store is unreachable), so a token is
   never issued into a store whose history is unknown, and it never issues a token that the marker it
   just wrote would reject.
-- Every check reads the marker first: one more store read per verification. A store that cannot be
-  read still fails closed (503), as before.
+- Every check reads the marker together with the other revocation markers, in one store request
+  when the store implements the optional `kv.BatchGetter` (the Redis driver: one `MGET`); the first
+  version of this decision read it first, as a separate request. A store that cannot be read still
+  fails closed (503), as before.
 - `Dev` managers skip it: a dev store is in-process and starts empty at every restart, which would
   sign everyone out each time.
 

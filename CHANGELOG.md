@@ -91,6 +91,17 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - New optional `service.Provider` (`Provides() []string`) lets a driver say what it will provide
   before it connects; the redis, mongo and otlp drivers implement it.
 
+**Access token default and revocation cost**
+- `jwt.DefaultAccessTTL`, the lifetime of a token when `Options.AccessTTL` is zero, is **15 minutes**
+  (was 24 hours), matching the auth service's `ACCESS_TTL` default and the documented one. Code that
+  builds a `jwt.Manager` without `AccessTTL` now issues 15-minute tokens; set `AccessTTL` (up to
+  `MaxAccessTTL`, 24 hours) to keep longer ones. Refresh tokens are unchanged.
+- Checking a token's revocation now takes **one store request**, not up to four: `CheckRevocation`
+  reads the store generation, token, session and user markers together. New optional
+  `kv.BatchGetter` (`GetMany`), the helper `kv.GetMany` and the opt-in suite `kvtest.RunGetMany`;
+  the in-memory store and the Redis driver (one `MGET`) implement it, and a store without it is read
+  marker by marker as before.
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
