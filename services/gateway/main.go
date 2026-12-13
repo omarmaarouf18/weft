@@ -159,8 +159,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		path = strings.TrimPrefix(path, g.prefix)
 	}
-	if isInternal(path) || strings.Contains(r.URL.RawPath, "%2") {
-		// Encoded slashes or dots could smuggle a path past prefix checks.
+	if isInternal(path) || strings.Contains(r.URL.RawPath, "%2") || strings.Contains(path, `\`) {
+		// Encoded slashes or dots could smuggle a path past prefix checks,
+		// and so could backslashes (raw or %5C), which some servers behind a
+		// gateway read as slashes ("/orders/..\internal\x").
 		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}

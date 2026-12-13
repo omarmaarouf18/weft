@@ -11,7 +11,7 @@ internet ──TLS (edge or PUBLIC_TLS_*)──▶ gateway ──mTLS──▶ s
 
 | Boundary | Control | Where |
 |---|---|---|
-| Internet → gateway | TLS at the edge; per-IP rate limit; CORS allowlist; `/internal/` and encoded-slash paths refused; client `X-Forwarded-For` trusted only from `TRUSTED_PROXIES` | `services/gateway` |
+| Internet → gateway | TLS at the edge; per-IP rate limit; CORS allowlist; `/internal/`, encoded-slash and backslash paths refused; client `X-Forwarded-For` trusted only from `TRUSTED_PROXIES` | `services/gateway` |
 | Gateway → service | Mutual TLS; public routes accept only the certificate named `GATEWAY_IDENTITY` (`service.BehindGateway`) | `kit/service`, `kit/auth` |
 | Service → service | Mutual TLS; internal routes name the services allowed to call (`s.ServicesOnly("billing")`), never the gateway; gRPC applies the same rule | `kit/auth`, `kit/grpcx` |
 | End user → data | Access token verified in each service with the issuer's public keys; ownership checked; other users' resources answer 404 | services |

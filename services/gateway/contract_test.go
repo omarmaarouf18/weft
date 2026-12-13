@@ -162,7 +162,7 @@ func TestGatewayGuarantees(t *testing.T) {
 
 	guarantee(t, "G4", func(t *testing.T) {
 		g := newRig(t, nil, orders, nil)
-		for _, p := range []string{"/orders/%2e%2e/internal/x", "/orders/%2E%2E/x", "/orders/a%2fb", "/orders/a%2Fb"} {
+		for _, p := range []string{"/orders/%2e%2e/internal/x", "/orders/%2E%2E/x", "/orders/a%2fb", "/orders/a%2Fb", "/orders/a%5cb", "/orders/a%5Cb"} {
 			if r := send(t, "GET", g.url+p); r.StatusCode != 404 {
 				t.Errorf("%s: %d, want 404", p, r.StatusCode)
 			}
