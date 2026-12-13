@@ -238,6 +238,18 @@ everything any earlier v1 release wrote. A new representation is introduced by f
 version that reads both, and only in a later minor release does anything start writing the new one.
 That is what lets an operator roll back one release and run two versions side by side.
 
+**Golden tests hold this rule.** Each persisted or wire format has a fixture committed from v1.0 and a
+test that reads it, so a change that v1.x may not make fails a test instead of reaching a deployment:
+- access token, key set and the revocation keys: `kit/auth/jwt/golden_test.go`, `kit/auth/jwt/testdata/`;
+- encrypted files, both versions, and the keyring: `kit/storage/golden_test.go`, `kit/storage/testdata/`;
+- Redis keys and stream fields of the bus, the key-value store and the rate-limit store, and entries
+  laid out as v1.0 wrote them: `drivers/redis/golden_test.go`, `drivers/redis/testdata/`;
+- the auth service's pending-code and refresh-token records, their key names and hashes, and the user
+  document: `services/auth/golden_test.go`, `services/auth/testdata/`.
+
+A fixture is never edited to make a test pass. Regenerating one (`-update`, named in each test file) is a
+breaking change and needs the owner's decision (section 4).
+
 **Deprecate:** keep reading the old layout, stop writing it only after the step above, and document
 the cleanup an operator may run. Never delete user data in an upgrade.
 
@@ -468,7 +480,7 @@ base) to compare a branch with what consumers have.
 | How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |
-| Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
+| Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | done (#16 to #21); the format fixtures are listed in 2.6 |
 | API-compatibility check in CI | 7 | done, [The Go API check in CI](#the-go-api-check-in-ci) |
 | Upgrade path of generated code | 3 | **#54** |
 | Release scripts for `release/v1` | 6 | **#29** |
