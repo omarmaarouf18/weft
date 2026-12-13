@@ -97,8 +97,10 @@ func TestSocketFrames(t *testing.T) {
 func TestSocketClosesOnOversizedFrame(t *testing.T) {
 	_, srv, tk := notifyHarness(t)
 	c := dialInbox(t, srv.URL, tk.Token(t, "alice"))
+	// The server may close while the frame is still being written: the write
+	// then fails (connection reset), which is the same outcome.
 	if err := c.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("x", 70<<10))); err != nil {
-		t.Fatal(err)
+		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if _, _, err := c.ReadMessage(); err == nil {
