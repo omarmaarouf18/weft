@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,7 +285,56 @@ func TestSlowHeadersAreCut(t *testing.T) {
 
 func TestProbeRejectsBadPort(t *testing.T) {
 	t.Setenv("PORT", "8080/../../evil")
-	if probe() != 1 {
+	if probe(false) != 1 {
 		t.Fatal("a non-numeric PORT must fail the health check")
+	}
+}
+
+// serverPort starts srv and returns its port.
+func serverPort(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	t.Cleanup(srv.Close)
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func healthz() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+}
+
+// A gateway behind a TLS terminator serves plain HTTP on its public port while
+// TLS_* files (outbound mTLS) are set: the probe must stay on plain HTTP.
+func TestProbePlainPublicListenerWithOutboundTLSFiles(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewServer(healthz())))
+	t.Setenv("TLS_CERT_PATH", "/nonexistent/cert.pem")
+	t.Setenv("TLS_KEY_PATH", "/nonexistent/key.pem")
+	t.Setenv("TLS_CA_PATH", "/nonexistent/ca.pem")
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "")
+	if probe(true) != 0 {
+		t.Fatal("a plain public listener must be probed over plain HTTP")
+	}
+}
+
+// A public listener with PUBLIC_TLS_CERT_PATH set is probed over TLS.
+func TestProbeTLSPublicListener(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewTLSServer(healthz())))
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "/nonexistent/public.pem")
+	if probe(true) != 0 {
+		t.Fatal("a TLS public listener must be probed over HTTPS")
+	}
+}
+
+// A non-public service with server-only TLS files is still probed over TLS.
+func TestProbeServerOnlyTLSService(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewTLSServer(healthz())))
+	t.Setenv("TLS_CERT_PATH", "/nonexistent/cert.pem")
+	t.Setenv("TLS_KEY_PATH", "/nonexistent/key.pem")
+	t.Setenv("TLS_CA_PATH", "")
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "")
+	if probe(false) != 0 {
+		t.Fatal("a TLS service must be probed over HTTPS")
 	}
 }

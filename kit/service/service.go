@@ -572,8 +572,12 @@ func (s *Service) Run() error {
 
 // probe calls /healthz of the service running in this container. It reads
 // only PORT and whether TLS files are configured; it is the container health
-// check, so it must work without the service's other dependencies.
-func probe() int {
+// check, so it must work without the service's other dependencies. public
+// says the service was built with PublicListener: it then follows the same
+// rule as New, so only PUBLIC_TLS_CERT_PATH makes its listener TLS and
+// TLS_* files (outbound mTLS only) never do; a plain public listener is
+// probed over plain HTTP.
+func probe(public bool) int {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -585,11 +589,13 @@ func probe() int {
 	scheme := "http"
 	tr := &http.Transport{}
 	files := tlsx.Files{Cert: os.Getenv("TLS_CERT_PATH"), Key: os.Getenv("TLS_KEY_PATH"), CA: os.Getenv("TLS_CA_PATH")}
-	if pub := os.Getenv("PUBLIC_TLS_CERT_PATH"); pub != "" {
-		scheme = "https"
-		// #nosec G402 -- loopback probe of this same process; the certificate
-		// names the public host, not localhost.
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+	if public {
+		if os.Getenv("PUBLIC_TLS_CERT_PATH") != "" {
+			scheme = "https"
+			// #nosec G402 -- loopback probe of this same process; the certificate
+			// names the public host, not localhost.
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+		}
 	} else if mode, _ := files.Mode(); mode != tlsx.Plain {
 		scheme = "https"
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -627,7 +633,11 @@ func Main(name string, setup func(*Service) error, opts ...Option) {
 	healthcheck := flag.Bool("healthcheck", false, "probe this service's /healthz on localhost and exit 0 if healthy (container HEALTHCHECK)")
 	flag.Parse()
 	if *healthcheck {
-		os.Exit(probe())
+		var o options
+		for _, fn := range opts {
+			fn(&o)
+		}
+		os.Exit(probe(o.public))
 	}
 	if *checkEnv {
 		if _, _, _, _, err := prepare(name, newOptions(opts)); err != nil {
