@@ -16,6 +16,7 @@
 | [Operations](OPERATIONS.md) | Ports, probes, metrics, logs, production checklist |
 | [Compatibility](COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
 | [Gateway behaviour](gateway.md) | What the gateway promises: routing, `/internal/` blocking, headers, rate limit, CORS, streaming |
+| [Auth API](../services/auth/openapi.yaml) | Routes, status codes and error codes of the auth service (OpenAPI), frozen for v1.x |
 | [Notification API](notification-api.md) | Routes, WebSocket frames and errors of the notification service (the spec: `services/notification/openapi.yaml`) |
 | [Events](events.md) | Every topic and channel weft publishes or consumes: payloads, delivery, the additive-only rule |
 | [Upgrading from v0.1.0](UPGRADING.md) | Every breaking change since v0.1.0, step by step |

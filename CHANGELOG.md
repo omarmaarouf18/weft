@@ -133,6 +133,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
   `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
   that decode a committed fixture of each payload and ignore unknown fields.
+- `services/auth/openapi.yaml`: the auth service's routes, status codes and error codes (the error-body
+  inconsistencies are listed in it and frozen for v1). A test runs every operation and status against the real
+  handlers and fails when the spec and the code differ. No behaviour changed.
 - [docs/notification-api.md](docs/notification-api.md) and `services/notification/openapi.yaml`: the
   notification service's routes, errors and WebSocket frames, and [docs/gateway.md](docs/gateway.md): the 13
   numbered guarantees of the gateway. Tests run every documented route, status code, frame and guarantee against
