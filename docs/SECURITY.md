@@ -124,9 +124,24 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - Client errors carry a stable code and a request id only (`httpx.WriteSafeError`).
 - Logs redact attributes whose key contains password, secret, token, authorization, cookie, otp or
-  api key, and strip credentials from URIs.
-- Security events (login success and failure, lockouts, revocations, refresh reuse) go through
-  `httpx.Auditor` as structured log lines, optionally shipped to a sink.
+  api key, and strip credentials from URIs (`kit/logx` `TestSecretAttributesAreRedacted`).
+- Security events go through `httpx.Auditor` as structured log lines (`"msg":"security_event"`),
+  optionally shipped to a sink. The log line is always written; shipping is queued and never slows a
+  request, and what does not fit is counted (`Auditor.Dropped`). auth writes these `event_type`s, and
+  operators can alert on them:
+
+  | `event_type` | When | `actor_id` | `detail` |
+  |---|---|---|---|
+  | `login_success` | a code was accepted | the user | channel |
+  | `otp_verify_failed` | a wrong, expired or spent code | | channel |
+  | `otp_rate_limited` | too many code requests for an address or from an address | | channel |
+  | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked` |
+  | `logout` | the user signed out | the user | |
+  | `user_revoked` | another service signed the user out everywhere | the user | |
+  | `role_changed` | another service changed the user's role | the user | the new role |
+
+  Every event carries `client_ip` where there is a client, and none carries a code, a token or an
+  address (`services/auth` `TestSecurityEventsAreAudited`).
 
 ## WebSockets
 
