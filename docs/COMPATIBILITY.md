@@ -282,8 +282,10 @@ the pair in OPERATIONS.md.
 
 ### 2.9 The `weft` command line
 
-**Covered:** the commands of `tools/weft` (`new service`, `keys`, `secret`), the `-check-env` and
-`-healthcheck` flags of every service, and their exit codes and machine-readable output.
+**Covered:** the commands of `tools/weft` (`new service`, `keys`, `secret`, `version`, `dlq list`,
+`dlq replay`) and their flags, the `-check-env` and `-healthcheck` flags of every service, and their
+exit codes and machine-readable output. The text that `weft dlq list` prints is for people and may
+change.
 
 **Breaking:** removing or renaming a command or flag; changing an exit code or a documented output
 format. **Not breaking:** a new command or flag, and the content of the code that `weft new` generates

@@ -8,6 +8,9 @@
 //	weft keys [kid]           print a new Ed25519 token key: JWT_SIGNING_KEYS (auth) and JWT_PUBLIC_KEYS
 //	weft secret               print a random 32-byte secret (OTP_KEY, other secrets, ...)
 //	weft version              print this weft's version and the kit and driver versions it generates against
+//	weft dlq list <topic>     print a topic's dead letters (Redis bus; REDIS_URI as the services use it)
+//	weft dlq replay <topic> (--id <id>... | --all)
+//	                          publish dead letters to the topic again and remove them from the dead letters
 //
 // Install a release with
 //
@@ -19,6 +22,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"embed"
@@ -73,7 +77,7 @@ func buildVersion() string {
 	return "(devel)"
 }
 
-const usage = "usage: weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>] | weft keys [kid] | weft secret | weft version"
+const usage = "usage: weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>] | weft keys [kid] | weft secret | weft version | weft dlq list|replay <topic> ..."
 
 func run(args []string, root string, out io.Writer) error {
 	return runWith(args, root, out, buildVersion())
@@ -103,6 +107,8 @@ func runWith(args []string, root string, out io.Writer, version string) error {
 		return err
 	case len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version"):
 		return printVersion(version, out)
+	case len(args) >= 1 && args[0] == "dlq":
+		return runDLQ(context.Background(), args[1:], os.Getenv, out)
 	}
 	return errors.New(usage)
 }

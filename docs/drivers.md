@@ -133,11 +133,12 @@ Provides all four capabilities over one connection.
 | | |
 |---|---|
 | Environment | `REDIS_URI`, or Sentinel: `REDIS_SENTINEL_ADDRS` (comma-separated), `REDIS_SENTINEL_MASTER_NAME` (default `mymaster`), `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD` |
-| Options | `Required()`, `Provide(CapBus, CapKV, CapPubSub, CapLimits)`, `WithClient(c)` (use your client; the driver does not close it) |
+| Options | `Required()`, `Provide(CapBus, CapKV, CapPubSub, CapLimits)`, `WithClient(c)` (use your client; the driver does not close it), `BusMaxLen(n)` (cap each bus stream and dead-letter stream at about n entries, default 100000; see [Bus retention](OPERATIONS.md#bus-retention)) |
 | Access | `Client()` for commands the capabilities do not cover |
 | Standalone | `NewBus`, `NewKV`, `NewPubSub`, `NewLimits` build a capability over any `*redis.Client` |
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
-| Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) |
+| Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
+| Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
 ### `drivers/otlp`

@@ -117,8 +117,12 @@ not publish on these channels yourself.
 A bus message that exhausts its deliveries, or that a handler rejects with `bus.Permanent`, moves to
 the topic's dead-letter stream. `Bus.DeadLetters(ctx, topic, n)` reads it (oldest first). With the
 Redis driver the stream is `bus:<topic>:dlq`, next to the topic stream `bus:<topic>`; both are capped
-at `MaxLen` entries (default 100000) and the prefix is the driver's `Prefix` option. Each dead letter
-keeps the original message and adds the group and the reason. The stream name is part of the
+at about `MaxLen` entries (default 100000, `redis.BusMaxLen` on the driver) and the prefix is the
+driver's `Prefix` option. Trimming drops the oldest entries even if a group has not read them, so a
+group that falls further behind than the cap loses messages: see
+[Bus retention](OPERATIONS.md#bus-retention). Each dead letter keeps the original message and adds
+the original id, the group, the reason and the attempt. `weft dlq list|replay` reads and replays
+them ([OPERATIONS.md](OPERATIONS.md#dead-letters)). The stream name is part of the
 [Redis key layouts](COMPATIBILITY.md#26-redis-key-layouts-and-other-persisted-data) and does not change in v1.x.
 
 ## Not part of this contract
