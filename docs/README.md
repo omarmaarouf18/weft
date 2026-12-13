@@ -9,6 +9,7 @@
 | [Architecture](ARCHITECTURE.md) | Layers, a service's life, rules, communication, observability |
 | [Capabilities and drivers](drivers.md) | Bus, kv, pub/sub, rate limits; choosing, combining and writing drivers |
 | [Security](SECURITY.md) | Trust boundaries, tokens, transport, fail-closed rules |
+| [Threat model](THREAT_MODEL.md) | Each threat per trust boundary, its control and the test that proves it |
 
 | Reference | |
 |---|---|

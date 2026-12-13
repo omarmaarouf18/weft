@@ -51,12 +51,14 @@ fooled through the gateway (ADR 0010).
 **G6. Client address.** The upstream's `X-Forwarded-For` is replaced with one address: the TCP peer,
 or, when the peer is listed in `TRUSTED_PROXIES`, the first entry of the `X-Forwarded-For` it sent if
 that entry is a valid IP address (otherwise the peer). A client's own `X-Forwarded-For` is never
-passed on. The rate limit and the upstream see the same address.
+passed on. `X-Real-IP` is set to the same address, and a client's `Forwarded` header is removed, so
+no header the upstream reads a client address from can carry a forged one. The rate limit and the
+upstream see the same address.
 
 **G7. What the upstream receives.** `Host` is the target's host. `X-Request-ID` is the client's when it
 is up to 64 characters of letters, digits and `-_.`, otherwise a fresh one, and the same id is on the
-response. Method, query string, body, and every other header (including `Authorization` and
-`Cookie`) pass through unchanged.
+response. Method, query string, body, and every other header not named in G5 and G6 (including
+`Authorization` and `Cookie`) pass through unchanged.
 
 **G8. Rate limit.** Each client address (G6) gets `RATE_LIMIT_PER_MIN` requests per minute, counted in
 the shared store, so the limit holds across gateway instances. Only requests that matched a route are

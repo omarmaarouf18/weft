@@ -2,8 +2,8 @@
 // to internal services, and on the way:
 //   - removes the X-Internal-Token and X-Gateway-Secret headers a client sent
 //     (weft no longer reads them, but a backend not yet on weft may)
-//   - sets X-Forwarded-For to the real client address (trusting it only
-//     from TRUSTED_PROXIES)
+//   - sets X-Forwarded-For and X-Real-IP to the real client address
+//     (trusting a reported one only from TRUSTED_PROXIES)
 //   - refuses /internal/ paths, which are for service-to-service calls only
 //   - rate limits per client IP, shared by every instance (ratelimit.Store)
 //   - answers CORS for CORS_ORIGINS
@@ -211,7 +211,12 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 			for _, h := range strippedHeaders {
 				pr.Out.Header.Del(h)
 			}
-			pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("X-Forwarded-For"))
+			// One client address, in both headers apps read it from, so a
+			// client cannot pass a forged one through X-Real-IP. (Rewrite has
+			// already dropped Forwarded and the client's X-Forwarded-*.)
+			client := pr.In.Header.Get("X-Forwarded-For")
+			pr.Out.Header.Set("X-Forwarded-For", client)
+			pr.Out.Header.Set("X-Real-IP", client)
 			pr.Out.Header.Set("X-Forwarded-Prefix", g.prefix+rt.Prefix)
 			if id := httpx.RequestIDFrom(pr.In.Context()); id != "" {
 				pr.Out.Header.Set(httpx.HeaderRequestID, id)
