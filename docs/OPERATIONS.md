@@ -110,12 +110,34 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 
 ## Rotating keys
 
+Each step is a configuration change rolled out to every instance of the services it names. **Finish a
+step on every instance before starting the next**: an instance still on the previous step must accept
+what the new one produces. Each runbook is a test that follows these steps with instances rolled one
+at a time (named below).
+
 | Key | Steps |
 |---|---|
-| Token signing (`JWT_SIGNING_KEYS`) | Generate (`weft keys`), put the new key first and keep the old one after it; deploy auth. Verifiers on JWKS pick it up by themselves; with `JWT_PUBLIC_KEYS` add the new public key there **before** deploying auth. After the longest access-token lifetime, remove the old key everywhere. |
-| File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Put `newid:<hex>` first and keep the old key (with its id, or the bare old key); deploy; call `Reencrypt` for every stored object; remove the old key. |
-| One-time codes (`OTP_KEY`) | Replace and deploy: only codes issued in the last 5 minutes stop working. |
-| Service certificates | Issue new ones from the same CA and roll out; to change the CA, trust both CAs in `TLS_CA_PATH` during the switch. |
+| Token signing (`JWT_SIGNING_KEYS`) | 1. Generate a key (`weft keys`). Add it **second** in auth's `JWT_SIGNING_KEYS` (the old key still signs) and add its public key to every `JWT_PUBLIC_KEYS`; JWKS verifiers need nothing. 2. Move the new key **first** in auth. 3. After the longest access-token lifetime (`ACCESS_TTL`, 15 minutes by default) has passed since step 2, remove the old key from `JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS`. |
+| File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Starting from a keyring `k1:<hex>`: 1. Add `k2:<hex>` **second** (k1 still encrypts). 2. Move k2 **first**. 3. Call `Reencrypt` for every stored object (storage has no listing: go through the keys your application recorded). 4. Remove k1. Moving from one key without an id to a keyring cannot be rolled: every keyring writes a format that an instance on the bare key cannot read, so switch all instances at once (stop them, or run one) with `k2:<hex>,<old hex>`, then continue at step 3. |
+| One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Signed-in users and tokens are not affected. |
+| Service certificates | Services read their certificate files at start, so a change takes a restart. Renewing under the same CA: issue new certificates and roll out; old and new mix freely. Changing the CA: 1. put both CAs in every `TLS_CA_PATH`; 2. issue certificates from the new CA and roll out; 3. once no certificate of the old CA is in use, remove it from `TLS_CA_PATH`. |
+
+What the tests showed about each:
+
+- **Token signing.** A single step that puts the new key first breaks the rollout: an auth instance not
+  yet rolled, and any verifier whose `JWT_PUBLIC_KEYS` lacks the new key, refuse every token the rolled
+  instance signs. Removing the old key before the access-token lifetime refuses tokens that are still
+  valid. A JWKS verifier caches the key set for 10 minutes, so it accepts a removed key for up to 10
+  minutes after auth stops publishing it: after a key leak, restart the JWKS verifiers as well.
+  `kit/auth/jwt` `TestRunbookTokenSigningKeys`.
+- **File encryption.** Putting the new key first in one step leaves instances still on the old keyring
+  unable to read the files the rolled ones write. Removing the old key before every object is
+  re-encrypted makes the rest unreadable (refused with the missing key id, never returned as garbage).
+  `kit/storage` `TestRunbookFileEncryptionKeys`, `TestRunbookFileEncryptionFromASingleKey`.
+- **One-time codes.** `services/auth` `TestRunbookOTPKey`.
+- **Service certificates.** Certificates of the new CA before every service trusts it fail in both
+  directions; a certificate of the removed CA is refused as client and as server.
+  `kit/tlsx` `TestRunbookServiceCertificates`.
 
 ## Outage drills
 
