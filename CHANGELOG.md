@@ -133,6 +133,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
   `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
   that decode a committed fixture of each payload and ignore unknown fields.
+- Golden tests for every persisted and wire format: the access token and key set, the revocation keys, encrypted
+  files (both versions), the Redis keys and stream fields, and the auth service's code and refresh-token records.
+  Fixtures committed from v1.0 are read by tests, so a v1.x change that cannot read what v1.0 wrote fails a test
+  ([COMPATIBILITY.md](docs/COMPATIBILITY.md), 2.6). No format changed.
 - `services/auth/openapi.yaml`: the auth service's routes, status codes and error codes (the error-body
   inconsistencies are listed in it and frozen for v1). A test runs every operation and status against the real
   handlers and fails when the spec and the code differ. No behaviour changed.
