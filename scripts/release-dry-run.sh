@@ -47,6 +47,13 @@ mkdir "$REPO"
 # Files in the working tree (tracked or not, ignored ones excluded); a tracked file deleted but not yet staged is skipped.
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done | tar --null -T - -cf -) | tar -xf - -C "$REPO"
 cd "$REPO"
+# The rehearsal is of the FIRST release, so it starts from the placeholder kit requirements that
+# a tree has before `make kit-version`. The tree being checked may already be past that (the
+# release-prep commit applies kit-version); put every module back to the placeholder in the clone.
+for m in $(bash scripts/modules.sh | grep -v '^kit$'); do
+	(cd "$m" && GOWORK=off go mod edit -json | jq -e --arg p "$KIT" '.Require[]?|select(.Path==$p)' >/dev/null \
+		&& GOWORK=off go mod edit -require="$KIT@v0.0.0") || true
+done
 git init -q -b dev
 git config user.name "release dry run"
 git config user.email "dry-run@example.invalid"
