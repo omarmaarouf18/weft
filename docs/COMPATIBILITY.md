@@ -319,12 +319,16 @@ would notice it.
 - Pre-release versions (`-rc.N`) as a promise: they are the surface under test, not a release.
 - Bugs. A behaviour the documentation says is wrong, or says nothing about, is not protected because
   somebody depends on it (section 4).
-- Which Go version builds the modules: the minimum version is a placeholder, below.
+- When the minimum Go version of the library modules is raised: see below.
 
-> **PENDING OWNER DECISION (#27).** Whether raising the minimum Go version of the library modules is
-> allowed in a minor release, and how far behind the newest Go release the floor stays, is not
-> decided. Until it is, the version in `go.mod` is not part of the promise in either direction. This
-> paragraph is replaced by the decision, and the decision MUST be made before `v1.0.0`.
+The library modules build with every Go release from the floor in [Supported
+platforms](#supported-platforms) up, and CI proves it with exactly that toolchain. Decided (owner,
+2026-12-07): the floor is the `go` directive of `kit` and the drivers, it stays low, and it is never
+raised automatically when the toolchain follows a new Go release (#69).
+
+> **PENDING OWNER DECISION (#27).** Whether a raise of the floor is allowed in a minor release or
+> only in a major one, and how far behind the newest Go release it may stay, is not decided. Until
+> it is, a raise is not promised in either direction. The decision MUST be made before `v1.0.0`.
 
 ## 4. Exceptions
 
@@ -382,6 +386,19 @@ Neither exception covers a design change that only seems like a good idea. Those
 - **Upgrade steps for a consumer:** `go get github.com/omarmaarouf18/weft/kit@v1.X.Y` and the same
   for each driver, rebuild, run the tests; read the CHANGELOG's "Deprecated" entries when planning.
   No code change is required.
+
+### Supported platforms
+
+| | Supported | How it is checked |
+|---|---|---|
+| Go (library modules) | **1.26.0** and later: the `go` directive of `kit/go.mod`, the same in every driver | CI job "Go floor" builds, vets and runs `go test -race` on kit and every driver with Go 1.26.0 exactly; every other job uses the pinned toolchain (`tools/versions.env`) |
+| Why 1.26.0 | the dependencies set it: OpenTelemetry and gRPC require Go 1.26.0 themselves, so a lower floor could not build | `scripts/go-floor.sh` prints the dependency that holds the floor |
+| Operating systems and architectures | linux/amd64, linux/arm64, linux/386, linux/arm, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, freebsd/amd64, all with `CGO_ENABLED=0` | tests run on linux/amd64; the others are built and vetted in the "Go floor" job |
+| Container images | linux/amd64 | `.github/workflows/images.yml` |
+| Redis | 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) | CI tests against Redis 7; 6.2 is the documented minimum ([drivers](drivers.md)), not tested |
+| MongoDB | the versions `go.mongodb.org/mongo-driver/v2` supports | CI tests against MongoDB 7 |
+
+`scripts/check-versions.sh` refuses a tree where the floor in this table differs from `kit/go.mod`.
 
 ## 7. How a change is judged
 
@@ -445,7 +462,7 @@ base) to compare a branch with what consumers have.
 | Item | Where | State |
 |---|---|---|
 | Fate of the legacy auth modes (HS256, shared headers) | 2.5 | done, removed ([ADR 0010](adr/0010-remove-legacy-auth-modes.md)) |
-| Go version floor for the library modules | 3 | open, **#27** |
+| Go version floor for the library modules | 3, 6 | floor 1.26.0 tested in CI ([Supported platforms](#supported-platforms)); when it may be raised is open, **#27** |
 | How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |

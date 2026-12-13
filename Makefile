@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -63,6 +63,11 @@ consumer-test:
 # allow an intended break: docs/COMPATIBILITY.md, section 7.
 api-check:
 	@bash scripts/api-check.sh $(if $(BASE),--base "$(BASE)",)
+
+# make go-floor — build, vet and test kit and the drivers with the oldest supported Go
+# (kit/go.mod's go directive), then cross-build them (docs/COMPATIBILITY.md, Supported platforms).
+go-floor:
+	@bash scripts/go-floor.sh
 
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...

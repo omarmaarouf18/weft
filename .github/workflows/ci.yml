@@ -113,6 +113,27 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/api-check.sh --base "$PR_BASE"
 
+  # The oldest Go a consumer may build the libraries with (docs/COMPATIBILITY.md,
+  # "Supported platforms"): kit and every driver are built, vetted and tested
+  # with exactly the toolchain of kit/go.mod's go directive, then cross-built
+  # for the supported platforms with the pinned one. scripts/go-floor.sh.
+  go-floor:
+    name: Go floor
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Test the floor and cross-build
+        run: bash scripts/go-floor.sh
+
   # The real stack: build every image, then run scripts/smoke.sh twice: against
   # the plain dev stack, and against the same images with mutual TLS between
   # every service (deploy/docker-compose.mtls.yml, throwaway certificates).
