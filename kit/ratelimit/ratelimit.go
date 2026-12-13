@@ -1,11 +1,10 @@
-// Package ratelimit protects endpoints from floods and brute force. Three
+// Package ratelimit protects endpoints from floods and brute force. Two
 // limiters cover the usual cases, each a fixed Policy over a Store:
 //
 //   - RateLimiter: N requests per window, then a doubling lockout (30 s up
 //     to 5 min) after which the budget restarts.
 //   - AuthRateLimiter: failed logins or OTPs; from the 5th failure every
 //     further failure locks longer (30 s doubling to 5 min).
-//   - ReviewerRateLimiter: three failures lock for 5 min.
 //
 // Every limiter fails closed: without a Store, or when the Store errors,
 // the request is denied. The core provides MemoryStore (one process);
@@ -108,45 +107,6 @@ func (rl *AuthRateLimiter) RecordFailure(key string) time.Duration {
 
 // Reset forgets key's failures (call it after a success).
 func (rl *AuthRateLimiter) Reset(key string) {
-	if rl != nil {
-		reset(rl.store, rl.prefix, key)
-	}
-}
-
-// ReviewerRateLimiter locks a key for a fixed time after a few failures.
-type ReviewerRateLimiter struct {
-	store  Store
-	policy Policy
-	prefix string
-}
-
-// NewReviewerRateLimiter locks a key for 5 min after 3 failures.
-func NewReviewerRateLimiter(store Store, prefix string) *ReviewerRateLimiter {
-	return &ReviewerRateLimiter{
-		store:  store,
-		policy: Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute, MaxLockout: 5 * time.Minute},
-		prefix: prefix,
-	}
-}
-
-// IsLocked reports whether key is locked; fails closed with 5 min.
-func (rl *ReviewerRateLimiter) IsLocked(key string) (bool, time.Duration) {
-	if rl == nil {
-		return isLocked(nil, "", key, 5*time.Minute)
-	}
-	return isLocked(rl.store, rl.prefix, key, rl.policy.Lockout)
-}
-
-// RecordFailure counts a failure and returns the lockout it caused.
-func (rl *ReviewerRateLimiter) RecordFailure(key string) time.Duration {
-	if rl == nil {
-		return recordFailure(nil, Policy{}, "", key, 5*time.Minute)
-	}
-	return recordFailure(rl.store, rl.policy, rl.prefix, key, rl.policy.Lockout)
-}
-
-// Reset forgets key's failures.
-func (rl *ReviewerRateLimiter) Reset(key string) {
 	if rl != nil {
 		reset(rl.store, rl.prefix, key)
 	}

@@ -3,23 +3,7 @@ package httpx
 import (
 	"net/http/httptest"
 	"testing"
-	"time"
-
-	"github.com/omarmaarouf18/weft/kit/ratelimit"
 )
-
-func TestHandlerRateLimiter(t *testing.T) {
-	rl := ratelimit.NewRateLimiter(ratelimit.NewMemoryStore(ratelimit.MemoryStoreOptions{}), 5, time.Minute, "test:")
-	hrl := NewRateLimiter(rl)
-
-	limited, remaining := hrl.CheckAndRecord("test-key")
-	if limited {
-		t.Errorf("Expected initial check not to be limited")
-	}
-	if remaining != 0 {
-		t.Errorf("Expected 0 remaining lockout for non-limited check, got %v", remaining)
-	}
-}
 
 func TestGetIP(t *testing.T) {
 	tests := []struct {

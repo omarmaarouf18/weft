@@ -16,7 +16,7 @@ Code: [`ports/saas-chat`](../../ports/saas-chat). Original: `saas-core/services/
 
 What moved to the kit: the WebSocket hub and its Redis fan-out (`kit/ws`), configuration and
 fail-fast validation (`kit/service`, `kit/config`), mTLS servers and clients (`kit/tlsx`,
-`kit/svcclient`), retries and circuit breakers (`kit/resilience`), JWT verification and
+`kit/svcclient`), retries and circuit breakers (inside `kit/svcclient`), JWT verification and
 revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), security events
 (`httpx.Auditor`), probes, metrics and graceful shutdown.
 

@@ -15,7 +15,8 @@
 # error. An entry matches only that change in that module; a line whose break is
 # already in the base the next pull request compares with ("no longer matches" note)
 # should be removed.
-
-kit | package github.com/omarmaarouf18/weft/kit/secrets: removed | owner approved before the v1 freeze (architecture review, 2026-12-13): moved to kit/internal/secrets, reached through config.Env.Secret
-kit | package github.com/omarmaarouf18/weft/kit/textguard: removed | owner approved before the v1 freeze (architecture review, 2026-12-13): application-specific store-safety word list, moves to saas-core
-kit | ./auth/jwt.DefaultAccessTTL: value changed from 86400000000000 to 900000000000 | owner chose 15 minutes before the v1 freeze (2026-12-13): matches the auth service's ACCESS_TTL default and the docs; MaxAccessTTL is unchanged
+kit | ./httpx.NewRateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): undocumented, unused wrapper of ratelimit.RateLimiter
+kit | ./httpx.RateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): undocumented, unused wrapper of ratelimit.RateLimiter
+kit | ./ratelimit.NewReviewerRateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): limiter specific to one application, unused here
+kit | ./ratelimit.ReviewerRateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): limiter specific to one application, unused here
+kit | package github.com/omarmaarouf18/weft/kit/resilience: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): moved to kit/internal/resilience; svcclient re-exports ErrResponseTooLarge

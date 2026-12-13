@@ -135,7 +135,7 @@ starts with no Redis, ignores `REDIS_URI`, and outside dev fails closed (see the
 | `jwt.Options{Secret: ..., Redis: rdb}` | `jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub}` (step 5) |
 | `jwt.ErrNoRedis` | `jwt.ErrNoStore` |
 | `ws.Options{Redis: rdb}` | `ws.Options{PubSub: s.PubSub}`; `ws.NewHubContext` returns the subscription error |
-| `ratelimit.NewRateLimiter(rdb, ...)`, `NewAuthRateLimiter`, `NewReviewerRateLimiter` | the same, with `s.Limits` as the first argument |
+| `ratelimit.NewRateLimiter(rdb, ...)`, `NewAuthRateLimiter` (`NewReviewerRateLimiter` is removed: it was specific to one application) | the same, with `s.Limits` as the first argument |
 | `ratelimit.ErrNoRedisClient` | `ratelimit.ErrNoStore` |
 
 The Redis **key layouts of everything else are unchanged** (`jwt:denylist:`, `jwt:sid:`,
