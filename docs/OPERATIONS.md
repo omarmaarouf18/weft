@@ -57,7 +57,7 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] Gateway behind a TLS terminator (set `TRUSTED_PROXIES`) or with `PUBLIC_TLS_*`; `ADMIN_PORT` internal
 - [ ] auth: `EMAIL_PROVIDER=resend` (+ key, from) and/or `SMS_PROVIDER=webhook` (+ https URL)
 - [ ] `CORS_ORIGINS` and `WS_ORIGINS` set to the real app origins
-- [ ] The startup log shows no "in-process bus" or "in-process stand-ins" warning
+- [ ] The startup log shows no "in-process stand-ins" warning (a production service without a bus driver does not start)
 - [ ] Run every service once with `-check-env`
 
 ## Rotating keys

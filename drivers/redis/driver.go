@@ -140,6 +140,16 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 	return nil
 }
 
+// Provides implements service.Provider: the capabilities Open will offer,
+// known after Configure. None when Redis is not configured (the driver then
+// stays idle).
+func (d *Driver) Provides() []string {
+	if d.client == nil && !d.configured() {
+		return nil
+	}
+	return d.provided()
+}
+
 func (d *Driver) provided() []string {
 	var out []string
 	for _, c := range []Capability{CapBus, CapKV, CapPubSub, CapLimits} {

@@ -1,7 +1,8 @@
 # Configuration
 
 Everything is read from the environment. A service reports every problem at start-up in one message,
-never printing a secret; run it with `-check-env` to validate and exit.
+never printing a secret; run it with `-check-env` to run the same checks (settings, TLS files, driver
+settings, the event bus driver) without connecting to anything, and exit.
 
 **Any variable can come from a file**: when `NAME` is unset and `NAME_FILE` names a file, the file's
 content (without the trailing newline) is the value. Mount secrets that way (Docker secrets,

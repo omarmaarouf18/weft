@@ -78,6 +78,19 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   importable because ports and drivers in other modules use them, but their API may change in any
   release until it is promoted in a minor release.
 
+**Production startup refuses a missing event bus; `-check-env` runs the real checks**
+- Outside dev a service whose drivers provide no event bus now fails at start-up instead of falling
+  back to the in-process bus with a warning, which lost events on restart and never reached other
+  instances. Add a bus driver (`redis.New(...)`), or pass the new `service.WithoutBus()` if the service
+  neither publishes nor subscribes (the gateway does); its `s.Bus` then returns `service.ErrNoBus`.
+  Dev (`APP_ENV=local|test`) keeps the in-memory bus.
+- `-check-env` used to read only the shared settings, so it printed "ok" for a service that then
+  failed to start on a missing `REDIS_URI`, an unreadable certificate or a missing bus driver. It now
+  runs the same checks as start-up (shared settings, TLS files, every driver's `Configure`, the bus
+  driver) and still connects to nothing.
+- New optional `service.Provider` (`Provides() []string`) lets a driver say what it will provide
+  before it connects; the redis, mongo and otlp drivers implement it.
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite

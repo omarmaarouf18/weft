@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -87,3 +88,57 @@ func (s *Service) Provide(driver string, c Capabilities) error {
 // ProvidedBy names the driver that provided capability ("bus", "kv",
 // "pubsub", "ratelimit"), or "" (not provided, or the core's fallback).
 func (s *Service) ProvidedBy(capability string) string { return s.providers[capability] }
+
+// Provider is an optional interface of a Driver: after Configure it lists the
+// capabilities Open will provide ("bus", "kv", "pubsub", "ratelimit"). The
+// service uses it to refuse, before connecting to anything and in
+// -check-env, a production configuration in which no driver can provide the
+// event bus. A driver that does not implement it is assumed to be able to
+// provide anything, so the check then runs after Open instead.
+type Provider interface {
+	Provides() []string
+}
+
+// ErrNoBus is returned by every call on the bus of a service started with
+// WithoutBus.
+var ErrNoBus = errors.New("service: this service was started WithoutBus and has no event bus")
+
+// errNoBusDriver is the start-up refusal of a production service no driver
+// gives an event bus.
+var errNoBusDriver = errors.New("service: no driver provides the event bus. Outside dev (APP_ENV=local|test) events must be durable and shared between instances, " +
+	"so add a bus driver (service.With(redis.New(redis.Required()))) or, for a service that neither publishes nor subscribes, pass service.WithoutBus()")
+
+// busMayBeProvided reports whether some driver provides the bus, or cannot
+// say (it does not implement Provider).
+func busMayBeProvided(drivers []Driver) bool {
+	for _, d := range drivers {
+		p, ok := d.(Provider)
+		if !ok {
+			return true
+		}
+		for _, c := range p.Provides() {
+			if c == "bus" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noBus is the Bus of a service started WithoutBus: nothing is published
+// or consumed, and every call says so.
+type noBus struct{}
+
+func (noBus) Publish(context.Context, string, []byte, ...bus.PublishOption) (string, error) {
+	return "", ErrNoBus
+}
+
+func (noBus) Subscribe(context.Context, string, string, bus.Handler, ...bus.SubscribeOption) error {
+	return ErrNoBus
+}
+
+func (noBus) DeadLetters(context.Context, string, int) ([]bus.DeadLetter, error) {
+	return nil, ErrNoBus
+}
+
+func (noBus) Close() error { return nil }
