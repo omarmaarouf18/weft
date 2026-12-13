@@ -42,7 +42,7 @@ import (
 func main() {
 	// The gateway keeps no state of its own: Redis only shares the rate
 	// limits between its instances.
-	service.Main("gateway", setup, service.PublicListener(), service.WithLargeBodies("/"),
+	service.Main("gateway", setup, service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"),
 		service.With(redis.New(redis.Required(), redis.Provide(redis.CapLimits))))
 }
 

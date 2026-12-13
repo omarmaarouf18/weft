@@ -80,6 +80,14 @@ func (s *flushableStore) Get(ctx context.Context, k string) ([]byte, bool, error
 	return in.Get(ctx, k)
 }
 
+func (s *flushableStore) GetMany(ctx context.Context, keys []string) ([]kv.Value, error) {
+	in, err := s.get()
+	if err != nil {
+		return nil, err
+	}
+	return kv.GetMany(ctx, in, keys...)
+}
+
 func (s *flushableStore) Set(ctx context.Context, k string, v []byte, ttl time.Duration) error {
 	in, err := s.get()
 	if err != nil {

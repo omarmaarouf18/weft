@@ -1,5 +1,6 @@
-// Package secretcheck validates shared-secret strength at startup. It has no
-// dependencies so every service config (including api-gateway) can use it
+// Package secrets validates shared-secret strength at startup. It is internal to
+// the kit: consumers get the rule through config.Env.Secret and
+// config.Env.OptionalSecret. It has no dependencies, so config can use it
 // without pulling the JWT library into its build.
 package secrets
 

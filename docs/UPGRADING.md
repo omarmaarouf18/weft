@@ -114,6 +114,9 @@ Imports are `github.com/omarmaarouf18/weft/drivers/redis` and `.../drivers/mongo
 Things that behave differently:
 
 - A gateway that only needs shared rate limits uses `redis.New(redis.Required(), redis.Provide(redis.CapLimits))`.
+- A production service needs a driver that provides the event bus (`redis.New(...)` does), or
+  `service.WithoutBus()` if it neither publishes nor subscribes (the gateway). Without either it
+  refuses to start instead of falling back to the in-process bus, which loses events on restart.
 - In dev (`APP_ENV=local|test`) a capability no driver provides gets an in-memory stand-in, so a
   service runs with no infrastructure. Outside dev it is nil and fails closed: `jwt.New` refuses to
   start without a `kv.Store`, and rate limiters deny every request.
@@ -229,7 +232,9 @@ Do the preparation first (it changes nothing for users), then cut over everythin
    docker run --rm --env-file prod.env ghcr.io/<owner>/weft-auth:1.0.0 -check-env
    ```
 
-   `-check-env` reports every configuration problem at once, including removed variables.
+   `-check-env` runs the same checks as start-up without connecting to anything (shared settings, removed
+   variables, the TLS files, every driver's settings, the event bus driver) and reports every problem
+   at once. It does not prove Redis or MongoDB are reachable; `/readyz` does.
 3. Deploy auth and every verifier in the same rollout. During the overlap a v1 verifier and a v0.1.0
    issuer disagree and every authenticated request fails, so keep it short. A verifier that cannot
    reach auth's keys yet answers 503 on token routes and recovers by itself.

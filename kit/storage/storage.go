@@ -1,3 +1,8 @@
+// Experimental: the Go API of this package is not covered by the v1
+// compatibility promise (docs/COMPATIBILITY.md, section 3) and may change in
+// any release. The bytes it writes (format version, nonce, ciphertext) are a
+// file format and stay covered (section 2.7).
+//
 // Package storage provides secure encrypted document and file storage.
 package storage
 

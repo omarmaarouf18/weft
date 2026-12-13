@@ -296,7 +296,9 @@ would notice it.
   the promise; promoting it to stable is a minor release. Two limits keep this from becoming an
   escape hatch: an `Experimental:` identifier MUST NOT appear in the signature or fields of a stable
   one, and each is listed in the CHANGELOG when it is added. (Whether the marker is a doc comment or
-  an `x/` import path is for the owner to decide.)
+  an `x/` import path is for the owner to decide.) Today the experimental packages are `kit/storage`
+  (its Go API only; the file format it writes is covered by section 2.7), `kit/redact` and
+  `kit/passwordpolicy`.
 - `examples/`, `ports/`, `deploy/` (the compose stack is a development aid), and the files `weft new`
   generates. Generated code is yours once generated; how it follows kit changes is #54.
 - Behaviour that exists only when `APP_ENV=local|test`: in-memory stand-ins for missing drivers,

@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/secrets"
+	"github.com/omarmaarouf18/weft/kit/internal/secrets"
 )
 
 // Env reads typed values and collects errors.

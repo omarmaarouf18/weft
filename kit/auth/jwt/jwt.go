@@ -48,9 +48,13 @@ var (
 // Access-token lifetime bounds. MaxAccessTTL must stay at or below the TTL of
 // the revocation markers, or a revoked token could outlive its marker.
 const (
-	MinAccessTTL     = 5 * time.Minute
-	MaxAccessTTL     = 24 * time.Hour
-	DefaultAccessTTL = 24 * time.Hour
+	MinAccessTTL = 5 * time.Minute
+	MaxAccessTTL = 24 * time.Hour
+	// DefaultAccessTTL is the lifetime of a token when Options.AccessTTL is
+	// zero: 15 minutes, the same default as the auth service's ACCESS_TTL. A
+	// short lifetime bounds how long a stolen or revoked token stays useful
+	// to anything that does not check the revocation store.
+	DefaultAccessTTL = 15 * time.Minute
 	// RefreshWindow is how long after expiry a token may still be exchanged
 	// for a new one; revocation markers are held this much longer.
 	RefreshWindow = 7 * 24 * time.Hour
@@ -260,6 +264,10 @@ func (m *Manager) Verify(ctx context.Context, token string) (*Claims, error) {
 // timestamp. It fails closed when the store is unreachable. Claims without
 // an issued-at time (a session check on a refresh) skip only the
 // generation's age test.
+//
+// All markers are read in one store request when the store implements
+// kv.BatchGetter (the Redis driver does: one MGET), so a check costs one
+// round trip however many markers apply; otherwise it reads them one by one.
 func (m *Manager) CheckRevocation(ctx context.Context, c *Claims) error {
 	if c == nil {
 		return ErrInvalidToken
@@ -270,60 +278,66 @@ func (m *Manager) CheckRevocation(ctx context.Context, c *Claims) error {
 		}
 		return ErrNoStore
 	}
+	// keys lists the markers that apply, in the order they are judged.
+	var keys []string
+	idx := struct{ gen, token, session, user int }{-1, -1, -1, -1}
+	add := func(at *int, key string) {
+		*at = len(keys)
+		keys = append(keys, key)
+	}
 	if !m.dev {
-		floor, err := m.generation(ctx)
-		if err != nil {
-			return err
+		add(&idx.gen, keyGeneration)
+	}
+	if c.ID != "" {
+		add(&idx.token, keyDenylist+c.ID)
+	}
+	if c.SID != "" {
+		add(&idx.session, keySession+c.SID)
+	}
+	if c.UserID != "" {
+		add(&idx.user, keyUserBefore+c.UserID)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	vals, err := lookup(ctx, m, "revocation markers", func(ctx context.Context) ([]kv.Value, error) {
+		return kv.GetMany(ctx, m.store, keys...)
+	})
+	if err != nil {
+		return err
+	}
+	if idx.gen >= 0 {
+		floor, ok := m.parseGeneration(vals[idx.gen])
+		if !ok {
+			// No usable marker: the store is new or lost its data. Starting a
+			// generation waits out the current second, so it is the one case
+			// that costs more than a request.
+			if floor, err = m.newGeneration(ctx); err != nil {
+				return err
+			}
 		}
 		if c.IssuedAt != nil && c.IssuedAt.Unix() <= floor {
 			return fmt.Errorf("%w: %w (issued before %s)", ErrTokenRevoked, ErrStoreReset, time.Unix(floor, 0).UTC().Format(time.RFC3339))
 		}
 	}
-	if c.ID != "" {
-		found, err := lookup(ctx, m, "token denylist", func(ctx context.Context) (bool, error) {
-			_, ok, err := m.store.Get(ctx, keyDenylist+c.ID)
-			return ok, err
-		})
-		if err != nil {
-			return err
-		}
-		if found {
+	if idx.token >= 0 && vals[idx.token].Found {
+		return ErrTokenRevoked
+	}
+	if idx.session >= 0 && vals[idx.session].Found {
+		return ErrSessionRevoked
+	}
+	if idx.user >= 0 && vals[idx.user].Found && len(vals[idx.user].Data) > 0 {
+		ts, perr := strconv.ParseInt(string(vals[idx.user].Data), 10, 64)
+		if perr != nil {
+			m.log.Error("jwt: malformed user invalidation marker, failing closed", slog.String("user_id", c.UserID))
 			return ErrTokenRevoked
 		}
-	}
-	if c.SID != "" {
-		found, err := lookup(ctx, m, "session denylist", func(ctx context.Context) (bool, error) {
-			_, ok, err := m.store.Get(ctx, keySession+c.SID)
-			return ok, err
-		})
-		if err != nil {
-			return err
-		}
-		if found {
-			return ErrSessionRevoked
-		}
-	}
-	if c.UserID != "" {
-		v, err := lookup(ctx, m, "user invalidation", func(ctx context.Context) (string, error) {
-			b, _, err := m.store.Get(ctx, keyUserBefore+c.UserID)
-			return string(b), err
-		})
-		if err != nil {
-			return err
-		}
-		if v != "" {
-			ts, perr := strconv.ParseInt(v, 10, 64)
-			if perr != nil {
-				m.log.Error("jwt: malformed user invalidation marker, failing closed", slog.String("user_id", c.UserID))
-				return ErrTokenRevoked
-			}
-			// iat and the marker both have one-second resolution, so a token
-			// from the marker's second cannot be ordered against it: treat it
-			// as revoked (fail closed). RevokeAllUserTokens waits out that
-			// second before returning, so tokens issued afterwards survive.
-			if c.IssuedAt == nil || c.IssuedAt.Unix() <= ts {
-				return ErrTokenRevoked
-			}
+		// iat and the marker both have one-second resolution, so a token
+		// from the marker's second cannot be ordered against it: treat it
+		// as revoked (fail closed). RevokeAllUserTokens waits out that
+		// second before returning, so tokens issued afterwards survive.
+		if c.IssuedAt == nil || c.IssuedAt.Unix() <= ts {
+			return ErrTokenRevoked
 		}
 	}
 	return nil
@@ -353,22 +367,28 @@ func (m *Manager) generation(ctx context.Context) (int64, error) {
 }
 
 func (m *Manager) readGeneration(ctx context.Context) (int64, bool, error) {
-	v, err := lookup(ctx, m, "store generation", func(ctx context.Context) ([]byte, error) {
-		b, _, err := m.store.Get(ctx, keyGeneration)
-		return b, err
+	vals, err := lookup(ctx, m, "store generation", func(ctx context.Context) ([]kv.Value, error) {
+		return kv.GetMany(ctx, m.store, keyGeneration)
 	})
 	if err != nil {
 		return 0, false, err
 	}
-	if len(v) == 0 {
-		return 0, false, nil
+	floor, ok := m.parseGeneration(vals[0])
+	return floor, ok, nil
+}
+
+// parseGeneration decodes the generation marker. A missing, empty or
+// malformed marker is not usable (ok false): a new generation must start.
+func (m *Manager) parseGeneration(v kv.Value) (floor int64, ok bool) {
+	if !v.Found || len(v.Data) == 0 {
+		return 0, false
 	}
-	floor, perr := strconv.ParseInt(string(v), 10, 64)
-	if perr != nil || floor < 0 {
+	floor, err := strconv.ParseInt(string(v.Data), 10, 64)
+	if err != nil || floor < 0 {
 		m.log.Error("jwt: malformed store generation marker, starting a new generation")
-		return 0, false, nil
+		return 0, false
 	}
-	return floor, true, nil
+	return floor, true
 }
 
 // newGeneration records that the store has no history before now. Tokens
