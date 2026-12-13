@@ -133,6 +133,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
   `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
   that decode a committed fixture of each payload and ignore unknown fields.
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): a STRIDE threat model of the five trust boundaries. Each row names the
+  control and the test that proves it, and a test fails when a named test disappears. Gaps are tracked as issues.
 - Golden tests for every persisted and wire format: the access token and key set, the revocation keys, encrypted
   files (both versions), the Redis keys and stream fields, and the auth service's code and refresh-token records.
   Fixtures committed from v1.0 are read by tests, so a v1.x change that cannot read what v1.0 wrote fails a test

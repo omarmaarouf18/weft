@@ -9,6 +9,7 @@
 | [Architecture](ARCHITECTURE.md) | Layers, a service's life, rules, communication, observability |
 | [Capabilities and drivers](drivers.md) | Bus, kv, pub/sub, rate limits; choosing, combining and writing drivers |
 | [Security](SECURITY.md) | Trust boundaries, tokens, transport, fail-closed rules |
+| [Threat model](THREAT_MODEL.md) | What weft defends against, per trust boundary: threats, controls, the test that proves each, and the gaps |
 
 | Reference | |
 |---|---|

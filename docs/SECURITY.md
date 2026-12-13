@@ -1,5 +1,8 @@
 # Security model
 
+This page describes the controls. [THREAT_MODEL.md](THREAT_MODEL.md) lists, per trust boundary, what they defend
+against, the test that proves each one, and the gaps.
+
 ## Trust boundaries
 
 ```
