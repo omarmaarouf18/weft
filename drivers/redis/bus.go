@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/bus"
+	"github.com/omarmaarouf18/weft/kit/obs"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -24,7 +26,12 @@ type BusOptions struct {
 	// stored at "bus:orders.created" and its dead letters at
 	// "bus:orders.created:dlq".
 	Prefix string
-	// MaxLen caps each stream approximately (default 100000 entries).
+	// MaxLen caps each stream, and each dead-letter stream, at about this
+	// many entries (default 100000). Trimming is approximate (XADD MAXLEN ~):
+	// Redis drops whole internal nodes, so a stream can hold somewhat more,
+	// never fewer. Trimming removes the oldest entries whether or not every
+	// group has read them: a group that falls more than MaxLen entries
+	// behind loses messages, which bus_consumer_lag shows before it happens.
 	MaxLen int64
 	Logger *slog.Logger
 }
@@ -42,8 +49,14 @@ type Bus struct {
 	mu     sync.Mutex
 	closed bool
 	cancel []context.CancelFunc
-	wg     sync.WaitGroup
+	subs   map[subKey]bool
+	// noLag is set once the server is known to predate Redis 7, which
+	// reports no lag (go-redis then reads it as 0).
+	noLag, versionKnown bool
+	wg                  sync.WaitGroup
 }
+
+type subKey struct{ topic, group string }
 
 // NewBus builds a bus over rdb.
 func NewBus(rdb *goredis.Client, o BusOptions) *Bus {
@@ -118,6 +131,10 @@ func (b *Bus) Subscribe(ctx context.Context, topic, group string, h bus.Handler,
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	b.cancel = append(b.cancel, cancel)
+	if b.subs == nil {
+		b.subs = map[subKey]bool{}
+	}
+	b.subs[subKey{topic, group}] = true
 	b.mu.Unlock()
 
 	sub := &redisSub{b: b, topic: topic, group: group, h: h, o: so, sem: make(chan struct{}, so.Concurrency)}
@@ -159,6 +176,146 @@ func (b *Bus) DeadLetters(ctx context.Context, topic string, n int) ([]bus.DeadL
 		out = append(out, bus.DeadLetter{Message: m, Group: str(e.Values["g"]), Reason: str(e.Values["r"])})
 	}
 	return out, nil
+}
+
+// Backlog is where one consumer group stands on one topic.
+type Backlog struct {
+	Topic string // the topic, without the stream prefix
+	Group string // the consumer group
+	// Pending counts messages delivered to the group and not yet
+	// acknowledged: in a handler, waiting for redelivery, or abandoned by a
+	// stopped instance until another one claims them.
+	Pending int64
+	// Lag counts messages in the stream not yet delivered to the group, or
+	// -1 when Redis cannot tell (before Redis 7, or after entries the group
+	// had not read were trimmed or deleted).
+	Lag int64
+	// Length is the number of entries in the topic's stream (bounded by
+	// MaxLen), and DeadLetters the number in its dead-letter stream.
+	Length      int64
+	DeadLetters int64
+}
+
+// Backlog reports every topic and group this bus subscribed to, sorted by
+// topic, then group. A group that does not exist (yet) is left out.
+func (b *Bus) Backlog(ctx context.Context) ([]Backlog, error) {
+	b.mu.Lock()
+	keys := make([]subKey, 0, len(b.subs))
+	for k := range b.subs {
+		keys = append(keys, k)
+	}
+	b.mu.Unlock()
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].topic != keys[j].topic {
+			return keys[i].topic < keys[j].topic
+		}
+		return keys[i].group < keys[j].group
+	})
+	out := make([]Backlog, 0, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	noLag := b.serverHasNoLag(ctx)
+	groups := map[string][]goredis.XInfoGroup{}
+	for _, k := range keys {
+		g, seen := groups[k.topic]
+		if !seen {
+			var err error
+			g, err = b.rdb.XInfoGroups(ctx, b.stream(k.topic)).Result()
+			if err != nil && !isNoKey(err) {
+				return nil, fmt.Errorf("bus: backlog %s: %w", k.topic, err)
+			}
+			groups[k.topic] = g
+		}
+		for _, gi := range g {
+			if gi.Name != k.group {
+				continue
+			}
+			length, err := b.rdb.XLen(ctx, b.stream(k.topic)).Result()
+			if err != nil {
+				return nil, fmt.Errorf("bus: backlog %s: %w", k.topic, err)
+			}
+			dead, err := b.rdb.XLen(ctx, b.dlq(k.topic)).Result()
+			if err != nil {
+				return nil, fmt.Errorf("bus: backlog %s: %w", k.topic, err)
+			}
+			lag := gi.Lag
+			if noLag {
+				lag = -1
+			}
+
+			out = append(out, Backlog{Topic: k.topic, Group: k.group, Pending: gi.Pending, Lag: lag, Length: length, DeadLetters: dead})
+		}
+	}
+	return out, nil
+}
+
+// serverHasNoLag reports whether the server predates Redis 7 and so has no
+// consumer-group lag. It asks once and remembers the answer. A server that
+// refuses INFO, or does not name its version, is taken at its word: the
+// lag it reports is used.
+func (b *Bus) serverHasNoLag(ctx context.Context) bool {
+	b.mu.Lock()
+	known, noLag := b.versionKnown, b.noLag
+	b.mu.Unlock()
+	if known {
+		return noLag
+	}
+	info, err := b.rdb.Info(ctx, "server").Result()
+	if err != nil && ctx.Err() != nil {
+		return false // ask again next time
+	}
+	noLag = err == nil && predatesLag(info)
+	b.mu.Lock()
+	b.versionKnown, b.noLag = true, noLag
+	b.mu.Unlock()
+	return noLag
+}
+
+// predatesLag reports whether INFO server names a version before Redis 7.
+func predatesLag(info string) bool {
+	v := majorVersion(info)
+	return v > 0 && v < 7
+}
+
+// majorVersion reads redis_version from INFO server, or 0 if absent.
+func majorVersion(info string) int {
+	for _, line := range strings.Split(info, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "redis_version:"); ok {
+			major, _, _ := strings.Cut(v, ".")
+			n, _ := strconv.Atoi(major)
+			return n
+		}
+	}
+	return 0
+}
+
+func isNoKey(err error) bool { return err != nil && strings.Contains(err.Error(), "no such key") }
+
+// watchBacklog sets the backlog gauges every interval until ctx ends. A
+// failed read is logged and leaves the gauges at their last values.
+func (b *Bus) watchBacklog(ctx context.Context, r *obs.Registry, service string, every time.Duration) {
+	pending := r.NewGauge("bus_consumer_pending", "Messages delivered to a consumer group and not yet acknowledged.", "service", "topic", "group")
+	lag := r.NewGauge("bus_consumer_lag", "Messages in the stream not yet delivered to a consumer group, or -1 when Redis cannot tell (entries the group had not read were trimmed or deleted).", "service", "topic", "group")
+	length := r.NewGauge("bus_stream_length", "Entries in a topic's stream, bounded by MaxLen.", "service", "topic")
+	dead := r.NewGauge("bus_dead_letters", "Entries in a topic's dead-letter stream.", "service", "topic")
+	for {
+		bl, err := b.Backlog(ctx)
+		if err != nil && ctx.Err() == nil {
+			b.log.Warn("bus: reading the backlog failed", slog.String("error", err.Error()))
+		}
+		for _, x := range bl {
+			pending.Set(float64(x.Pending), service, x.Topic, x.Group)
+			lag.Set(float64(x.Lag), service, x.Topic, x.Group)
+			length.Set(float64(x.Length), service, x.Topic)
+			dead.Set(float64(x.DeadLetters), service, x.Topic)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }
 
 type redisSub struct {

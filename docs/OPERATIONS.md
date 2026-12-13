@@ -27,8 +27,56 @@
 | `bus_published_total` | service, topic, result (ok, error) |
 | `bus_handled_total` | service, topic, group, outcome (ok, retry, dead_letter) |
 | `bus_handler_duration_seconds` | service, topic, group |
+| `bus_consumer_pending` (gauge) | service, topic, group |
+| `bus_consumer_lag` (gauge) | service, topic, group |
+| `bus_stream_length` (gauge) | service, topic |
+| `bus_dead_letters` (gauge) | service, topic |
 
 Alert on a rising `outcome="retry"` or any `outcome="dead_letter"`: a consumer is failing.
+
+The four bus gauges come from the Redis driver, which reads them every 15 seconds for each topic and
+group the service subscribes to:
+
+- `bus_consumer_pending`: messages delivered to the group and not yet acknowledged (in a handler,
+  waiting for a retry, or left by a stopped instance until another claims them). It should stay
+  near the handler concurrency; steady growth means handlers fail or hang.
+- `bus_consumer_lag`: messages in the stream not yet delivered to the group. Alert when it keeps
+  growing, and well before it nears the stream cap (see below). `-1` means Redis cannot count it:
+  the server is older than Redis 7, or entries the group had not read were trimmed or deleted,
+  which on Redis 7 means the group lost messages. Alert on `-1` there.
+- `bus_stream_length`: entries in `bus:<topic>`, at most about the cap.
+- `bus_dead_letters`: entries in `bus:<topic>:dlq`. Any increase needs a look (below).
+
+### Bus retention
+
+Each topic stream and each dead-letter stream is capped at about `MaxLen` entries, 100000 unless
+the service sets `redis.BusMaxLen(n)` on the driver. Redis trims whole internal nodes, so a stream
+can hold somewhat more than the cap, never fewer. Trimming drops the oldest entries **whether or not
+every group has read them**: a group that falls more than the cap behind (a consumer down for long
+under load) loses those messages, and the oldest dead letters go once the dead-letter stream is
+full. Size the cap for the longest outage you want to ride out (messages per second times seconds)
+and watch `bus_consumer_lag`. Nothing else expires: there is no time-based retention.
+
+### Dead letters
+
+A dead letter is a message that failed `MaxDeliveries` times or that a handler rejected with
+`bus.Permanent`. Read them with the `weft` command, using the same `REDIS_URI` (or Sentinel
+variables) as the services:
+
+```sh
+weft dlq list orders.created                  # oldest first: id, original id, group, attempt, reason, payload
+weft dlq list orders.created --group billing --limit 20
+weft dlq replay orders.created --id 1765...-0 # one or more ids (repeat --id, or comma-separated)
+weft dlq replay orders.created --all --group billing
+```
+
+Fix the cause first (deploy the handler fix, or correct the data), then replay. A replay publishes
+the message to the topic again as a new entry with its original payload, key, headers and publish
+time, and removes it from the dead letters in the same transaction. **It reaches every group of the
+topic**, not only the one that failed, so the other consumers see it a second time; that is safe
+because bus handlers must be idempotent (delivery is at least once). `--prefix` matches a driver
+`Prefix` other than `bus:`, and `--maxlen` the cap the services use (default 100000). To drop a dead
+letter without replaying it, delete it with `redis-cli XDEL bus:<topic>:dlq <id>`.
 
 ## Traces
 
