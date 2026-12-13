@@ -26,12 +26,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -624,6 +626,35 @@ func probe(public bool) int {
 	return 0
 }
 
+// Exit codes and output of -check-env (docs/configuration.md, "-check-env").
+// Both are part of the v1 contract (docs/COMPATIBILITY.md, section 2.9).
+const (
+	// checkEnvOK: every check passed; stdout is exactly "check-env: ok".
+	checkEnvOK = 0
+	// checkEnvInvalid: the configuration has at least one problem; stderr
+	// holds one "check-env: <problem>" line per problem and stdout is empty.
+	checkEnvInvalid = 1
+	// Exit code 2 is the flag package's: an unknown flag or a bad value on
+	// the command line, before any check runs.
+)
+
+// reportCheckEnv writes the result of -check-env and returns the exit code.
+// Every problem gets its own line with the same prefix, so a deployment
+// script can count or grep them; error text never holds a secret value
+// (config.Env names variables, not values).
+func reportCheckEnv(stdout, stderr io.Writer, err error) int {
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, "check-env: ok")
+		return checkEnvOK
+	}
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			_, _ = fmt.Fprintln(stderr, "check-env: "+line)
+		}
+	}
+	return checkEnvInvalid
+}
+
 // Main is the whole main function of a service: it handles -check-env
 // (run the same configuration, TLS-file and driver checks as start-up, connect
 // to nothing, and exit), builds the service, runs setup to
@@ -640,12 +671,8 @@ func Main(name string, setup func(*Service) error, opts ...Option) {
 		os.Exit(probe(o.public))
 	}
 	if *checkEnv {
-		if _, _, _, _, err := prepare(name, newOptions(opts)); err != nil {
-			fmt.Fprintf(os.Stderr, "check-env: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("check-env: ok")
-		os.Exit(0)
+		_, _, _, _, err := prepare(name, newOptions(opts))
+		os.Exit(reportCheckEnv(os.Stdout, os.Stderr, err))
 	}
 	s, err := New(name, opts...)
 	if err != nil {
