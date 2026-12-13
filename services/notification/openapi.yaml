@@ -1,0 +1,130 @@
+# The notification service's HTTP and WebSocket API: the v1 contract.
+#
+# Covered by docs/COMPATIBILITY.md section 2.3: a v1.x release never removes or renames a route,
+# a field, a status code or an error code listed here, and never starts requiring something that
+# was optional. It may add routes, optional request fields and response fields.
+#
+# services/notification/contract_test.go runs every operation and status below against the real
+# handlers and fails when this file and the code disagree. Keep the layout simple: the test reads
+# paths, methods and response codes with a line parser (services/internal/openapi), not a YAML
+# library. The WebSocket frames are described in docs/notification-api.md.
+openapi: 3.0.3
+info:
+  title: weft notification service
+  version: 1.0.0
+  description: |
+    An inbox per user with live push. Public routes need a bearer access token, sent as
+    "Authorization: Bearer <token>" (the WebSocket route also accepts "?token=<token>"), and are
+    reached through the gateway. The internal route is for other services and is identified by
+    the caller's certificate (ADR 0007).
+
+    Every error response is {"error": string, "code": string, "request_id": string} (httpx
+    SafeError), except where a route says otherwise. Any route can also answer 500
+    (code "internal_error") or 503 (code "service_unavailable", for example when the token
+    revocation store is unreachable). Clients treat both as retryable.
+paths:
+  /notifications:
+    get:
+      summary: List the caller's notifications, newest first
+      description: |
+        Query "limit" (1 to 100, default 20; anything else gives 20) and "before" (the id of the
+        oldest item already shown; returns older ones). An unknown "before" returns an empty page.
+      responses:
+        '200':
+          description: '{"items": [Notification], "unread": integer}; "items" is [] when empty'
+        '401':
+          description: Missing token (code "unauthorized") or invalid, expired or revoked token (code "invalid_token")
+  /notifications/{id}/read:
+    post:
+      summary: Mark one notification read
+      responses:
+        '204':
+          description: Marked (also when it was already read)
+        '401':
+          description: As above
+        '404':
+          description: No such notification for this user, including other users' ids. Body {"error": "not found"}
+  /notifications/read-all:
+    post:
+      summary: Mark every notification of the caller read
+      responses:
+        '204':
+          description: Done
+        '401':
+          description: As above
+  /notifications/ws:
+    get:
+      summary: Live push of new notifications over a WebSocket
+      description: |
+        Upgrade request. The server pushes one text frame per new notification and ignores
+        everything the client sends. Frames, closing and limits: docs/notification-api.md.
+      responses:
+        '101':
+          description: Switching protocols
+        '401':
+          description: As above (before the upgrade)
+        '403':
+          description: The Origin header is not allowed (WS_ORIGINS; a request without an Origin header is allowed)
+  /internal/notifications:
+    post:
+      summary: Store a notification and push it (for other services)
+      description: |
+        Same input as the "notifications.send" topic (docs/events.md). Reachable only with a
+        service certificate; the gateway never forwards "/internal/".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendRequest'
+      responses:
+        '201':
+          description: The stored Notification
+        '400':
+          description: Body is not JSON (error "invalid JSON body"), or a field rule failed (error names the field). Body {"error": string}
+        '401':
+          description: The caller has no certificate (production)
+        '403':
+          description: The caller's certificate name is not allowed
+components:
+  schemas:
+    Notification:
+      type: object
+      required: [id, title, read, created_at]
+      properties:
+        id:
+          type: string
+          description: Opaque, unique, sortable by creation time
+        title:
+          type: string
+        body:
+          type: string
+          description: Omitted when empty
+        data:
+          type: object
+          additionalProperties:
+            type: string
+          description: Omitted when empty
+        read:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          description: UTC, RFC 3339
+    SendRequest:
+      type: object
+      required: [user_id, title]
+      properties:
+        user_id:
+          type: string
+        title:
+          type: string
+          maxLength: 200
+        body:
+          type: string
+          maxLength: 2000
+        data:
+          type: object
+          additionalProperties:
+            type: string
+          maxProperties: 20

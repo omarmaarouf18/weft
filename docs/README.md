@@ -15,6 +15,8 @@
 | [Configuration](configuration.md) | Every environment variable: core, drivers, ready services |
 | [Operations](OPERATIONS.md) | Ports, probes, metrics, logs, production checklist |
 | [Compatibility](COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
+| [Gateway behaviour](gateway.md) | What the gateway promises: routing, `/internal/` blocking, headers, rate limit, CORS, streaming |
+| [Notification API](notification-api.md) | Routes, WebSocket frames and errors of the notification service (the spec: `services/notification/openapi.yaml`) |
 | [Events](events.md) | Every topic and channel weft publishes or consumes: payloads, delivery, the additive-only rule |
 | [Upgrading from v0.1.0](UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](adr/README.md) | Why things are the way they are |
