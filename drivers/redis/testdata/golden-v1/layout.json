@@ -1,0 +1,31 @@
+{
+  "bus_entry": {
+    "fields": {
+      "d": "{\"order_id\":\"o-golden\"}",
+      "h": "{\"tenant\":\"t-golden\"}",
+      "k": "o-golden",
+      "t": "1797193853519"
+    },
+    "id": "1797193853520-0",
+    "stream": "bus:orders.created"
+  },
+  "dead_letter_entry": {
+    "fields": {
+      "a": "1",
+      "d": "{\"order_id\":\"o-golden\"}",
+      "g": "billing",
+      "h": "{\"tenant\":\"t-golden\"}",
+      "id": "1797193853520-0",
+      "k": "o-golden",
+      "r": "golden: rejected",
+      "t": "1797193853519"
+    },
+    "id": "1797193853521-0",
+    "stream": "bus:orders.created:dlq"
+  },
+  "strings": {
+    "jwt:sid:s-golden": "1",
+    "ratelimit:count:verify:golden": "2",
+    "ratelimit:lockout:login:golden": "1"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "channel": "email",
+  "code": "531796",
+  "destination": "golden@example.test",
+  "otp_key": "weft-golden-fixture-v1-otp-key-test-only-0123456789",
+  "otp_store_key": "auth:otp:email:golden@example.test",
+  "otp_store_value": "{\"h\":\"6c1ea59b671c61a04030a3ebfa8faca5987e44cc261697d690329ff5b6bad795\",\"a\":0}",
+  "refresh_store_key": "auth:refresh:a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e",
+  "refresh_store_value": "{\"u\":\"d9156054-3fd7-4686-8bab-b4f970c1b2a6\",\"s\":\"47108306-5227-418d-b87e-4d236f62ef9c\",\"c\":\"web\",\"m\":[\"otp\",\"email\"],\"i\":1797193638373}",
+  "refresh_token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "refresh_used_key": "auth:refresh-used:a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e",
+  "user_id": "d9156054-3fd7-4686-8bab-b4f970c1b2a6"
+}

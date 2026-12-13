@@ -238,6 +238,22 @@ everything any earlier v1 release wrote. A new representation is introduced by f
 version that reads both, and only in a later minor release does anything start writing the new one.
 That is what lets an operator roll back one release and run two versions side by side.
 
+**Golden fixtures prove it: v1.x reads everything v1.0 wrote.** Data written by v1.0 is committed
+under `testdata/golden-v1/` next to the code that reads it, and each package has a `golden_test.go`
+that reads those files and checks that today's code still writes the same layout:
+
+| Data | Fixtures |
+|---|---|
+| Token header and claims, `JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS` strings, JWKS, revocation markers | `kit/auth/jwt/testdata/golden-v1/` |
+| Encrypted files (formats v1 and v2), `DOCUMENT_ENCRYPTION_KEY` strings | `kit/storage/testdata/golden-v1/` |
+| Bus stream entries, dead letters, rate-limit keys, kv keys | `drivers/redis/testdata/golden-v1/` |
+| One-time code and refresh-token records, the `users` document | `services/auth/testdata/golden-v1/` |
+| The `notifications` document | `services/notification/testdata/golden-v1/` |
+
+A fixture is never regenerated or edited: a failing golden test means the change breaks data already
+written, and the change is what has to give. A new representation adds its own fixtures beside
+these, and the v1.0 ones stay.
+
 **Deprecate:** keep reading the old layout, stop writing it only after the step above, and document
 the cleanup an operator may run. Never delete user data in an upgrade.
 

@@ -1,0 +1,1 @@
+{"_id":"d9156054-3fd7-4686-8bab-b4f970c1b2a6","email":"golden@example.test","role":"user","created_at":{"$date":{"$numberLong":"1797193638373"}}}

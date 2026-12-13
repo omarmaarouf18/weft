@@ -1,0 +1,1 @@
+{"user_id":"u-golden","role":"admin","tenant_id":"t-golden","email":"golden@example.test","amr":["otp"],"sid":"s-golden","client":"web","iss":"https://auth.example.test","exp":1797164110,"nbf":1797163210,"iat":1797163210,"jti":"b8ac8e70-d397-4d96-a140-4d0b4b843997"}

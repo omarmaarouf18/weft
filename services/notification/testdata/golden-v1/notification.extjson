@@ -1,0 +1,1 @@
+{"_id":"n-golden","user_id":"u-golden","title":"Order shipped","body":"Order o-golden is on its way.","data":{"order_id":"o-golden"},"read":true,"created_at":{"$date":{"$numberLong":"1797163200000"}}}
