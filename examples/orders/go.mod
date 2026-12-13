@@ -7,7 +7,7 @@ toolchain go1.26.12
 require (
 	github.com/omarmaarouf18/weft/drivers/mongo v0.0.0
 	github.com/omarmaarouf18/weft/drivers/redis v0.0.0
-	github.com/omarmaarouf18/weft/kit v0.0.0
+	github.com/omarmaarouf18/weft/kit v1.0.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 )
 
