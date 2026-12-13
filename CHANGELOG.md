@@ -77,6 +77,16 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   it writes stay covered as a file format), `kit/redact` and `kit/passwordpolicy`. They stay
   importable because ports and drivers in other modules use them, but their API may change in any
   release until it is promoted in a minor release.
+- `httpx.RateLimiter` and `httpx.NewRateLimiter` are removed: an undocumented wrapper of
+  `ratelimit.RateLimiter` that nothing used. Use `ratelimit.RateLimiter` directly.
+- `ratelimit.ReviewerRateLimiter` and `ratelimit.NewReviewerRateLimiter` are removed: a limiter
+  specific to one application's reviewer console. `ratelimit.NewAuthRateLimiter` (failures lock for
+  up to 5 minutes) is the general one.
+- `kit/resilience` is now `kit/internal/resilience`: only `svcclient` used it, and it exposed
+  `gobreaker` types. `svcclient` keeps retries, circuit breaking and response caps, and re-exports
+  the error of the cap as `svcclient.ErrResponseTooLarge` (new, was `resilience.ErrResponseTooLarge`).
+- Every remaining exported symbol of the core, auth, HTTP and remaining packages has a recorded
+  decision in [docs/api-audit](docs/api-audit/core.md).
 
 **Production startup refuses a missing event bus; `-check-env` runs the real checks**
 - Outside dev a service whose drivers provide no event bus now fails at start-up instead of falling
@@ -120,6 +130,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   file header and `LocalStorage.Reencrypt`. A single key still reads and writes the v0.1.0 format.
 - **Observability.** `bus_published_total`, `bus_handled_total{outcome}`,
   `bus_handler_duration_seconds` on every service's bus.
+- [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
+  `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
+  that decode a committed fixture of each payload and ignore unknown fields.
 - `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
 - `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
 - `ports/saas-chat`: saas-core's chat service on weft, with a port report in

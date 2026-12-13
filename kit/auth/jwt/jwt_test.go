@@ -7,6 +7,7 @@ import (
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
+	"github.com/omarmaarouf18/weft/kit/internal/eventfixtures"
 	"github.com/omarmaarouf18/weft/kit/kv"
 	"github.com/omarmaarouf18/weft/kit/pubsub"
 )
@@ -174,13 +175,15 @@ func TestRevocationsAreAnnounced(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := m.RevokeSession(ctx, "s9"); err != nil {
+	// The payloads are the contract in docs/events.md: byte-for-byte the
+	// fixtures the consumer (ws) is tested with.
+	if err := m.RevokeSession(ctx, "sid-alice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.RevokeAllUserTokens(ctx, "u9"); err != nil {
+	if err := m.RevokeAllUserTokens(ctx, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`{"action":"SESSION_REVOKED","sid":"s9"}`, `{"action":"ACCOUNT_SUSPENDED","user_id":"u9"}`} {
+	for _, want := range []string{string(eventfixtures.SessionRevoked()), string(eventfixtures.AccountSuspended())} {
 		select {
 		case msg := <-got:
 			if msg != want {

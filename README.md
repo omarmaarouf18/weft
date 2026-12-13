@@ -87,7 +87,6 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `obs` | Prometheus metrics (HTTP, gRPC, bus), OpenTelemetry propagation, liveness and readiness |
 | `httpx` | Middleware, safe errors, request ids, security-event auditor |
 | `tlsx` | TLS loading and the transport policy (mutual TLS outside dev) |
-| `resilience` | Retries with jitter, circuit breakers, response caps |
 | `logx` | Structured logging with secret redaction |
 | `testutil` | Test helpers |
 | `storage`, `redact`, `passwordpolicy` | **Experimental**, outside the v1 promise: encrypted local file storage with key rotation, URI and token redaction, a password strength rule |

@@ -155,7 +155,9 @@ a `Deprecation` response header on a deprecated route (RFC 9745 style) so a clie
 today, and every topic added to the docs later), their JSON payloads (field names, types, meaning),
 the message envelope (`bus.Message`: id, topic, business key, headers, attempt) and the headers weft
 sets (trace context), and the delivery semantics the docs state: at-least-once, one delivery per
-consumer group, retries, and the dead-letter stream.
+consumer group, retries, and the dead-letter stream. The `account:events` pub/sub channel that
+revokes live WebSockets is covered the same way. [events.md](events.md) lists every topic, channel
+and payload and is the contract; tests decode a committed fixture of each.
 
 **Breaking:**
 - Renaming a topic or removing one a consumer relies on.

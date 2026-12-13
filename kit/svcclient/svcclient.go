@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
+	"github.com/omarmaarouf18/weft/kit/internal/resilience"
 	"github.com/omarmaarouf18/weft/kit/obs"
-	"github.com/omarmaarouf18/weft/kit/resilience"
 )
 
 // Options configures a Client.
@@ -48,7 +48,8 @@ type Options struct {
 	MaxRetries int
 	// AttemptTimeout bounds time to response headers per attempt (default 5s).
 	AttemptTimeout time.Duration
-	// MaxResponseBytes caps the response body (default 4 MiB).
+	// MaxResponseBytes caps the response body (default 4 MiB). Reading past
+	// the cap fails with ErrResponseTooLarge.
 	MaxResponseBytes int64
 	// Transport overrides the base transport (tests).
 	Transport http.RoundTripper
@@ -61,6 +62,11 @@ type Client struct {
 	rc   *resilience.ResilienceClient
 	max  int64
 }
+
+// ErrResponseTooLarge is the error a read of a response body returns (never a
+// clean EOF) once the body exceeds Options.MaxResponseBytes. Test for it with
+// errors.Is.
+var ErrResponseTooLarge = resilience.ErrResponseTooLarge
 
 // StatusError is returned for non-2xx responses. Body holds at most the
 // first 4 KiB, for logging.
