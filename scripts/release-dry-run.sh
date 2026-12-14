@@ -11,7 +11,8 @@
 #   1. refusals: placeholder requirements, a v2 tag without /v2 paths;
 #   2. v1.0.0-rc.1, then v1.0.0: make kit-version, tidy and build the modules,
 #      commit, release: every library module and tools/weft tagged, the drivers and the
-#      applications move from the placeholder to the rc and then to v1.0.0;
+#      applications move from the placeholder to the rc and then to v1.0.0; the rc
+#      leaves main where it was, v1.0.0 moves it; a beta is refused;
 #   3. v1.0.1, a patch release that does not touch the drivers: allowed, and
 #      the drivers keep requiring kit v1.0.0 (the lowest policy);
 #   4. refusals: a requirement newer than the release, a pre-release in a
@@ -115,8 +116,11 @@ commit_all "changelog v1.0.0-rc.1"
 bash scripts/kit-version.sh v1.0.0-rc.1
 tidy_and_build
 commit_all "kit-version v1.0.0-rc.1"
+expect_blocked "a beta is not cut here" bash scripts/release.sh v1.0.0-beta.1
 bash scripts/release.sh v1.0.0-rc.1 >/dev/null
 echo "-- after the release candidate:"
+if [ -z "$(git ls-remote origin refs/heads/main)" ]; then ok "main was not moved by the release candidate"; else bad "the release candidate moved main"; fi
+if [ -n "$(git ls-remote --tags origin refs/tags/v1.0.0-rc.1)" ] && [ -n "$(git ls-remote --tags origin refs/tags/kit/v1.0.0-rc.1)" ]; then ok "the release candidate tags exist"; else bad "the release candidate tags are missing"; fi
 requires
 bash scripts/kit-version.sh v1.0.0
 tidy_and_build
@@ -125,6 +129,7 @@ for m in services examples/orders ports/saas-chat; do
 done
 commit_all "kit-version v1.0.0"
 bash scripts/release.sh v1.0.0
+if [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]; then ok "main moved to dev with the stable release"; else bad "the stable release did not move main"; fi
 echo "-- remote tags:"
 git ls-remote --tags origin | sed 's#.*refs/tags/#   #;/\^{}/d'
 requires

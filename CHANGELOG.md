@@ -177,6 +177,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   listener; `TLS_*` files (outbound only) never do.
 
 ### Build, release and tooling
+
+- `make release` and Release Stable cut release candidates (`vX.Y.Z-rc.N`): the tags and the GitHub prerelease are made
+  on `dev` as for a stable release, but `main` does not move. `make release-dry-run` checks it. The go/no-go checklist
+  for v1.0.0 and the 14-day bake are in [docs/WORKFLOW.md](docs/WORKFLOW.md).
 - Modules are tagged in lockstep: `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`. A driver requires the
   lowest kit it works with, so a driver patch never forces a kit upgrade. `make release` refuses a
   version without a section in this file; `make release-dry-run` rehearses a release.
