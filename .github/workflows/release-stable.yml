@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release (e.g., v1.0.0)'
+        description: 'Version to release (e.g., v1.0.0, or v1.0.0-rc.1 for a release candidate, which leaves main where it is)'
         required: true
         type: string
 
@@ -49,8 +49,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::invalid version '$VERSION' (expected vX.Y.Z)"
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::invalid version '$VERSION' (expected vX.Y.Z or vX.Y.Z-rc.N)"
             exit 1
           fi
 

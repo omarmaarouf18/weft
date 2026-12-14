@@ -203,6 +203,53 @@ a local bare remote the proxy cannot see. The workflow runs the test around it i
 Projects then use `go get github.com/omarmaarouf18/weft/kit@vX.Y.Z` (plus the drivers they need) and the images
 `ghcr.io/omarmaarouf18/weft-<service>:X.Y.Z`.
 
+### Release candidate (owner)
+
+`v1.0.0-rc.1` (and any later `-rc.N`) is cut with the same `release-stable.yml` workflow and the version
+`v1.0.0-rc.1`. It tags the `dev` commit the way a stable release does (the repository tag and one
+tag per module, so `go get github.com/omarmaarouf18/weft/kit@v1.0.0-rc.1` works), runs the same gate and
+consumer tests, and creates a GitHub prerelease, but it **does not move `main`**: the stable channel
+keeps serving the last stable release while the candidate bakes. Its changelog section is the one of the
+release it is a candidate for (`## v1.0.0`). `:latest` never points at it. Only `-rc.N` is cut this
+way; betas stay automatic. `make release-dry-run` rehearses it, including that `main` stays put.
+
+### Go/no-go for v1.0.0
+
+v1.0.0 ships because the evidence below says so, not because a date arrived. The tracker is #5; the
+decision, with the date, the rc commit and links to each item, is written there as a comment.
+
+**Before the candidate** (all on `dev`, at the commit that will be tagged):
+1. Every issue labelled `P0: blocks v1.0` is closed. Check:
+   `gh issue list --label "P0: blocks v1.0" --state open` prints nothing. An open `P1` is listed with a
+   decision to ship or defer it.
+2. CI is green on that commit: Gate (`make check`), API compatibility, Stack smoke test, Go floor.
+3. The clean-room consumer test passes on that commit: `make consumer-test REF=<commit>`.
+4. The owner-only items are done: the repository settings in SECURITY.md's checklist (#42), the
+   decision on an external security review (#47), and the production run of `ports/saas-chat` (#40).
+5. `CHANGELOG.md` has the final `## v1.0.0` section and `docs/UPGRADING.md` is complete.
+
+**The candidate:** run Release Stable with `v1.0.0-rc.1`. The consumer test of the released tags must
+pass. Then it bakes for **14 days** in one of the owner's real projects, on production settings, with the
+real Redis and MongoDB. During the bake:
+- the project builds against `@v1.0.0-rc.1` for kit, drivers and the `weft` command, and starts clean
+  with `-check-env`;
+- at least one key rotation (token signing keys, per [OPERATIONS.md](OPERATIONS.md#rotating-keys)) and
+  one rolling restart or deploy happen while it serves traffic;
+- `/readyz`, the metrics and the logs are watched; anything unexpected becomes an issue, labelled
+  `bug`, in the `v1.0.0` milestone, with "rc" in the title, the same day.
+
+**Findings and the clock:** a bug in a frozen surface (anything in COMPATIBILITY.md section 2) is
+fixed on `dev`, released as `-rc.2`, and the 14 days start again. A fix that touches no frozen surface
+(a docs change, a test, an internal fix) does not restart the clock; it goes into the final release and
+is named in the decision.
+
+**No-go** if, at the end of the bake: a P0 bug is open, a security advisory is open, any finding is
+unexplained, or the project had to change its own code to take the candidate. Say which, fix it, and
+cut the next candidate.
+
+**Go:** the owner records the decision on #5, then runs Release Stable with `v1.0.0`. That is the only
+step that moves `main`.
+
 ### Beta release (automatic)
 
 1. Merge any PR to `dev` that passes CI.
