@@ -22,8 +22,8 @@ The details, and how fixes reach the maintenance branch `release/v1`, are in
 
 | Step | Within |
 |---|---|
-| Acknowledge the report | 3 working days |
-| Confirm or reject it, with a severity (CVSS) | 10 working days |
+| Acknowledge the report | 3 days |
+| Confirm or reject it, with a severity (CVSS) | 7 days |
 | Release a fix for a confirmed critical or high issue | 30 days |
 | Release a fix for a confirmed medium or low issue | the next minor release, or 90 days |
 
