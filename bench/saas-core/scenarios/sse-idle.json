@@ -1,0 +1,8 @@
+{
+  "name": "sse-idle",
+  "_comment": "500 idle notification streams held for 60 s: memory and CPU per connection (read them from resources.json).",
+  "kind": "sse",
+  "connections": 500,
+  "duration": "60s",
+  "requests": [{"path": "/api/v1/notifications/stream", "role": "user"}]
+}
