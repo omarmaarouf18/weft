@@ -124,7 +124,7 @@ if [ -n "$(git ls-remote --tags origin refs/tags/v1.0.0-rc.1)" ] && [ -n "$(git 
 requires
 bash scripts/kit-version.sh v1.0.0
 tidy_and_build
-for m in services examples/orders ports/saas-chat; do
+for m in services examples/orders ports/saas-chat ports/saas-notification; do
 	[ "$(app_requirement "$m")" = v1.0.0 ] && ok "$m requires kit v1.0.0" || bad "$m requires kit $(app_requirement "$m"), want v1.0.0"
 done
 commit_all "kit-version v1.0.0"

@@ -6,7 +6,8 @@
 #
 # Lines are counted with `wc -l` over *.go, excluding *_test.go, *.pb.go and testdata: blank lines
 # and comments included on both sides. Binaries are built the way each Dockerfile builds them
-# (CGO_ENABLED=0, -ldflags="-s -w"; weft adds -trimpath).
+# (CGO_ENABLED=0, -ldflags="-s -w"; weft adds -trimpath). GOTAGS=nogrpc builds the weft side the way
+# its image is built (without gRPC).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WEFT="$(cd "$HERE/../.." && pwd)"
@@ -30,7 +31,7 @@ ROWS='
 chat|services/chat-service|./cmd|ports/saas-chat|.
 gateway|services/api-gateway|./cmd|services/gateway|.
 auth|services/auth-service|./cmd|services/auth|.
-notification|services/notification-service|./cmd|services/notification|.
+notification|services/notification-service|./cmd|ports/saas-notification|.
 user|services/user-service|./cmd|-|-
 '
 
@@ -47,7 +48,7 @@ while IFS='|' read -r name od opkg wd wpkg; do
     wp="-"; wt="-"; wb="-"; wk="-"
   else
     wp=$(loc "$WEFT/$wd" prod); wt=$(loc "$WEFT/$wd" test)
-    (cd "$WEFT/$wd" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$TMP/new-$name" "$wpkg") >/dev/null 2>&1 || true
+    (cd "$WEFT/$wd" && CGO_ENABLED=0 go build -trimpath -tags "${GOTAGS:-}" -ldflags="-s -w" -o "$TMP/new-$name" "$wpkg") >/dev/null 2>&1 || true
     wb="n/a"; [ -f "$TMP/new-$name" ] && wb="$(mib "$(size "$TMP/new-$name")") MiB"
     wk=$(cd "$WEFT/$wd" && go list -deps "$wpkg" 2>/dev/null | wc -l | tr -d ' ')
   fi
