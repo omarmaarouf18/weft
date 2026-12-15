@@ -129,14 +129,14 @@ The stack must sign with Ed25519 (`JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS` set i
 
 Findings from writing this port (nothing was changed in the kit for it):
 
-1. **No limiter with the "N failures → lockout → count restarts" shape and a global ceiling.** The port
+1. **No limiter with the "N failures → lockout → count restarts" shape and a global ceiling** ([#145](https://github.com/omarmaarouf18/weft/issues/145)). The port
    builds the reviewer limiter on `ratelimit.Store` directly (about 100 lines in `limiter.go`).
-2. **Peer allow-lists per route are hand-rolled.** `ServicesOnly(allow...)` works for one route; the
+2. **Peer allow-lists per route are hand-rolled** ([#146](https://github.com/omarmaarouf18/weft/issues/146)). `ServicesOnly(allow...)` works for one route; the
    port also needs "this certificate, or that one, depending on a configurable list, and
    an extra header on top" and writes `requireInternal` itself.
-3. **The gateway certificate stands for both public traffic and the gateway's own calls**, so a route
+3. **The gateway certificate stands for both public traffic and the gateway's own calls** ([#147](https://github.com/omarmaarouf18/weft/issues/147)), so a route
    that only the gateway may call needs a path of its own (`/internal/reviewer/verify`).
-4. **`svcclient` with a negative `MaxRetries` makes a GET or HEAD return `(nil, nil)`** (no attempt is made: `maxAttempts` is 0), a nil response with no error. It panicked a test that tried to turn retries off.
+4. **`svcclient` with a negative `MaxRetries` makes a GET or HEAD return `(nil, nil)`** ([#148](https://github.com/omarmaarouf18/weft/issues/148)) (no attempt is made: `maxAttempts` is 0), a nil response with no error. It panicked a test that tried to turn retries off.
 5. **Outbound legacy headers have no home.** A service that must talk to a not-yet-ported peer needs
    a header the kit does not send ([#143](https://github.com/omarmaarouf18/weft/issues/143)).
 6. **Documents**: the encrypted, signed-URL file store is a copy of saas-core's, not a kit capability
