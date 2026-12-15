@@ -1,0 +1,68 @@
+# CodeQL — static analysis of the Go code and of the workflows themselves.
+# Results show up under Security → Code scanning. This is the "advanced setup":
+# GitHub's "default setup" must stay off, because the two cannot both upload
+# results for the same repository. Actions are pinned to full commit SHAs.
+name: CodeQL
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  schedule:
+    # Weekly, so new queries also run against code that has not changed.
+    - cron: '23 4 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.language == 'go'
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      # The repository is a Go workspace with no root module, so CodeQL's
+      # autobuild cannot be used; build every module in go.work instead.
+      - name: Build Go modules
+        if: matrix.language == 'go'
+        run: |
+          set -euo pipefail
+          for mod in $(bash scripts/modules.sh); do
+            (cd "$mod" && go build ./...)
+          done
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

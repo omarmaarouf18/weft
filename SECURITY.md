@@ -61,4 +61,4 @@ The security model (trust boundaries, fail-closed rules, token lifecycle, transp
 control, is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 Supply chain: Go modules are pinned by `go.sum`; gate tools by `tools/versions.env`; GitHub Actions by
-full commit SHA. CI runs gosec, govulncheck and gitleaks on every push; images carry build provenance.
+full commit SHA. CI runs gosec, govulncheck and gitleaks on every push, and CodeQL on every push, pull request and weekly; images carry build provenance.
