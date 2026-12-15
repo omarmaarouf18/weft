@@ -219,5 +219,5 @@ Default decision for this package: **keep**. Test helpers for service authors; a
 | Package | Decision | Reason |
 |---|---|---|
 | `kit/resilience` | moved to `kit/internal/resilience` | Only `svcclient` used it. It leaked `gobreaker` types (`RegisterBreaker`), kept a package-level breaker registry that nothing read, and its names stuttered (`resilience.ResilienceClient`). `svcclient` re-exports `ErrResponseTooLarge`. Owner approved (decision card, 2026-12-13). |
-| `kit/textguard` | removed (#91) | An application-specific word list; moved to saas-core. |
+| `kit/textguard` | removed (#91) | An application-specific word list; removed, not moved. Recoverable from the git history before `be68bf6`. |
 | `kit/secrets` | moved to `kit/internal/secrets` (#91) | Reached through `config.Env.Secret` and `config.Env.OptionalSecret`. |
