@@ -63,9 +63,9 @@ func cleanContext(raw string) (string, bool) {
 // listResponse is the shared shape of every ticket list.
 type listResponse struct {
 	Tickets []Ticket `json:"tickets"`
-	Total   int      `json:"total"`
-	Page    int      `json:"page"`
-	Limit   int      `json:"limit"`
+	Total   int64    `json:"total"`
+	Page    int64    `json:"page"`
+	Limit   int64    `json:"limit"`
 }
 
 func pageFrom(r *http.Request) Page {
@@ -150,7 +150,7 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to list customer tickets", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: int(total), Page: int(p.Page), Limit: int(p.Limit)})
+	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: total, Page: p.Page, Limit: p.Limit})
 }
 
 // reviewer authenticates the console's reviewer token (the console's
@@ -182,7 +182,7 @@ func (t *Tickets) AdminList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.chat.audit.Emit(r.Context(), "ADMIN_TICKETS_LISTED", rev.ID, "", fmt.Sprintf("listed %d tickets (status=%s)", len(list), status), httpx.GetIP(r))
-	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: int(total), Page: int(p.Page), Limit: int(p.Limit)})
+	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: total, Page: p.Page, Limit: p.Limit})
 }
 
 func readTicketBody(r *http.Request, v any) error {
