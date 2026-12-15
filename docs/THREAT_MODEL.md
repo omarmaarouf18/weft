@@ -65,6 +65,7 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 | S | A stolen refresh token | rotated on every use; reuse of a consumed one revokes the whole session | `services/auth` `TestFullSignInFlow` |
 | S | Guessing a one-time code, from one instance or many in parallel | 5 attempts per code, each counted in the shared limits store before the code is compared; per-address lockout; request limits per address and per IP; store down → refused | `services/auth` `TestFullSignInFlow`, `TestParallelGuessesStayWithinTheAttemptBudget`, `TestAttemptStoreDownFailsClosed`, `TestValidationAndRateLimit` |
 | I | Finding out which addresses have an account | requesting a code and a wrong code answer the same for every address | `services/auth` `TestResponsesDoNotRevealWhetherAnAccountExists` |
+| I | A user of one tenant reads another tenant's data | the tenant is taken from the verified token and is part of every store query; weft does not add the filter, so a service follows the pattern ([SECURITY.md, Tenant isolation](SECURITY.md#tenant-isolation)) | `examples/orders` `TestTenantIsolation` |
 | I | Reading or changing another user's resources | ownership checked in the service; someone else's resource answers 404 | `services/notification` `TestInboxLivePushAndBus`, `TestOpenAPIContract` |
 | S | A signed-out user keeps a live WebSocket | revocations are announced on `account:events`; hubs on every instance close the connections | `kit/auth/jwt` `TestRevocationsAreAnnounced`; `kit/ws` `TestCrossInstanceRoomsUsersAndRevocation` |
 | E | A check cannot run (store down, keys unavailable) and the request is let through | fail closed: 401, 429 or 503, and recovery without a restart | `kit/auth/jwt` `TestFailsClosedWhenStoreIsDown`, `TestRemoteKeysFailClosedWithoutCache`; `kit/auth` `TestIssuerOutageFailsClosedAndRecovers`; `kit/ratelimit` `TestNoStoreFailsClosed`, `TestStoreErrorsFailClosed`; the outage drills in [OPERATIONS.md](OPERATIONS.md#outage-drills) |
@@ -88,6 +89,20 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 | E | A removed legacy mode (HS256, shared headers) is left switched on | the removed settings stop the service at start-up | `kit/service` `TestRemovedAuthSettingsAreRefused` |
 | S | A leaked key keeps working because rotation is too hard to do | documented rotation for every key, each step tested | `kit/auth/jwt` `TestRotation`, `TestRunbookTokenSigningKeys`; `kit/storage` `TestKeyRotation`, `TestRunbookFileEncryptionKeys`; `kit/tlsx` `TestRunbookServiceCertificates`; `services/auth` `TestRunbookOTPKey` |
 | T, I | A committed secret or a known-vulnerable dependency | gitleaks and govulncheck in the gate; modules and tools pinned | `make check` stages `gitleaks` and `govulncheck` |
+
+## Known limits
+
+Gaps found while writing this model. None is a broken promise of v1; each is documented, with what to do
+about it, and the first and last may get a feature in a v1.x release (a backward-compatible addition).
+
+| Limit | What it means | Where it is documented |
+|---|---|---|
+| The gateway limits per client address only | users behind one address share a budget; no per-route or per-user limit. Add them at the edge or in the service | [gateway.md, G8](gateway.md) (#107) |
+| Partial loss of revocation markers is not detected | eviction under memory pressure or a stale replica promoted, with the generation marker intact. The operator checks Redis settings and alerts on evictions | [OPERATIONS.md, Checking the revocation store](OPERATIONS.md#checking-the-revocation-store) (#108) |
+| Tenant filtering is the service's job | weft verifies and hands over `tenant_id`; a query without the filter leaks. A pattern and a test are in `examples/orders` | [SECURITY.md, Tenant isolation](SECURITY.md#tenant-isolation) (#109) |
+| No certificate revocation | a stolen certificate works until it expires; a stolen CA key is total. Runbook: short lifetimes, replace the CA | [OPERATIONS.md, A stolen certificate or CA key](OPERATIONS.md#a-stolen-certificate-or-ca-key) (#110) |
+| `ADMIN_PORT` has no authentication | `/metrics` and `/readyz` are readable by anything that reaches the port; restrict it with a network policy | [OPERATIONS.md, ADMIN_PORT and the network](OPERATIONS.md#admin_port-and-the-network) (#111) |
+| The audit trail is a log, not a tamper-evident store | events are emitted and tested; shipping them to a store the service cannot rewrite is the operator's | [SECURITY.md, Data handling](SECURITY.md#data-handling) |
 
 ## What the deployment provides
 

@@ -6,7 +6,40 @@
 |---|---|
 | `PORT` (8080) | HTTP API, plus `/healthz`; `/readyz` and `/metrics` too, except on the gateway |
 | `GRPC_PORT` (9090) | gRPC, only when the service registers gRPC services |
-| `ADMIN_PORT` (9100) | gateway only: `/healthz`, `/readyz`, `/metrics` (keep internal) |
+| `ADMIN_PORT` (9100) | gateway only: `/healthz`, `/readyz`, `/metrics`. **No authentication**: keep it internal and restrict who can reach it ([below](#admin_port-and-the-network)) |
+
+### `ADMIN_PORT` and the network
+
+`ADMIN_PORT` is not protected by weft. The gateway keeps `/readyz` and `/metrics` off its public
+listener, but anyone who can open a connection to port 9100 can read them: service and route names, error
+and request counts, and whether each backend is up. It serves no write operation. Every other service
+serves `/readyz` and `/metrics` on its own `PORT`, which is mutual TLS outside dev, so only the gateway
+has this exposure.
+
+Do not publish the port outside the cluster (no Service of type LoadBalancer or NodePort and no ingress
+route for it; in compose, no `ports:` entry for 9100) and admit only your monitoring system. A Kubernetes
+`NetworkPolicy` for the gateway pods, to adapt to your labels and your monitoring namespace (it is an
+example, not a tested manifest; reference manifests are tracked in #48):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-admin-port
+spec:
+  podSelector:
+    matchLabels: { app: gateway }          # your gateway pods
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{ port: 8080 }]              # PORT: the public listener, from the ingress/load balancer
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }   # where Prometheus runs
+      ports: [{ port: 9100 }]              # ADMIN_PORT: monitoring only
+```
+
+Check that your readiness and liveness probes still pass after you apply it: whether the kubelet's own
+traffic is subject to policy depends on your network plugin.
 
 ## Probes
 
@@ -105,10 +138,37 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
   out and the log shows "revocation store has no generation marker"
   ([SECURITY.md](SECURITY.md#revocation-store))
 - [ ] Gateway behind a TLS terminator (set `TRUSTED_PROXIES`) or with `PUBLIC_TLS_*`; `ADMIN_PORT` internal
+  and reachable only from monitoring: it has no authentication ([above](#admin_port-and-the-network))
+- [ ] The gateway's rate limit is per client address only: if users share addresses, raise
+  `RATE_LIMIT_PER_MIN`, and put per-route or per-user limits at the edge or in the service
+  ([gateway.md, G8](gateway.md))
+- [ ] Redis is monitored for evictions and the persistence and eviction settings are checked
+  ([below](#checking-the-revocation-store))
 - [ ] auth: `EMAIL_PROVIDER=resend` (+ key, from) and/or `SMS_PROVIDER=webhook` (+ https URL)
 - [ ] `CORS_ORIGINS` and `WS_ORIGINS` set to the real app origins
 - [ ] The startup log shows no "in-process stand-ins" warning (a production service without a bus driver does not start)
 - [ ] Run every service once with `-check-env`
+
+## Checking the revocation store
+
+weft detects a revocation store that lost *everything* (the generation marker). It cannot detect one that
+lost *some* markers while the generation marker survived: Redis evicting keys under memory pressure, or a
+replica that had not caught up being promoted. Redis reports neither as an error, so check and alert on
+it yourself:
+
+| Check | How | Must be |
+|---|---|---|
+| Eviction policy | `redis-cli CONFIG GET maxmemory-policy` (managed Redis often blocks `CONFIG`: read it from the provider's settings) | `noeviction` |
+| Persistence | `redis-cli INFO persistence` | `aof_enabled:1` |
+| Evictions | `redis-cli INFO stats`, field `evicted_keys` (redis_exporter: `redis_evicted_keys_total`). Alert on any increase | stays `0` |
+| Failover | promote a replica only when its replication offset has caught up with the primary's | |
+
+With `noeviction`, a full Redis refuses writes instead of dropping keys; weft then fails closed (503), which
+you will see in the readiness probe and the error rate. If `evicted_keys` is above zero, or a replica that
+was behind was promoted, assume some revoked tokens are valid again. To sign everyone out and close that
+gap at once, delete the generation marker: `redis-cli DEL jwt:store_generation`. Every token issued before
+that second is then refused ([SECURITY.md](SECURITY.md#revocation-store)); users sign in again. Otherwise
+the worst case is a revoked token valid until it expires (`ACCESS_TTL`, 15 minutes by default).
 
 ## Rotating keys
 
@@ -140,6 +200,47 @@ What the tests showed about each:
 - **Service certificates.** Certificates of the new CA before every service trusts it fail in both
   directions; a certificate of the removed CA is refused as client and as server.
   `kit/tlsx` `TestRunbookServiceCertificates`.
+
+## A stolen certificate or CA key
+
+weft trusts a certificate until it expires: it reads no revocation list (CRL or OCSP), and services read
+their certificate files only at start. So there is no "revoke this one certificate" switch. What to do
+depends on what was stolen. In both cases the CA replacement is the tested runbook
+([Service certificates](#rotating-keys), `kit/tlsx` `TestRunbookServiceCertificates`).
+
+**Prevent it: short lifetimes.** Issue service certificates that live for days, not years (as short as
+your renewal automation allows; avoid more than 90 days) and renew them with a rollout under the same CA.
+A stolen certificate is then useful to a thief only until it expires, and a stolen file without its private
+key is useless.
+
+**One service's certificate and key were stolen.** The thief can act as that service, and only as that
+service: internal routes name the services allowed to call them, so the damage is limited to the routes
+that name it (and to routes that name no one, which admit any service of the CA).
+1. Contain first: find how the key left and close it; restrict who can reach the services at the network
+   (a network policy or firewall) so the thief needs a foothold inside it.
+2. Replace that service's certificate with a new one from the same CA (a restart) so the service
+   itself is on a key the thief does not have.
+3. The stolen certificate still works until it expires. To cut it off before that, replace the CA:
+   issue every certificate from a new CA and remove the old one, as below. That is the only complete
+   cut-off weft offers; a partial one is to give the service a new name and change the services named in
+   `ServicesOnly(...)` (and `GATEWAY_IDENTITY`, for the gateway), which does not help routes that name no
+   one. That variant has no test.
+
+**The CA's private key was stolen.** The thief can mint a certificate for any service, including the
+gateway: treat every service as possibly impersonated.
+1. Create a new CA on a machine the thief never touched, and a new key that stays off the service hosts.
+2. Run the "changing the CA" steps from [Rotating keys](#rotating-keys), and do not stop in the middle:
+   while both CAs are in `TLS_CA_PATH` the thief's certificates are still accepted, so go from step 1 to
+   step 3 in one maintenance window.
+3. A forged auth certificate could have served a forged key set to services that fetch keys from `JWT_JWKS_URL`.
+   Restart those services after the CA change (they cache the key set for 10 minutes) and rotate
+   `JWT_SIGNING_KEYS` as described there, so a token signed with a key the thief supplied stops working.
+4. Review the logs and the audit events from before you noticed for calls to internal routes you
+   do not recognise, and decide whether anything the thief could reach (internal routes, the key set)
+   needs a further response.
+
+If you cannot restart everything quickly, shutting down the services and starting them again on the new
+CA only is simpler and faster than the overlap, at the price of an outage.
 
 ## Outage drills
 
