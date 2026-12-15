@@ -171,7 +171,7 @@ func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-tick.C:
 			if n.identity.Revoked(r.Context(), p) {
-				n.log.Info("stream ended: token revoked", slog.String("user_id", p.UserID))
+				n.log.Info("stream ended: token revoked", slog.String("user_id", clean(p.UserID)))
 				return
 			}
 		case msg, ok := <-c.send:
@@ -282,7 +282,7 @@ func (n *Notify) persist(r *http.Request, notif Notification, roles []Role, user
 		Roles: rs, Timestamp: notif.Timestamp, Params: notif.Params,
 	}
 	if err := n.store.InsertNotification(r.Context(), doc); err != nil {
-		n.log.Error("persisting notification failed", slog.String("notification", notif.ID), slog.String("error", err.Error()))
+		n.log.Error("persisting notification failed", slog.String("notification", clean(notif.ID)), slog.String("error", err.Error()))
 	}
 }
 

@@ -34,10 +34,9 @@ func validDeepLink(link string) bool {
 	if link == "" {
 		return true
 	}
-	if strings.Contains(link, "://") || strings.HasPrefix(link, "//") || strings.HasPrefix(strings.ToLower(link), "javascript:") {
-		return false
-	}
-	if !strings.HasPrefix(link, "/") {
+	// Only a path that starts with a single slash is a route: that refuses
+	// every URL scheme (javascript:, data:, vbscript:, https:) at once.
+	if strings.Contains(link, "://") || strings.HasPrefix(link, "//") || !strings.HasPrefix(link, "/") {
 		return false
 	}
 	dotted := func(id string) bool { return id == "." || id == ".." || strings.Contains(id, "..") }
@@ -280,7 +279,7 @@ func (a *Admin) fanOut(job *store.AdminNotificationSend, isTest bool, testUserID
 			Params: notif.Params, Timestamp: notif.Timestamp, CreatedAt: notif.Timestamp,
 		}
 		if err := a.store.InsertNotification(ctx, doc); err != nil {
-			a.log.Warn("persisting announcement failed", slog.String("user_id", uid), slog.String("error", err.Error()))
+			a.log.Warn("persisting announcement failed", slog.String("user_id", clean(uid)), slog.String("error", clean(err.Error())))
 		}
 		a.hub.Broadcast(notif)
 		sent++

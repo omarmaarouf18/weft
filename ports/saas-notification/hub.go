@@ -140,7 +140,7 @@ func (h *Hub) Broadcast(n Notification) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if err := h.ps.Publish(ctx, channel, data); err != nil {
 				h.log.Warn("publish notification failed; other instances miss it",
-					slog.String("channel", channel), slog.String("error", err.Error()))
+					slog.String("channel", clean(channel)), slog.String("error", clean(err.Error())))
 			}
 			cancel()
 		}
@@ -173,7 +173,7 @@ func (h *Hub) onMessage(channel string, msg []byte) {
 	// A publisher without the envelope: the bare notification.
 	var n Notification
 	if err := json.Unmarshal(msg, &n); err != nil {
-		h.log.Warn("unreadable notification on pub/sub", slog.String("channel", channel))
+		h.log.Warn("unreadable notification on pub/sub", slog.String("channel", clean(channel)))
 		return
 	}
 	h.deliverLocal(n)
@@ -195,7 +195,7 @@ func (h *Hub) deliverLocal(n Notification) {
 		select {
 		case c.send <- event:
 		default:
-			h.log.Warn("dropped notification for a slow client", slog.String("notification", n.ID))
+			h.log.Warn("dropped notification for a slow client", slog.String("notification", clean(n.ID)))
 		}
 	}
 }

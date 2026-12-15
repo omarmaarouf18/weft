@@ -526,7 +526,7 @@ func (s *MongoDB) ListByJobID(ctx context.Context, jobID string, limit int) ([]N
 		limit = 50
 	}
 	opts := options.Find().SetSort(bson.D{{Key: "timestamp", Value: 1}}).SetLimit(int64(limit))
-	cursor, err := s.notifications.Find(ctx, bson.M{"job_id": jobID}, opts)
+	cursor, err := s.notifications.Find(ctx, bson.M{"job_id": bson.M{"$eq": jobID}}, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +577,7 @@ func (s *MongoDB) GetAdminNotificationSendByIdempotencyKey(ctx context.Context, 
 		return nil, nil
 	}
 	var send AdminNotificationSend
-	err := s.adminSends.FindOne(ctx, bson.M{"idempotency_key": key}).Decode(&send)
+	err := s.adminSends.FindOne(ctx, bson.M{"idempotency_key": bson.M{"$eq": key}}).Decode(&send)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return nil, nil

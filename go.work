@@ -9,6 +9,7 @@ use (
 	./examples/orders
 	./kit
 	./ports/saas-chat
+	./ports/saas-gateway
 	./ports/saas-notification
 	./services
 	./tools/weft

@@ -76,7 +76,7 @@ func (p *Pusher) send(n Notification) {
 	for _, uid := range users {
 		targets, err := p.targets(ctx, uid)
 		if err != nil {
-			p.log.Warn("push: device tokens unavailable", slog.String("user_id", uid), slog.String("error", err.Error()))
+			p.log.Warn("push: device tokens unavailable", slog.String("user_id", clean(uid)), slog.String("error", err.Error()))
 			continue
 		}
 		for _, t := range targets {
@@ -87,10 +87,10 @@ func (p *Pusher) send(n Notification) {
 				// The token stays registered if this fails, and every
 				// following notification retries it.
 				if err := p.unregister(ctx, t.Token); err != nil {
-					p.log.Warn("push: stale token cleanup failed", slog.String("user_id", uid), slog.String("error", err.Error()))
+					p.log.Warn("push: stale token cleanup failed", slog.String("user_id", clean(uid)), slog.String("error", err.Error()))
 				}
 			case err != nil:
-				p.log.Warn("push failed", slog.String("user_id", uid), slog.String("error", err.Error()))
+				p.log.Warn("push failed", slog.String("user_id", clean(uid)), slog.String("error", err.Error()))
 			}
 		}
 	}

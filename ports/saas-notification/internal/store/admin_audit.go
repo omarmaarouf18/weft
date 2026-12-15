@@ -63,13 +63,13 @@ func (s *MongoDB) AppendAdminAudit(ctx context.Context, rec *AdminAuditRecord) e
 func (s *MongoDB) ListAdminAudit(ctx context.Context, f AdminAuditFilter, limit int64) ([]AdminAuditRecord, int64, error) {
 	filter := bson.M{}
 	if f.ActorID != "" {
-		filter["actor_id"] = f.ActorID
+		filter["actor_id"] = bson.M{"$eq": f.ActorID}
 	}
 	if f.Action != "" {
-		filter["action"] = f.Action
+		filter["action"] = bson.M{"$eq": f.Action}
 	}
 	if f.TargetID != "" {
-		filter["target_id"] = f.TargetID
+		filter["target_id"] = bson.M{"$eq": f.TargetID}
 	}
 	if f.From != nil || f.To != nil {
 		rng := bson.M{}

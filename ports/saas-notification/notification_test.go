@@ -709,7 +709,7 @@ func TestValidDeepLink(t *testing.T) {
 	for link, want := range map[string]bool{
 		"": true, "/orders/42": true, "/jobs/a.b:c": true, "/tickets": true, "/tickets/t-1": true,
 		"/plan": true, "/subscriptions": true, "/kyc": true,
-		"https://x.example": false, "//x.example": false, "javascript:alert(1)": false, "orders/1": false,
+		"https://x.example": false, "//x.example": false, "javascript:alert(1)": false, "data:text/html,x": false, "vbscript:x": false, "JaVaScRiPt:x": false, "orders/1": false,
 		"/orders/..": false, "/orders/a..b": false, "/tickets/..": false, "/admin": false, "/orders/": false,
 	} {
 		if got := validDeepLink(link); got != want {
@@ -785,5 +785,11 @@ func TestCallerCertificates(t *testing.T) {
 				t.Errorf("%s %s from %s: %d, want 403", rt.method, rt.path, caller, got)
 			}
 		}
+	}
+}
+
+func TestCleanRemovesLineBreaks(t *testing.T) {
+	if got := clean("a\r\nb\nc"); got != "abc" {
+		t.Errorf("clean = %q", got)
 	}
 }

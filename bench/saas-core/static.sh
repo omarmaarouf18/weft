@@ -29,7 +29,7 @@ mib() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1048576 }'; }
 # name | saas-core dir | main package | weft dir | weft main package ("-" when not rewritten yet)
 ROWS='
 chat|services/chat-service|./cmd|ports/saas-chat|.
-gateway|services/api-gateway|./cmd|services/gateway|.
+gateway|services/api-gateway|./cmd|ports/saas-gateway|.
 auth|services/auth-service|./cmd|services/auth|.
 notification|services/notification-service|./cmd|ports/saas-notification|.
 user|services/user-service|./cmd|-|-
@@ -59,5 +59,5 @@ echo "saas-core shared/infra (compile-time library, prod LOC): $(loc "$SAAS_CORE
 echo "weft kit (prod LOC):                                      $(loc "$WEFT/kit" prod)"
 echo
 echo "go: $(go version)  saas-core: $(git -C "$SAAS_CORE" rev-parse --short HEAD 2>/dev/null || echo '?')  weft: $(git -C "$WEFT" rev-parse --short HEAD)"
-echo "note: the weft gateway, auth and notification rows are the ready services, which are not feature-equivalent to the originals (see the plan); only chat is a like-for-like port today."
+echo "note: the weft auth row is the ready service, which is not feature-equivalent to the original (see the plan); chat, notification and gateway are like-for-like ports."
 } > "$OUT"
