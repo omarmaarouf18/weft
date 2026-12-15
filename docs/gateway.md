@@ -67,6 +67,22 @@ counted. The next request answers `429` with `Retry-After` in seconds and
 cannot be reached, or no driver provides one outside dev, every request answers `429` too (fail
 closed, [SECURITY.md](SECURITY.md)).
 
+*What the limit is, and is not.* It is one budget per client address, the same for every route. It does
+not know who the user is and has no limit of its own per route. Many users behind one address (an office
+or school NAT, a mobile carrier) share one budget, so one heavy user can use it up for the others; and
+one user who changes address gets a new budget. v1 documents this rather than adding per-user or
+per-route settings (they can be added later without breaking anyone). Where you need them:
+- **At the edge** (CDN, WAF or ingress in front of the gateway): per-route and per-session limits and
+  bot rules. This is the first choice for a login or search route that needs its own, lower budget.
+- **In the service**: a per-user limit keyed by the verified token's `user_id`, using the same shared
+  store as the gateway: `ratelimit.NewRateLimiter(s.Limits, limit, window, "orders:user")` and
+  `CheckAndRecord(claims.UserID)` in a handler after `auth.RequireUser` (it denies when the store is
+  down, as the gateway does).
+- Raise `RATE_LIMIT_PER_MIN` if your users sit behind shared addresses; set `0` only when an edge limiter
+  already does the job.
+auth keeps its own, stricter limits for code requests and code guesses (per address and per code), which
+do not depend on this setting.
+
 **G9. CORS.** An `Origin` in `CORS_ORIGINS` (compared without regard to case) gets
 `Access-Control-Allow-Origin` with that origin, `Vary: Origin` and
 `Access-Control-Expose-Headers: X-Request-ID, Retry-After`. Its preflight (`OPTIONS` with

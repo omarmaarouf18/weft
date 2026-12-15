@@ -104,6 +104,9 @@ read as "not revoked" and signed-out users would be signed in again.
   noeviction` (any eviction policy may drop a revocation marker under memory pressure), and a replica
   promoted only when it has caught up. If you cannot, treat the worst case as a revoked token valid
   until it expires (access tokens: 15 minutes by default, at most 24 hours) and shorten `ACCESS_TTL`.
+  weft does not check this for you: Redis can drop markers without any error, so the operator has to
+  watch for it. [OPERATIONS.md](OPERATIONS.md#checking-the-revocation-store) lists the setting to verify
+  and the counter to alert on.
 
 ## Transport
 
@@ -111,6 +114,11 @@ read as "not revoked" and signed-out users would be signed in again.
   outside dev.
 - The gateway is the only `PublicListener`: TLS with `PUBLIC_TLS_*` or plain behind a terminator. Its
   `/readyz` and `/metrics` are served only on the internal `ADMIN_PORT`.
+- **`ADMIN_PORT` has no authentication.** It is kept off the public listener, but anything that can
+  reach the port can read `/metrics` and `/readyz` (service names, route and error counts, readiness of
+  each backend). It serves no write operation. Restrict who can reach it with the network, not with
+  weft: a network policy or firewall that admits only your monitoring system
+  ([OPERATIONS.md](OPERATIONS.md#admin_port-and-the-network)).
 - HTTP servers bound header time (5 s), request time (`HTTP_READ_TIMEOUT`, 60 s), header size (64 KiB),
   and bodies (1 MiB; 10 MiB under configured upload prefixes).
 
@@ -145,6 +153,31 @@ read as "not revoked" and signed-out users would be signed in again.
 
   Every event carries `client_ip` where there is a client, and none carries a code, a token or an
   address (`services/auth` `TestSecurityEventsAreAudited`).
+
+## Tenant isolation
+
+A token carries an optional `tenant_id`, verified with the rest of the claims, and `auth.ClaimsFrom`
+hands it to the handler. **weft does not add a tenant filter to your queries**: a service that forgets
+the filter on one query lets a user of one tenant read another tenant's data. The pattern that makes
+that hard to do, shown in [`examples/orders`](../examples/orders/main.go):
+
+1. **The tenant comes only from the token.** Never from a path, query or body of a public route; a
+   caller can send any value there. (An internal service-to-service route has no end-user token, so the
+   calling service passes the tenant it acts for, and it is applied the same way.)
+2. **Every store method takes the tenant as an argument** (`get(ctx, tenant, id)`,
+   `insert(ctx, tenant, order)`), and the store puts it in the filter and stamps it on what it writes.
+   There is no method that reads one record without a tenant, so a handler cannot forget it, and a
+   reviewer checks the pattern by reading one interface.
+3. **Another tenant's record does not exist.** Answer 404, not 403, as for another user's record.
+4. **A token without a tenant is a tenant of its own** (the empty one), not "all of them". A
+   single-tenant deployment is the case where everyone has it. A service that must refuse such tokens
+   returns 403 in its `tenantOf`.
+5. **Test it with the same id in two tenants**, as `TestTenantIsolation` does: another tenant, the same
+   user id in another tenant, a tenant id smuggled in the body or query, and no tenant at all.
+
+Background work (events, jobs) has no token: put the tenant in the event and apply it the same way. A
+query that must span tenants (a report, a migration) belongs in a separate, clearly named function that
+only an operator role can reach.
 
 ## WebSockets
 
