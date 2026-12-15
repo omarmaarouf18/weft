@@ -15,7 +15,7 @@
 //	POST /auth/email-change/request, /auth/email-change/confirm
 //	POST /auth/kyb/upload, /auth/kye/upload; GET /auth/documents/view
 //	GET|POST /auth/kyb-kye/*, /auth/reviewer/*, /auth/accounts*      (reviewer-console certificate + reviewer token)
-//	GET  /auth/reviewer/verify                                       (chat-service or reviewer-console certificate + reviewer token)
+//	GET  /auth/reviewer/verify                                       (chat-service, user-service or reviewer-console certificate + reviewer token)
 //	GET  /internal/reviewer/verify                                   (api-gateway certificate + reviewer token)
 //	*    /auth/internal/*                                            (certificate of an INTERNAL_CALLERS service)
 //	GET  /admin/audit, /auth/admin/audit                             (reviewer-console certificate + reviewer token)

@@ -32,7 +32,7 @@ chat|services/chat-service|./cmd|ports/saas-chat|.
 gateway|services/api-gateway|./cmd|ports/saas-gateway|.
 auth|services/auth-service|./cmd|ports/saas-auth|.
 notification|services/notification-service|./cmd|ports/saas-notification|.
-user|services/user-service|./cmd|-|-
+user|services/user-service|./cmd|ports/saas-user|.
 '
 
 {
@@ -59,5 +59,5 @@ echo "saas-core shared/infra (compile-time library, prod LOC): $(loc "$SAAS_CORE
 echo "weft kit (prod LOC):                                      $(loc "$WEFT/kit" prod)"
 echo
 echo "go: $(go version)  saas-core: $(git -C "$SAAS_CORE" rev-parse --short HEAD 2>/dev/null || echo '?')  weft: $(git -C "$WEFT" rev-parse --short HEAD)"
-echo "note: chat, notification, gateway and auth are like-for-like ports (ports/*); user has not been rewritten yet."
+echo "note: chat, notification, gateway, auth and user are like-for-like ports (ports/*)."
 } > "$OUT"

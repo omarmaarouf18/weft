@@ -90,7 +90,7 @@ func TestServiceCertificatesIdentifyInternalCallers(t *testing.T) {
 		h(rec, req)
 		return rec
 	}
-	for _, name := range []string{CallerChat, CallerConsole} {
+	for _, name := range []string{CallerChat, CallerUser, CallerConsole} {
 		if rec := verify(a.VerifyReviewer, peerTLS(name)); rec.Code != http.StatusOK {
 			t.Fatalf("%s certificate: GET /auth/reviewer/verify = %d %s", name, rec.Code, rec.Body.String())
 		}

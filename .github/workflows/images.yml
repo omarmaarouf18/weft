@@ -63,6 +63,9 @@ jobs:
           # saas-core's auth-service rebuilt on weft (ghcr.io/<owner>/weft-saas-auth).
           # See docs/ports/saas-auth.md.
           - { name: saas-auth, pkg: ports/saas-auth, tags: nogrpc }
+          # saas-core's user-service rebuilt on weft (ghcr.io/<owner>/weft-saas-user).
+          # See docs/ports/saas-user.md.
+          - { name: saas-user, pkg: ports/saas-user, tags: nogrpc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

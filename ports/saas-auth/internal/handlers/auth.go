@@ -3100,7 +3100,7 @@ func (a *Auth) VerifyReviewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reviewer, err := a.authenticateReviewerFrom(r, append([]string{CallerChat}, a.reviewerCallers...)...)
+	reviewer, err := a.authenticateReviewerFrom(r, append([]string{CallerChat, CallerUser}, a.reviewerCallers...)...)
 	if err != nil {
 		writeReviewerAuthError(w, err)
 		return

@@ -87,7 +87,7 @@ kit/            the framework module (see README package table)
 drivers/        one module per backend: redis, mongo
 services/       gateway, auth, notification (one module, package main each)
 examples/       orders: complete reference service
-ports/          existing services rebuilt on weft (saas-chat, saas-notification, saas-gateway, saas-auth), with reports in docs/ports/
+ports/          existing services rebuilt on weft (saas-chat, saas-notification, saas-gateway, saas-auth, saas-user), with reports in docs/ports/
 tools/weft/     generator + templates
 deploy/         docker-compose for the local stack, .env.example
 scripts/        gate, stamps, commit, release, tool install, smoke test

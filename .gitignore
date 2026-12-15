@@ -17,6 +17,7 @@ dev-keys.env
 /ports/saas-notification/saas-notification
 /ports/saas-gateway/saas-gateway
 /ports/saas-auth/saas-auth
+/ports/saas-user/saas-user
 /tools/weft/weft
 
 # throwaway test certificates of the mTLS smoke stack (scripts/smoke-certs.sh)
