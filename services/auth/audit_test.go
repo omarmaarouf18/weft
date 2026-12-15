@@ -64,6 +64,12 @@ func TestSecurityEventsAreAudited(t *testing.T) {
 	if ev := last("otp_verify_failed"); ev.Detail != "email" || ev.ClientIP == "" {
 		t.Errorf("otp_verify_failed = %+v, want the channel and the client address", ev)
 	}
+	// The code is sent in the background. Wait for it and drop it, so the
+	// sign-in below reads the code it requests and not this stale one.
+	h.cap.code(t, "ivan@example.com")
+	h.cap.mu.Lock()
+	delete(h.cap.codes, "ivan@example.com")
+	h.cap.mu.Unlock()
 
 	// A sign-in.
 	_, refresh, uid := h.login("email", "ivan@example.com")
