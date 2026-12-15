@@ -46,7 +46,7 @@ services:
 
   gateway:
     <<: *service
-    build: { context: .., args: { PKG: services/gateway } }
+    build: { context: .., args: { PKG: services/gateway, GOTAGS: nogrpc } }
     ports: ["8080:8080"]
     environment:
       <<: *env
@@ -57,7 +57,7 @@ services:
 
   auth:
     <<: *service
-    build: { context: .., args: { PKG: services/auth } }
+    build: { context: .., args: { PKG: services/auth, GOTAGS: nogrpc } }
     environment:
       <<: *env
       EMAIL_PROVIDER: log
@@ -68,11 +68,11 @@ services:
 
   notification:
     <<: *service
-    build: { context: .., args: { PKG: services/notification } }
+    build: { context: .., args: { PKG: services/notification, GOTAGS: nogrpc } }
 
   orders:
     <<: *service
-    build: { context: .., args: { PKG: examples/orders } }
+    build: { context: .., args: { PKG: examples/orders, GOTAGS: nogrpc } }
 
   # weft:services
 

@@ -41,6 +41,24 @@ spec:
 Check that your readiness and liveness probes still pass after you apply it: whether the kubelet's own
 traffic is subject to policy depends on your network plugin.
 
+## Smaller binaries without gRPC
+
+`kit/service` links gRPC and protobuf into every service, because `Service.GRPC` and `Service.Dial` are
+part of its API. A service that does not serve or call gRPC can leave them out with the build tag
+`nogrpc`:
+
+```sh
+go build -tags nogrpc ./...
+docker build --build-arg PKG=services/auth --build-arg GOTAGS=nogrpc -t auth .
+```
+
+For the saas-chat port this takes the binary from 29.6 MiB to about 16.5 MiB and removes 117 packages
+from the build (`go build -trimpath -ldflags="-s -w"`, linux/amd64, measured on the same tree). Nothing else
+changes at run time. In a build with the tag, `Service.GRPC` and `Service.Dial` do not exist, so a service
+that uses them fails to compile, and `Service.GRPCAddr` returns `""`. Without the tag nothing changes.
+The images the weft repository publishes (`gateway`, `auth`, `notification`, `saas-chat`) and the
+compose stack are built with it, because none of them uses gRPC.
+
 ## Probes
 
 - Liveness: `GET /healthz` (or `/app -healthcheck` inside the container).

@@ -48,12 +48,12 @@ jobs:
       fail-fast: false
       matrix:
         service:
-          - { name: gateway, pkg: services/gateway }
-          - { name: auth, pkg: services/auth }
-          - { name: notification, pkg: services/notification }
+          - { name: gateway, pkg: services/gateway, tags: nogrpc }
+          - { name: auth, pkg: services/auth, tags: nogrpc }
+          - { name: notification, pkg: services/notification, tags: nogrpc }
           # saas-core's chat-service rebuilt on weft, for saas-core's production
           # compose (ghcr.io/<owner>/weft-saas-chat). See docs/ports/saas-chat.md.
-          - { name: saas-chat, pkg: ports/saas-chat }
+          - { name: saas-chat, pkg: ports/saas-chat, tags: nogrpc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,7 +143,9 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          build-args: PKG=${{ matrix.service.pkg }}
+          build-args: |
+            PKG=${{ matrix.service.pkg }}
+            GOTAGS=${{ matrix.service.tags }}
           push: true
           tags: ${{ steps.meta_beta.outputs.tags }}${{ steps.meta_prerelease.outputs.tags }}${{ steps.meta_stable.outputs.tags }}${{ steps.meta_main.outputs.tags }}
           labels: ${{ steps.meta_beta.outputs.labels }}${{ steps.meta_prerelease.outputs.labels }}${{ steps.meta_stable.outputs.labels }}${{ steps.meta_main.outputs.labels }}

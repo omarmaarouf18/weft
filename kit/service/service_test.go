@@ -14,9 +14,6 @@ import (
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
-	"google.golang.org/grpc/health/grpc_health_v1"
-
-	"github.com/omarmaarouf18/weft/kit/grpcx"
 )
 
 // local turns a wildcard listen address into a loopback one.
@@ -179,24 +176,6 @@ func TestRemovedAuthSettingsAreRefused(t *testing.T) {
 	}
 	if _, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", "JWT_SECRET_FILE": path})), WithRegistry(obs.NewRegistry())); err == nil || !strings.Contains(err.Error(), "JWT_SECRET was removed") {
 		t.Fatalf("JWT_SECRET_FILE set: %v", err)
-	}
-}
-
-func TestGRPCServerStartsWhenUsed(t *testing.T) {
-	s := newTestService(t, map[string]string{})
-	s.GRPC()
-	if err := s.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Shutdown(context.Background())
-	conn, err := grpcx.Dial(local(s.GRPCAddr()), grpcx.ClientOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	res, err := grpc_health_v1.NewHealthClient(conn).Check(context.Background(), &grpc_health_v1.HealthCheckRequest{})
-	if err != nil || res.Status != grpc_health_v1.HealthCheckResponse_SERVING {
-		t.Fatalf("health: %v %v", res, err)
 	}
 }
 

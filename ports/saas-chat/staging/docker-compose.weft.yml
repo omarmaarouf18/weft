@@ -11,6 +11,7 @@ services:
       dockerfile: Dockerfile
       args:
         PKG: ports/saas-chat
+        GOTAGS: nogrpc
     image: weft-saas-chat:staging
     container_name: staging-weft-chat-service
     volumes: !override
