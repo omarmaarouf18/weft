@@ -45,8 +45,10 @@ Notes:
   Consumers that use only `kit` do not receive go-redis, the Mongo driver or the OTel SDK
   (ADR 0005).
 - `tools/weft` has no third-party dependencies.
-- Applications in this repo (`services`, `examples/orders`, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`) also depend directly on
-  `mongo-driver/v2` and, for tests or the notification hub, `gorilla/websocket`. They are not
+- Applications in this repo (`services`, `examples/orders`, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth`) also depend directly on
+  `mongo-driver/v2` and, for tests or the notification hub, `gorilla/websocket`. `ports/saas-auth` also
+  imports `golang-jwt/jwt/v5` and `golang.org/x/crypto/bcrypt` in its tests only (to forge expired
+  tokens and to seed password hashes); both are already pinned above. They are not
   imported by consumers, so they are not part of the v1 API, but they share the pins above.
 
 ## Exception: gorilla/websocket pseudo-version
@@ -111,7 +113,7 @@ weft: `google.golang.org/genproto/googleapis/rpc` (grpc), and, for the Mongo dri
 ## How dependencies are maintained
 
 - **Dependabot** (`.github/dependabot.yml`) opens weekly grouped minor and patch PRs against `dev`
-  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers, `ports/saas-chat`, `ports/saas-notification` and `ports/saas-gateway`.
+  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway` and `ports/saas-auth`.
   (The drivers and the port were missing before this review, so the modules consumers import beside
   the kit received no automatic bumps or security PRs.)
 - **govulncheck** runs on every module in the gate (`make check`) and in CI; only findings reachable

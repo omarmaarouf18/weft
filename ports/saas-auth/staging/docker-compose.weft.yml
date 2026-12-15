@@ -1,0 +1,64 @@
+# Overlay for saas-core's staging stack: swaps the original auth-service for
+# the weft port (ports/saas-auth) and keeps everything else real (gateway,
+# user, chat, notification, console, Mongo, Redis, Caddy, mTLS). Combine it
+# with the other port overlays to run several ports at once:
+#
+#   OVERLAYS="$WEFT_DIR/ports/saas-auth/staging/docker-compose.weft.yml $WEFT_DIR/ports/saas-gateway/staging/docker-compose.weft.yml"
+#
+# WEFT_DIR is the weft checkout to build from (absolute path).
+# Needs Docker Compose >= 2.24.4 for the !override tags.
+#
+# Tokens: the port signs Ed25519 only (JWT_SIGNING_KEYS, which the base file
+# already passes). Every other service must verify with JWT_PUBLIC_KEYS (the
+# base file passes it to them) or, once they run on weft, JWT_JWKS_URL
+# pointing at https://auth-service:<port>/internal/jwks.
+services:
+  auth-service:
+    build: !override
+      context: ${WEFT_DIR:?set WEFT_DIR to the weft checkout}
+      dockerfile: Dockerfile
+      args:
+        PKG: ports/saas-auth
+        GOTAGS: nogrpc
+    image: weft-saas-auth:staging
+    container_name: staging-weft-auth-service
+    volumes: !override
+      # /certs, not /app/certs: in the weft image /app is the binary itself.
+      - ../certs/ca.crt:/certs/ca.crt:ro
+      - ../certs/auth-service.crt:/certs/auth-service.crt:ro
+      - ../certs/auth-service.key:/certs/auth-service.key:ro
+      # The encrypted documents keep their format, so the volume is shared
+      # with the original service.
+      - staging_documents_data:/data/documents
+    environment:
+      # The original read AUTH_MONGO_DATABASE; the kit reads MONGO_DATABASE.
+      # Same database, so users, reviewers and the audit trail stay.
+      MONGO_DATABASE: ${AUTH_MONGO_DATABASE:-auth_db}
+      STORAGE_BASE_DIR: /data/documents
+      # The kit refuses to start while the removed shared secrets are set, and
+      # the base file passes them to the old service. Blank them here: callers
+      # are identified by their mTLS certificates instead.
+      GATEWAY_SECRET: ""
+      INTERNAL_SERVICE_TOKEN: ""
+      JWT_SECRET: ""
+      # Not read by the port (tokens are Ed25519 only, verified with the
+      # services' own keys).
+      JWT_PUBLIC_KEYS: ""
+      JWT_ACCEPT_HS256: ""
+      # Migration shim, needed only while user-service is still the original:
+      # it checks X-Internal-Token on the calls auth makes to it. Remove it
+      # once user-service runs on weft.
+      LEGACY_INTERNAL_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      # saas-core's gateway certificate is named api-gateway, not the kit's
+      # default "gateway": only that certificate is believed about the
+      # client address, and it can never reach /auth/internal or the
+      # reviewer routes.
+      GATEWAY_IDENTITY: api-gateway
+      TLS_CERT_PATH: /certs/auth-service.crt
+      TLS_KEY_PATH: /certs/auth-service.key
+      TLS_CA_PATH: /certs/ca.crt
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

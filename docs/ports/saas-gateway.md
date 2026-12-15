@@ -85,6 +85,9 @@ backends) is not replaced (see below).
   `INTERNAL_SERVICE_TOKEN`, so the port reads them under other names, both off by default:
   `LEGACY_GATEWAY_SECRET` (sent to the backends) and `LEGACY_INTERNAL_TOKEN` (sent to auth-service
   on reviewer verification). Remove them when the backends are ported ([#143](https://github.com/omarmaarouf18/weft/issues/143)).
+- Reviewer verification goes to `/internal/reviewer/verify` (the weft auth port, which accepts the
+  gateway certificate there only). While `LEGACY_INTERNAL_TOKEN` is set the gateway uses the original
+  `/auth/reviewer/verify` with the token instead, because the original auth-service has no such path.
 - Blank `GATEWAY_SECRET`, `INTERNAL_SERVICE_TOKEN` and `JWT_SECRET` for the port itself (the kit stops
   at startup if they are set).
 - Certificates: `GATEWAY_IDENTITY=api-gateway`; `TLS_CERT_PATH`/`TLS_KEY_PATH`/`TLS_CA_PATH` are the

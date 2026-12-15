@@ -155,7 +155,7 @@ bash "$REPO_COPY/scripts/check-versions.sh" >/dev/null
 for m in "${!floor_before[@]}"; do
 	assert_eq "$(gofloor "$REPO_COPY/$m/go.mod")" "${floor_before[$m]}" "$m go directive preserved"
 done
-for m in kit drivers/redis drivers/mongo drivers/otlp services tools/weft examples/orders ports/saas-chat ports/saas-notification ports/saas-gateway; do
+for m in kit drivers/redis drivers/mongo drivers/otlp services tools/weft examples/orders ports/saas-chat ports/saas-notification ports/saas-gateway ports/saas-auth; do
 	assert_eq "$(awk '/^toolchain / {print $2; exit}' "$REPO_COPY/$m/go.mod")" "go$V_APPLY" "$m toolchain updated"
 done
 assert_eq "$(awk '/^toolchain / {print $2; exit}' "$REPO_COPY/go.work")" "go$V_APPLY" "go.work toolchain updated"

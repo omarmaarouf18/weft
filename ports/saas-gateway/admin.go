@@ -153,7 +153,16 @@ func reviewerClientIP(r *http.Request) string {
 // verifyReviewer asks auth-service whether token is a live reviewer session.
 // It answers the request itself when it is not.
 func (a *Admin) verifyReviewer(w http.ResponseWriter, r *http.Request, token, clientIP string) (id string, ok bool) {
-	req, err := a.auth.NewRequest(r.Context(), http.MethodGet, "/auth/reviewer/verify", nil)
+	// auth-service on weft serves the gateway on a path outside /auth/, which
+	// no client request reaches (the gateway also forwards public traffic with
+	// the same certificate). The original auth-service has only
+	// /auth/reviewer/verify and wants the shared token: that is what
+	// LEGACY_INTERNAL_TOKEN means.
+	path := "/internal/reviewer/verify"
+	if a.legacyInternal != "" {
+		path = "/auth/reviewer/verify"
+	}
+	req, err := a.auth.NewRequest(r.Context(), http.MethodGet, path, nil)
 	if err != nil {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to create reviewer auth request", err)
 		return "", false

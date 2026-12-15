@@ -8,6 +8,7 @@ use (
 	./drivers/redis
 	./examples/orders
 	./kit
+	./ports/saas-auth
 	./ports/saas-chat
 	./ports/saas-gateway
 	./ports/saas-notification

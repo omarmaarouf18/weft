@@ -80,7 +80,7 @@ func (b *backend) count() int {
 func authBackend(t *testing.T) *backend {
 	b := newBackend(t)
 	b.handler = func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/auth/reviewer/verify" {
+		if r.URL.Path == "/auth/reviewer/verify" || r.URL.Path == "/internal/reviewer/verify" {
 			if r.Header.Get("X-Reviewer-Token") != reviewerTok {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -609,7 +609,7 @@ func TestReviewerVersion(t *testing.T) {
 	}
 	// The reviewer's address, not a forwarded one, goes to auth-service.
 	v := e.auth.last(t)
-	if v.Path != "/auth/reviewer/verify" || v.Header.Get("X-Console-Client-IP") != "198.51.100.20" || v.Header.Get("X-Reviewer-Token") != reviewerTok {
+	if v.Path != "/internal/reviewer/verify" || v.Header.Get("X-Console-Client-IP") != "198.51.100.20" || v.Header.Get("X-Reviewer-Token") != reviewerTok {
 		t.Errorf("verification request: %s %v", v.Path, v.Header)
 	}
 	if v.Header.Get("X-Internal-Token") != "" || v.Header.Get("X-Forwarded-For") != "" {
@@ -695,8 +695,13 @@ func TestLegacyInternalTokenShim(t *testing.T) {
 	const tok = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	e := newEnv(t, map[string]string{"LEGACY_INTERNAL_TOKEN": tok})
 	e.do("GET", "/admin/version", nil, "X-Reviewer-Token: "+reviewerTok)
-	if v := e.auth.last(t).Header.Get("X-Internal-Token"); v != tok {
+	last := e.auth.last(t)
+	if v := last.Header.Get("X-Internal-Token"); v != tok {
 		t.Errorf("X-Internal-Token = %q", v)
+	}
+	// The original auth-service has no /internal/reviewer/verify.
+	if last.Path != "/auth/reviewer/verify" {
+		t.Errorf("verification path = %q, want /auth/reviewer/verify while the legacy token is set", last.Path)
 	}
 }
 
