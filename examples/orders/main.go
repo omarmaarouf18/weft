@@ -195,7 +195,10 @@ func (m *mongoStore) insert(ctx context.Context, t tenantID, o *Order) error {
 
 func (m *mongoStore) get(ctx context.Context, t tenantID, id string) (Order, error) {
 	var o Order
-	err := m.c.FindOne(ctx, bson.M{"_id": id, "tenant_id": string(t)}).Decode(&o)
+	// $eq makes both values literals to compare with, never query operators,
+	// whatever a caller put in the path or the tenant_id query parameter.
+	filter := bson.M{"_id": bson.M{"$eq": id}, "tenant_id": bson.M{"$eq": string(t)}}
+	err := m.c.FindOne(ctx, filter).Decode(&o)
 	if errors.Is(err, gomongo.ErrNoDocuments) {
 		return o, errNotFound
 	}
