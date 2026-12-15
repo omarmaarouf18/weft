@@ -67,8 +67,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   must move to certificates.
 
 **A smaller public API before the v1 freeze**
-- `kit/textguard` is removed: its word list is specific to one application's app-store rules and
-  moves to saas-core. Nothing in weft imported it.
+- `kit/textguard` is removed: its word list is specific to one application's app-store rules
+  (payment wording in student-visible text). Nothing in weft imported it, and it is not in any
+  v1 module. It stays in the git history before `be68bf6` for an application that wants it.
 - `kit/secrets` is now `kit/internal/secrets`. Use `config.Env.Secret` and
   `config.Env.OptionalSecret`, which apply the same rule; `secrets.MinSecretBytes` and `secrets.Check`
   are no longer importable.
