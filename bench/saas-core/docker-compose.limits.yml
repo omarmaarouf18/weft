@@ -1,0 +1,31 @@
+# Production's per-container limits (infrastructure/deploy/docker-compose.prod.yml), applied to the
+# staging stack for BOTH runs, so memory is measured under the same ceiling the VM really has and
+# an out-of-memory kill shows up as a failure instead of being hidden by an unlimited container.
+#
+# Use as the LAST -f file so it wins over the weft overlay. cpus comes from BENCH_CPUS (default 1).
+services:
+  api-gateway:
+    mem_limit: 32m
+    cpus: ${BENCH_CPUS:-1}
+    environment: { GOMEMLIMIT: 25MiB }
+  chat-service:
+    mem_limit: 56m
+    cpus: ${BENCH_CPUS:-1}
+    environment: { GOMEMLIMIT: 45MiB }
+  auth-service:
+    mem_limit: 56m
+    cpus: ${BENCH_CPUS:-1}
+    environment: { GOMEMLIMIT: 45MiB }
+  user-service:
+    mem_limit: 48m
+    cpus: ${BENCH_CPUS:-1}
+    environment: { GOMEMLIMIT: 38MiB }
+  notification-service:
+    mem_limit: 32m
+    cpus: ${BENCH_CPUS:-1}
+    environment: { GOMEMLIMIT: 25MiB }
+  mongo:
+    mem_limit: 400m
+    command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
+  redis:
+    mem_limit: 48m
