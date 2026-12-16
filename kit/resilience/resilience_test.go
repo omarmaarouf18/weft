@@ -1,6 +1,7 @@
 package resilience
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"github.com/sony/gobreaker/v2"
 )
 
-func TestResilienceClient_RetryIdempotent(t *testing.T) {
+func TestClient_RetryIdempotent(t *testing.T) {
 	var attempts int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&attempts, 1)
@@ -56,7 +57,7 @@ func TestResilienceClient_RetryIdempotent(t *testing.T) {
 	}
 }
 
-func TestResilienceClient_CircuitBreakerTripAndRecover(t *testing.T) {
+func TestClient_CircuitBreakerTripAndRecover(t *testing.T) {
 	var failMode int32 = 1 // 1 for fail, 0 for succeed
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.LoadInt32(&failMode) == 1 {
@@ -112,7 +113,7 @@ func TestResilienceClient_CircuitBreakerTripAndRecover(t *testing.T) {
 	resp2.Body.Close()
 }
 
-func TestResilienceClient_AuthorizationFailClosed(t *testing.T) {
+func TestClient_AuthorizationFailClosed(t *testing.T) {
 	// Tripped breaker on authorization-lookup must result in access denied
 	client := NewClient(http.DefaultClient, "test-auth-fail-closed", 0, 50*time.Millisecond)
 	// Trip breaker immediately
@@ -185,7 +186,7 @@ func (tr *trackingRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	}, nil
 }
 
-func TestResilienceClient_ConnectionLeak(t *testing.T) {
+func TestClient_ConnectionLeak(t *testing.T) {
 	tr := &trackingRoundTripper{}
 	httpClient := &http.Client{Transport: tr}
 	client := NewClient(httpClient, "test-connection-leak", 2, 50*time.Millisecond)
@@ -216,7 +217,7 @@ func TestResilienceClient_ConnectionLeak(t *testing.T) {
 	}
 }
 
-func TestResilienceClient_ExtraCoverage(t *testing.T) {
+func TestClient_ExtraCoverage(t *testing.T) {
 	// 1. Retry behavior on transient failures
 	t.Run("TransientFailuresRetryAndSuccess", func(t *testing.T) {
 		var attempts int32
@@ -315,29 +316,7 @@ func TestResilienceClient_ExtraCoverage(t *testing.T) {
 	})
 }
 
-func TestGetBreakerStats(t *testing.T) {
-	cbSettings := gobreaker.Settings{
-		Name: "test-breaker-stats-service",
-	}
-	cb := gobreaker.NewCircuitBreaker[*http.Response](cbSettings)
-	RegisterBreaker("test-breaker-stats-service", cb)
-
-	stats := GetBreakerStats()
-	found := false
-	for _, s := range stats {
-		if s.Name == "test-breaker-stats-service" {
-			found = true
-			if s.State != "closed" {
-				t.Errorf("Expected state 'closed', got %q", s.State)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("GetBreakerStats did not return registered breaker 'test-breaker-stats-service'")
-	}
-}
-
-func TestResilienceRoundTripper(t *testing.T) {
+func TestRoundTripper(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -358,7 +337,7 @@ func TestResilienceRoundTripper(t *testing.T) {
 	}
 }
 
-func TestResilienceRoundTripper_StreamingResponseSurvivesBodyRead(t *testing.T) {
+func TestRoundTripper_StreamingResponseSurvivesBodyRead(t *testing.T) {
 	// Regression guard: the per-attempt timeout context must NOT be cancelled
 	// when the breaker closure returns. Streamed responses (SSE) must remain
 	// readable for their full lifetime, bounded only by the caller's request
@@ -396,7 +375,7 @@ func TestResilienceRoundTripper_StreamingResponseSurvivesBodyRead(t *testing.T) 
 	}
 }
 
-func TestResilienceClient_StreamingResponseBodyReadable(t *testing.T) {
+func TestClient_StreamingResponseBodyReadable(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)
@@ -443,7 +422,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func TestResilienceRoundTripper_SwitchingProtocolsPreserved(t *testing.T) {
+func TestRoundTripper_SwitchingProtocolsPreserved(t *testing.T) {
 	dummyBody := &dummyReadWriteCloser{ReadCloser: io.NopCloser(strings.NewReader("websocket stream"))}
 	mockRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -467,5 +446,137 @@ func TestResilienceRoundTripper_SwitchingProtocolsPreserved(t *testing.T) {
 	}
 	if _, ok := resp.Body.(io.ReadWriteCloser); !ok {
 		t.Errorf("expected resp.Body to implement io.ReadWriteCloser for WebSocket upgrades, got %T", resp.Body)
+	}
+}
+
+func fastRoundTripper(rt *RoundTripper) *RoundTripper {
+	rt.initialBackoff = time.Millisecond
+	rt.maxBackoff = 2 * time.Millisecond
+	return rt
+}
+
+func TestRoundTripper_FinalUpstream5xxIsAnErrorWithoutAResponse(t *testing.T) {
+	var attempts int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts.Close()
+
+	rt := fastRoundTripper(NewRoundTripper(http.DefaultTransport, "rt-5xx-error", 2, time.Second))
+	req, _ := http.NewRequest("GET", ts.URL, nil)
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatal("an http.RoundTripper that fails must not also return a response")
+	}
+	var up *UpstreamStatusError
+	if !errors.As(err, &up) || up.Status != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want an UpstreamStatusError 503", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 3 {
+		t.Fatalf("attempts = %d, want 3 (1 + 2 retries)", got)
+	}
+}
+
+func TestRoundTripper_Upstream5xxPassthroughKeepsStatusHeadersAndBody(t *testing.T) {
+	var attempts int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.Header().Set("X-Upstream", "yes")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"photo_storage_unavailable"}`))
+	}))
+	defer ts.Close()
+
+	rt := fastRoundTripper(NewRoundTripper(http.DefaultTransport, "rt-passthrough", 2, time.Second, WithUpstream5xxPassthrough()))
+	req, _ := http.NewRequest("GET", ts.URL, nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("passthrough must not return an error: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("X-Upstream") != "yes" || string(body) != `{"error":"photo_storage_unavailable"}` {
+		t.Fatalf("got %d %q %v, want the upstream answer unchanged", resp.StatusCode, body, resp.Header)
+	}
+	// The retry policy is unchanged and the breaker counted every 5xx.
+	if got := atomic.LoadInt32(&attempts); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+	if st := rt.Stats(); st.Failures != 3 {
+		t.Fatalf("breaker failures = %d, want 3", st.Failures)
+	}
+}
+
+func TestRoundTripper_PostIsNeverRetried(t *testing.T) {
+	var attempts int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	rt := fastRoundTripper(NewRoundTripper(http.DefaultTransport, "rt-post", 2, time.Second, WithUpstream5xxPassthrough()))
+	req, _ := http.NewRequest("POST", ts.URL, strings.NewReader("x"))
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Fatalf("attempts = %d, want 1", got)
+	}
+}
+
+func TestRoundTripper_BreakerOpensAndShedsLoad(t *testing.T) {
+	var attempts int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer ts.Close()
+	rt := fastRoundTripper(NewRoundTripper(http.DefaultTransport, "rt-breaker", 0, time.Second, WithUpstream5xxPassthrough()))
+	for i := 0; i < 5; i++ {
+		req, _ := http.NewRequest("POST", ts.URL, strings.NewReader("x"))
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		resp.Body.Close()
+	}
+	if st := rt.Stats(); st.State != "open" || st.Name != "rt-breaker" {
+		t.Fatalf("stats = %+v, want open after 5 consecutive failures", st)
+	}
+	before := atomic.LoadInt32(&attempts)
+	req, _ := http.NewRequest("GET", ts.URL, nil)
+	resp, err := rt.RoundTrip(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("an open breaker must refuse the call")
+	}
+	if !errors.Is(err, gobreaker.ErrOpenState) {
+		t.Fatalf("err = %v, want the open-state error", err)
+	}
+	if atomic.LoadInt32(&attempts) != before {
+		t.Fatal("an open breaker must not reach the backend")
+	}
+}
+
+func TestStatsAreKeptPerInstance(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	a := NewRoundTripper(http.DefaultTransport, "same-name", 0, time.Second)
+	b := NewRoundTripper(http.DefaultTransport, "same-name", 0, time.Second)
+	req, _ := http.NewRequest("GET", ok.URL, nil)
+	resp, err := a.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if a.Stats().Successes != 1 || b.Stats().Successes != 0 {
+		t.Fatalf("a = %+v, b = %+v: two breakers with one name must not share counts", a.Stats(), b.Stats())
+	}
+	if s := a.Stats(); s.State != "closed" {
+		t.Fatalf("state = %q, want closed", s.State)
 	}
 }

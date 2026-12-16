@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
@@ -49,9 +50,26 @@ import (
 func main() {
 	db := mongo.New(mongo.Required())
 	service.Main("api-gateway", func(s *service.Service) error { return setup(s, db.Database()) },
-		service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"),
-		// Redis only shares the rate limits between instances.
-		service.With(redis.New(redis.Required(), redis.Provide(redis.CapLimits)), db))
+		append(serviceOptions(),
+			// Redis only shares the rate limits between instances.
+			service.With(redis.New(redis.Required(), redis.Provide(redis.CapLimits)), db))...)
+}
+
+// internalServerName is the name saas-net callers (the reviewer console,
+// auth-service) dial: https://api-gateway:<port>. A client that asks for it
+// gets the internal certificate, signed by the internal CA, so it can verify
+// the gateway's admin routes; everyone else, Caddy's edge hop included, gets
+// the external certificate.
+const internalServerName = "api-gateway"
+
+// serviceOptions is how the kit is told what kind of service this is.
+func serviceOptions() []service.Option {
+	return []service.Option{
+		service.PublicListener(), service.WithInternalIdentity(internalServerName),
+		service.WithoutBus(), service.WithBodyLimit(bodyLimit),
+		// -check-env validates the gateway's own variables too.
+		service.WithConfigCheck(func(env *config.Env, cfg service.Config) { loadSettings(env, cfg.Dev) }),
+	}
 }
 
 // Certificate names of the saas-core services that call the gateway's own
@@ -61,22 +79,40 @@ const (
 	callerConsole     = "reviewer-console"
 )
 
-func setup(s *service.Service, db *gomongo.Database) error {
-	env := s.Env
-	routes := loadRoutes(env, s.Config.Dev)
-	origins := loadOrigins(env, s.Config.Dev)
-	trusted, err := parseTrustedProxies(env.List("TRUSTED_PROXY_IPS", "127.0.0.1", "::1"))
+// settings are the gateway's own variables.
+type settings struct {
+	routes                       []Route
+	origins                      originPolicy
+	trusted                      trustedProxies
+	adminToken                   string
+	legacySecret, legacyInternal string
+	ttl                          time.Duration
+}
+
+// loadSettings reads and checks the gateway's own variables. It connects to
+// nothing, so -check-env runs it too (service.WithConfigCheck) and setup runs
+// the same code: what the pre-flight accepts is what start-up accepts.
+func loadSettings(env *config.Env, dev bool) settings {
+	var st settings
+	st.routes = loadRoutes(env, dev)
+	st.origins = loadOrigins(env, dev)
+	var err error
+	st.trusted, err = parseTrustedProxies(env.List("TRUSTED_PROXY_IPS", "127.0.0.1", "::1"))
 	env.Check(err)
-	adminToken := env.Secret("ADMIN_API_TOKEN")
-	legacySecret := env.OptionalSecret("LEGACY_GATEWAY_SECRET")
-	legacyInternal := env.OptionalSecret("LEGACY_INTERNAL_TOKEN")
-	ttl := env.Duration("VERSION_CACHE_TTL", 5*time.Second)
-	if err := env.Err(); err != nil {
+	st.adminToken = env.Secret("ADMIN_API_TOKEN")
+	st.legacySecret = env.OptionalSecret("LEGACY_GATEWAY_SECRET")
+	st.legacyInternal = env.OptionalSecret("LEGACY_INTERNAL_TOKEN")
+	st.ttl = env.Duration("VERSION_CACHE_TTL", 5*time.Second)
+	return st
+}
+
+func setup(s *service.Service, db *gomongo.Database) error {
+	st := loadSettings(s.Env, s.Config.Dev)
+	if err := s.Env.Err(); err != nil {
 		return err
 	}
-	if err := listenerTLS(s); err != nil {
-		return err
-	}
+	routes, origins, trusted := st.routes, st.origins, st.trusted
+	adminToken, legacySecret, legacyInternal, ttl := st.adminToken, st.legacySecret, st.legacyInternal, st.ttl
 
 	versions, audit, err := openStores(s, db, ttl)
 	if err != nil {
@@ -99,14 +135,14 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		trusted: trusted, adminToken: adminToken, legacyInternal: legacyInternal,
 	}
 
-	// Outermost first: CORS answers preflights before anything is counted,
-	// the body limit applies to everything behind it, and the version gate
-	// runs after the rate limit so a refused client still counts.
-	s.Use(g.CORS(), BodyLimit(), g.RateLimit(), VersionGate(versions))
+	// Outermost first: CORS answers preflights before anything is counted, and
+	// the version gate runs after the rate limit so a refused client still
+	// counts. (The body limit is the kit's, see serviceOptions.)
+	s.Use(g.CORS(), g.RateLimit(), VersionGate(versions))
 
 	s.HandleFunc("/health", Health)
 	// Any service of the internal CA except this gateway itself.
-	s.Handle("/health/internal", s.ServicesOnly()(http.HandlerFunc(HealthInternal)))
+	s.Handle("/health/internal", s.ServicesOnly()(http.HandlerFunc(g.HealthInternal)))
 	s.HandleFunc("/api/v1/admin/version-config", admin.VersionConfig)
 	s.Handle("/admin/version", s.ServicesOnly(callerConsole)(http.HandlerFunc(admin.ReviewerVersion)))
 	s.Handle("/admin/internal/audit", s.ServicesOnly(callerAuthService)(http.HandlerFunc(admin.AuditList)))

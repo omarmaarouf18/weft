@@ -101,8 +101,8 @@ func TestListenerServesTwoIdentities(t *testing.T) {
 		"TLS_CA_PATH":          writeFile(t, dir, "ca.crt", internalCA.pem),
 		"PUBLIC_TLS_CERT_PATH": writeFile(t, dir, "ex.crt", exCert), "PUBLIC_TLS_KEY_PATH": writeFile(t, dir, "ex.key", exKey),
 	}
-	s, err := service.New("api-gateway", service.WithGetenv(func(k string) string { return vars[k] }), service.WithRegistry(obs.NewRegistry()),
-		service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"))
+	s, err := service.New("api-gateway", append(serviceOptions(), service.WithGetenv(func(k string) string { return vars[k] }),
+		service.WithRegistry(obs.NewRegistry()))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,24 +179,5 @@ func TestListenerServesTwoIdentities(t *testing.T) {
 	// A certificate that does not chain to the internal CA is refused at the handshake.
 	if _, _, err := get("/health", "api-gateway", internalRoots, foreignCA.clientCert(t, "auth-service")); err == nil {
 		t.Error("a certificate from another CA was accepted")
-	}
-}
-
-func TestListenerNeedsTLSOutsideDev(t *testing.T) {
-	// Outside dev the kit requires mTLS files before setup is reached, so this
-	// pins the gateway's own rule on the public certificate.
-	s, err := service.New("api-gateway", service.WithGetenv(func(k string) string {
-		return map[string]string{"APP_ENV": "test", "ADMIN_API_TOKEN": adminTok}[k]
-	}), service.WithRegistry(obs.NewRegistry()), service.PublicListener(), service.WithoutBus())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
-	if err := listenerTLS(s); err != nil {
-		t.Errorf("dev without certificates: %v", err)
-	}
-	s.Config.Dev = false
-	if err := listenerTLS(s); err == nil {
-		t.Error("outside dev a plain listener was accepted")
 	}
 }

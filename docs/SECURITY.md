@@ -112,7 +112,9 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - `tlsx.ServerConfig` / `tlsx.ClientConfig` encode the policy: mutual TLS 1.2+ with the internal CA
   outside dev.
-- The gateway is the only `PublicListener`: TLS with `PUBLIC_TLS_*` or plain behind a terminator. Its
+- The gateway is the only `PublicListener`: TLS with `PUBLIC_TLS_*` or plain behind a terminator;
+  with `WithInternalIdentity("api-gateway")` the same listener serves the mesh certificate to callers
+  that dial that name and accepts client certificates (optional, internal CA only). Its
   `/readyz` and `/metrics` are served only on the internal `ADMIN_PORT`.
 - **`ADMIN_PORT` has no authentication.** It is kept off the public listener, but anything that can
   reach the port can read `/metrics` and `/readyz` (service names, route and error counts, readiness of

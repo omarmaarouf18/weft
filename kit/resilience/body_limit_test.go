@@ -138,7 +138,7 @@ func TestRoundTripper_SSEPast11MiB(t *testing.T) {
 // An explicit client cap fails loudly: reading past it returns
 // ErrResponseTooLarge (never a clean EOF), a body exactly at the cap reads
 // fine, and a client without a cap reads everything.
-func TestResilienceClient_MaxResponseBytes(t *testing.T) {
+func TestClient_MaxResponseBytes(t *testing.T) {
 	const capBytes = 1 << 20
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := capBytes
@@ -150,7 +150,7 @@ func TestResilienceClient_MaxResponseBytes(t *testing.T) {
 	defer ts.Close()
 
 	capped := NewClient(http.DefaultClient, "test-capped-client", 0, 2*time.Second).WithMaxResponseBytes(capBytes)
-	read := func(c *ResilienceClient, path string) (int, error) {
+	read := func(c *Client, path string) (int, error) {
 		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
 		resp, err := c.Do(req)
 		if err != nil {

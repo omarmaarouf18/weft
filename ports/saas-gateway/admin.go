@@ -58,14 +58,13 @@ func Health(w http.ResponseWriter, r *http.Request) {
 }
 
 // HealthInternal is GET /health/internal, for internal callers (certificate
-// checked at the route). The original also listed its circuit breakers; the
-// port has none, so the list is empty.
-func HealthInternal(w http.ResponseWriter, r *http.Request) {
+// checked at the route): the state of the circuit breaker of every route.
+func (g *Gateway) HealthInternal(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "dependencies": map[string]any{}})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "dependencies": g.Dependencies()})
 }
 
 // Info is GET /.

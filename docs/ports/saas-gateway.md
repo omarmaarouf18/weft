@@ -12,10 +12,10 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart).
 
 | | Original | weft port | Change |
 |---|---|---|---|
-| Production Go lines | 1,691 | 1,368 | −19 % |
-| Test lines | 2,740 | 1,442 | (behaviour-level tests, see below) |
+| Production Go lines | 1,691 | 1,373 | −19 % |
+| Test lines | 2,740 | 1,536 | (behaviour-level tests, see below) |
 | Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 13.8 MiB | 29.4 MiB; 16.1 MiB with `GOTAGS=nogrpc` (the image build) | |
-| Packages linked | 388 | 476; 360 with `nogrpc` | |
+| Packages linked | 388 | 476; 359 with `nogrpc` | |
 
 About 370 of the 1,368 lines are code the port keeps as it was: the semantic-version parser
 (`internal/version/semver.go`, 67), the version policy store (172) and the admin audit store (134).
@@ -24,9 +24,7 @@ handlers. What moved to the kit: configuration loading and the removed-variable 
 client mTLS, Redis rate-limit plumbing, security-event shipping, probes, metrics, request ids,
 panic recovery and graceful shutdown.
 
-The saving is smaller than the chat port's (−49 %) on purpose: a gateway is almost all contract, and the
-one thing the original had that the kit does not export (retries and the circuit breaker toward the
-backends) is not replaced (see below).
+The saving is smaller than the chat port's (−49 %) on purpose: a gateway is almost all contract.
 
 ## Contract kept
 
@@ -47,6 +45,12 @@ backends) is not replaced (see below).
 - Version gate: bypass for `/health`, `/health/internal`, `/` and `/api/v1/admin/version-config*`;
   426 bodies and messages as before (`X-App-Version` missing, malformed, below the minimum); a
   policy that cannot be read lets the request through.
+- Resilience toward the backends, from the kit's `resilience` package (the original's own settings):
+  two retries of GET and HEAD with jittered backoff, a 5 s timeout per attempt (to the response
+  headers; streams are not cut), one circuit breaker per route (opens after 5 consecutive failures,
+  half-open after 15 s), POST and the other methods never retried, and an upstream 5xx reaches the
+  client with its own status, headers and body (`WithUpstream5xxPassthrough`); the breaker still counts
+  it. `GET /health/internal` lists the breaker of each route as the original did.
 - Own routes: `GET /health` (`{"status":"ok"}`), `GET /` (`{"service":"api-gateway","version":"0.1.0"}`),
   `GET|PUT /api/v1/admin/version-config` with `X-Admin-Token`, `GET|PUT|POST /admin/version` for the
   reviewer console (reason of 1–1000 characters on writes, partial updates, audit record
@@ -63,8 +67,7 @@ backends) is not replaced (see below).
 | Change | Why |
 |---|---|
 | The internal routes check the caller's certificate, not `X-Internal-Token` | ADR 0010 removed `INTERNAL_SERVICE_TOKEN`. `/admin/version` accepts only `reviewer-console` (plus the reviewer token), `/admin/internal/audit` only `auth-service`, `/health/internal` any service of the internal CA except the gateway. The original accepted any holder of a certificate **and** the shared token on all three. Run with `GATEWAY_IDENTITY=api-gateway`. |
-| `GET /health/internal` no longer lists circuit breakers | There are none (next row). It answers `{"status":"ok","dependencies":{}}`. saas-core's e2e `GET_Health_Internal` sends `X-Internal-Token` through Caddy and will fail until it is changed to use a certificate. |
-| **No retries and no circuit breaker toward the backends** | The original sent every backend call through `shared/infra/resilience` (2 retries, 5 s per attempt, breaker, upstream 5xx passed through). That package is `kit/internal/resilience` here and cannot be imported. The port passes upstream 5xx through untouched (as the original did on purpose), has a 30 s response-header timeout and answers 502 `{"error":"service unavailable","target":"/api/v1/..."}` when a backend cannot be reached. A flapping backend is no longer retried or shed; [#139](https://github.com/omarmaarouf18/weft/issues/139). |
+| `GET /health/internal` is guarded by the caller's certificate, not `X-Internal-Token` | saas-core's e2e `GET_Health_Internal` sends `X-Internal-Token` through Caddy and will fail until it is changed to use a certificate. The body is the original's: `{"status":"ok","dependencies":[{"name","state","failures","consecutive_failures","successes"}, ...]}`, one entry per route. |
 | `ALLOWED_ORIGIN="*"` is refused outside dev | The original accepted it in every environment. Staging has used it, so the overlay sets exact origins (the e2e suite's `http://localhost:8080` included). |
 | CORS `Access-Control-Allow-Headers` is `Content-Type, Authorization, X-Reviewer-Token, X-App-Version, X-Request-ID` | `X-Forwarded-For` and `X-Internal-Token` are gone: a browser has no reason to send them, and the second is dropped anyway. `X-App-Version` is new so a web client can send it. `Access-Control-Allow-Origin` is set only for allowed origins, and the Allow headers only on `OPTIONS`. |
 | `/admin/*` is exempt from the version gate | The original gated `/admin/version`: with enforcement on and no `X-App-Version` header the reviewer console got 426 and could not reach the one switch that turns enforcement off. |
@@ -101,12 +104,24 @@ backends) is not replaced (see below).
 - Memory in production: the original runs under `mem_limit: 32m`, `GOMEMLIMIT=25MiB`. The port's
   runtime memory has not been measured (no Docker in the session that wrote it); run the benchmark
   (`bench/saas-core`) before pinning it with that limit.
-- `-check-env` validates the kit's configuration only; `ADMIN_API_TOKEN`, route URLs and
-  `TRUSTED_PROXY_IPS` are checked at startup ([#140](https://github.com/omarmaarouf18/weft/issues/140)),
-  so saas-core's CD pre-flight that relies on `--check-env` will not catch them.
+- `-check-env` validates the gateway's own variables too (`ADMIN_API_TOKEN`, the four route URLs,
+  `TRUSTED_PROXY_IPS`, `ALLOWED_ORIGIN`, `VERSION_CACHE_TTL`) through `service.WithConfigCheck`, without
+  connecting to anything, so saas-core's CD pre-flight keeps working. It writes `check-env: ok` or one
+  `check-env: <problem>` line per problem (the kit's format; the original printed its own text).
 
 ## Stability evidence
 
+- Resilience (new tests, in the port and in `kit/resilience`): a GET is retried until the backend answers
+  (three attempts), a GET whose backend keeps answering 503 gets that answer back unchanged after the
+  retries (status, headers, body), a POST is never retried, five failures open the route's breaker so the
+  next call is the gateway's own 502 without reaching the backend while the other routes keep working,
+  and `/health/internal` reports `open` for that route only. In the kit: a `RoundTripper` never returns a
+  response together with an error, passthrough keeps the open body, two breakers with one name do not
+  share counts, a stream survives its body read, and a protocol upgrade is not wrapped.
+- Kit options used by the port, with their own tests in the kit: `-check-env` reports a missing
+  `ADMIN_API_TOKEN` or a bad `TRUSTED_PROXY_IPS` (here too: the port's test fails if it would not), the
+  body limit by path, and the two-identity listener with real handshakes (internal name → mesh
+  certificate, other names → public certificate, optional client certificates from the internal CA only).
 - `go test -race` (all packages): routing and prefix stripping for all four routes and the bare
   paths; the header rules (client copies of `X-Internal-Token`/`X-Gateway-Secret` dropped, one client
   address, forged `X-Forwarded-For` ignored from an untrusted peer); the legacy-secret shim on and
@@ -147,22 +162,31 @@ suite until it is updated: `GET_Health_Internal` (sends `X-Internal-Token` inste
 and the chat and notification ports still call auth-service without `X-Internal-Token`, which the
 original auth-service requires (see #143).
 
-## What it exposed in weft
+## What it exposed in weft, and what was done
 
-Findings from writing this port, each a candidate for an additive change after rc.1 (nothing was
-changed in the kit for this port):
+Findings from writing this port. The first four were gaps in the kit, not in the port, and are fixed
+in the kit (`kit/resilience`, `service.WithConfigCheck`, `service.WithBodyLimit`,
+`service.WithInternalIdentity`), so the port carries no copy of that code:
 
-1. **Reverse-proxy building blocks** ([#139](https://github.com/omarmaarouf18/weft/issues/139)): exact-IP
-   trusted proxies in `services/gateway`, `HTTP_PROXY` honoured by a cloned `DefaultTransport`, and no
-   exported resilient `RoundTripper`, so the port ships without retries or breaker.
-2. **`-check-env` cannot see a service's own configuration** ([#140](https://github.com/omarmaarouf18/weft/issues/140)).
-3. **`PublicListener` has one identity** ([#141](https://github.com/omarmaarouf18/weft/issues/141)): the
-   dual-certificate listener works by replacing `s.ServerTLS` in `setup`, which is not a documented
-   extension point.
-4. **Body limits by prefix only** ([#142](https://github.com/omarmaarouf18/weft/issues/142)).
+1. **Retries and breaker were unreachable** ([#139](https://github.com/omarmaarouf18/weft/issues/139)):
+   the code existed in `kit/internal/resilience` and the port could not import it. It is now the public
+   (experimental) `kit/resilience` package: no `gobreaker` types, no package-level registry (each client
+   or round tripper reports its own breaker with `Stats()`), a `RoundTripper` that returns no response
+   together with an error, and `WithUpstream5xxPassthrough`, which the original gateway needed so that an
+   upstream 503 reaches the client unchanged. `svcclient` runs on the same code.
+2. **`-check-env` could not see a service's own configuration** ([#140](https://github.com/omarmaarouf18/weft/issues/140)):
+   `service.WithConfigCheck`.
+3. **`PublicListener` had one identity** ([#141](https://github.com/omarmaarouf18/weft/issues/141)):
+   `service.WithInternalIdentity(name)` serves the mesh certificate to callers that dial that name and
+   accepts optional client certificates; the port's replacement of `s.ServerTLS` is gone.
+4. **Body limits by prefix only** ([#142](https://github.com/omarmaarouf18/weft/issues/142)):
+   `service.WithBodyLimit(func(path) int64)`; the port's second middleware that undid the kit's
+   "10 MiB everywhere" is gone.
 5. **Migrating next to original services needs the removed shared secrets** ([#143](https://github.com/omarmaarouf18/weft/issues/143)):
-   a decision, not a task.
-6. **`services/gateway` trusts exact IPs only** ([#144](https://github.com/omarmaarouf18/weft/issues/144)).
+   a decision, not a task; the shims stay off by default and go when the backends are ported.
+6. **`services/gateway` trusts exact IPs only** ([#144](https://github.com/omarmaarouf18/weft/issues/144)):
+   a bug of the ready gateway, not of this port (the port parses IPs and CIDR ranges); the ready services
+   are not changed for the ports.
 7. **The default database name follows the service name** (`api_gateway`, not `gateway_db`). Every
    port has to set `MONGO_DATABASE` to keep the original's data. Not filed: a consequence of the
    kit's convention, handled in the overlay and above.

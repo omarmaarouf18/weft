@@ -102,6 +102,9 @@ type options struct {
 	registry  *obs.Registry
 	largeBody []string
 	public    bool
+	internal  string // PublicListener: the name whose callers get the mesh certificate
+	bodyLimit func(path string) int64
+	checks    []func(*config.Env, Config)
 	behindGW  bool
 	noBus     bool
 	drivers   []Driver
@@ -122,6 +125,35 @@ func WithRegistry(r *obs.Registry) Option { return func(o *options) { o.registry
 // behind a TLS-terminating proxy (Caddy, a load balancer). Outbound calls
 // keep the normal mTLS policy.
 func PublicListener() Option { return func(o *options) { o.public = true } }
+
+// WithInternalIdentity gives a PublicListener a second identity. Callers that
+// dial name (SNI; for the API gateway "api-gateway", the name the reviewer
+// console and auth-service use) are served the mesh certificate, TLS_CERT_PATH,
+// and may present a client certificate that chains to TLS_CA_PATH, so
+// ServicesOnly works on the public listener; everyone else, the edge proxy
+// included, gets the PUBLIC_TLS_* certificate and presents nothing. Client
+// certificates stay optional. Outside dev PUBLIC_TLS_CERT_PATH and
+// PUBLIC_TLS_KEY_PATH are then required: the edge proxy calls over https.
+// Without PublicListener it has no effect.
+func WithInternalIdentity(name string) Option { return func(o *options) { o.internal = name } }
+
+// WithBodyLimit decides the request body limit from the request path, for a
+// rule that is not a prefix (for example "10 MiB when the path contains
+// /upload"). It replaces the default limit and WithLargeBodies; return a
+// value <= 0 for the default 1 MiB.
+func WithBodyLimit(limit func(path string) int64) Option {
+	return func(o *options) { o.bodyLimit = limit }
+}
+
+// WithConfigCheck adds a check of the service's own configuration to the ones
+// New and -check-env run (the shared configuration, the TLS files, the
+// drivers). fn reads variables from env and reports a problem with
+// env.Check; it must not connect to anything. Run the same function from
+// setup, or read the same variables there, so what -check-env accepts is what
+// start-up accepts.
+func WithConfigCheck(fn func(env *config.Env, cfg Config)) Option {
+	return func(o *options) { o.checks = append(o.checks, fn) }
+}
 
 // BehindGateway declares that public traffic reaches this service only
 // through the API gateway: every route except /internal/ (guarded with
@@ -240,6 +272,9 @@ func prepare(name string, o options) (*config.Env, Config, *tls.Config, *tls.Con
 		pub := tlsx.Files{Cert: env.String("PUBLIC_TLS_CERT_PATH", ""), Key: env.String("PUBLIC_TLS_KEY_PATH", "")}
 		serverTLS, err = tlsx.ServerConfig(pub, true)
 		env.Check(err)
+		if o.internal != "" && err == nil {
+			serverTLS = twoIdentities(env, cfg, serverTLS, o.internal)
+		}
 	} else {
 		serverTLS, err = tlsx.ServerConfig(cfg.TLS, cfg.Dev)
 		env.Check(err)
@@ -257,10 +292,38 @@ func prepare(name string, o options) (*config.Env, Config, *tls.Config, *tls.Con
 	if !cfg.Dev && !o.noBus && !busMayBeProvided(o.drivers) {
 		env.Check(errNoBusDriver)
 	}
+	for _, check := range o.checks {
+		check(env, cfg)
+	}
 	if err := env.Err(); err != nil {
 		return nil, Config{}, nil, nil, err
 	}
 	return env, cfg, serverTLS, clientTLS, nil
+}
+
+// twoIdentities adds the mesh certificate to a public listener (see
+// WithInternalIdentity). Problems go to env.
+func twoIdentities(env *config.Env, cfg Config, external *tls.Config, name string) *tls.Config {
+	if external == nil {
+		if !cfg.Dev {
+			env.Check(errors.New("config: PUBLIC_TLS_CERT_PATH and PUBLIC_TLS_KEY_PATH are required (the external certificate the edge proxy verifies)"))
+		}
+		return nil
+	}
+	internal, err := tlsx.ServerConfig(cfg.TLS, cfg.Dev)
+	if err != nil {
+		env.Check(err)
+		return external
+	}
+	if internal == nil { // dev without the mesh pair: the external certificate for everyone
+		return external
+	}
+	both, err := tlsx.TwoIdentities(external, internal, name)
+	if err != nil {
+		env.Check(err)
+		return external
+	}
+	return both
 }
 
 // Context is cancelled when the service starts shutting down.
@@ -327,8 +390,16 @@ func (s *Service) Handler() http.Handler {
 		httpx.SecurityHeaders(),
 		s.httpMetric.Middleware(s.Name),
 		httpx.Recover(s.Log),
-		httpx.MaxBytes(1<<20, 10<<20, s.opts.largeBody...),
+		s.bodyLimit(),
 	)
+}
+
+// bodyLimit is the request body limit middleware of this service.
+func (s *Service) bodyLimit() httpx.Middleware {
+	if s.opts.bodyLimit != nil {
+		return httpx.MaxBytesBy(s.opts.bodyLimit)
+	}
+	return httpx.MaxBytes(1<<20, 10<<20, s.opts.largeBody...)
 }
 
 // AdminHandler serves /healthz, /readyz and /metrics for an internet-facing

@@ -14,6 +14,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
+	"github.com/omarmaarouf18/weft/kit/resilience"
 	"github.com/omarmaarouf18/weft/kit/service"
 )
 
@@ -73,7 +74,18 @@ type Gateway struct {
 	// them is still the original saas-core service (migration shim, off by default).
 	legacySecret string
 	general, sse *ratelimit.RateLimiter
+	// breakers are the per-route transports with retries and a circuit
+	// breaker; /health/internal lists their state.
+	breakers []*resilience.RoundTripper
 }
+
+// Per-route resilience, as the original gateway had it: two retries of GET and
+// HEAD with a 5 second attempt timeout (time to the response headers), and a
+// breaker per route.
+const (
+	routeRetries        = 2
+	routeAttemptTimeout = 5 * time.Second
+)
 
 func newTransport(s *service.Service) http.RoundTripper {
 	return obs.Transport(internalTransport(s.ClientTLS))
@@ -87,7 +99,6 @@ func internalTransport(tlsCfg *tls.Config) *http.Transport {
 	// that happens to be set in the container's environment.
 	t.Proxy = nil
 	t.MaxIdleConnsPerHost = 64
-	t.ResponseHeaderTimeout = 30 * time.Second
 	return t
 }
 
@@ -95,8 +106,15 @@ func internalTransport(tlsCfg *tls.Config) *http.Transport {
 // client's copy of the removed shared-secret headers and reports one client
 // address.
 func (g *Gateway) routeHandler(rt Route) http.Handler {
+	// An upstream 5xx reaches the client with its own status, headers and body
+	// (for example user-service's 503 photo_storage_unavailable); the breaker
+	// still counts it, and a backend that cannot be reached, or whose breaker
+	// is open, is a 502 from the ErrorHandler below.
+	transport := resilience.NewRoundTripper(g.transport, rt.Prefix, routeRetries, routeAttemptTimeout,
+		resilience.WithUpstream5xxPassthrough())
+	g.breakers = append(g.breakers, transport)
 	proxy := &httputil.ReverseProxy{
-		Transport:     g.transport,
+		Transport:     transport,
 		FlushInterval: -1, // stream SSE without buffering
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(rt.Target)
@@ -140,6 +158,15 @@ func (g *Gateway) routeHandler(rt Route) http.Handler {
 		out.URL.Path, out.URL.RawPath = p, ""
 		proxy.ServeHTTP(w, out)
 	})
+}
+
+// Dependencies is the state of every route's circuit breaker.
+func (g *Gateway) Dependencies() []resilience.BreakerStats {
+	stats := make([]resilience.BreakerStats, 0, len(g.breakers))
+	for _, b := range g.breakers {
+		stats = append(stats, b.Stats())
+	}
+	return stats
 }
 
 // mount registers every route at its prefix and at the bare path without the

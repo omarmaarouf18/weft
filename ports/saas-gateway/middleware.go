@@ -82,26 +82,16 @@ func (g *Gateway) CORS() httpx.Middleware {
 // largeBodyMarkers are the path fragments of the routes that take uploads.
 var largeBodyMarkers = [...]string{"/upload", "/documents", "/attachment", "/photo"}
 
-// BodyLimit holds request bodies to 1 MiB, and to the kit's 10 MiB on upload
-// paths. The kit's limit is registered for "/" (the original decided by a
-// path substring, which the kit's prefix rule cannot express), so this
-// tightens it for every other path.
-func BodyLimit() httpx.Middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			large := false
-			for _, m := range largeBodyMarkers {
-				if strings.Contains(r.URL.Path, m) {
-					large = true
-					break
-				}
-			}
-			if !large {
-				r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-			}
-			next.ServeHTTP(w, r)
-		})
+// bodyLimit is the request body limit of a path: 1 MiB, and 10 MiB on upload
+// paths (the original decided by a path substring, which the kit's prefix
+// rule cannot express, so the gateway hands the kit this rule).
+func bodyLimit(path string) int64 {
+	for _, m := range largeBodyMarkers {
+		if strings.Contains(path, m) {
+			return 10 << 20
+		}
 	}
+	return 1 << 20
 }
 
 // ssePath is the notification stream: long-lived, and its clients reconnect

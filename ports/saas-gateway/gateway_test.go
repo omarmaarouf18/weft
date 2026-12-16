@@ -113,8 +113,8 @@ func newEnv(t *testing.T, vars map[string]string) *env {
 	for k, v := range vars {
 		cfg[k] = v
 	}
-	s, err := service.New("api-gateway", service.WithGetenv(func(k string) string { return cfg[k] }),
-		service.WithRegistry(obs.NewRegistry()), service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"))
+	s, err := service.New("api-gateway", append(serviceOptions(), service.WithGetenv(func(k string) string { return cfg[k] }),
+		service.WithRegistry(obs.NewRegistry()))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +278,92 @@ func TestUpstream5xxPassesThrough(t *testing.T) {
 	resp, body := e.do("POST", "/api/v1/users/photo", strings.NewReader("x"))
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "photo_storage_unavailable") {
 		t.Errorf("got %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestGETIsRetriedUntilTheBackendAnswers(t *testing.T) {
+	e := newEnv(t, nil)
+	var n int
+	e.users.handler = func(w http.ResponseWriter, r *http.Request) {
+		n++ // serialised by the test: one request at a time
+		if n < 3 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}
+	resp, body := e.do("GET", "/api/v1/users/services", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok"`) {
+		t.Fatalf("got %d %s, want the third attempt's 200", resp.StatusCode, body)
+	}
+	if got := e.users.count(); got != 3 {
+		t.Fatalf("backend saw %d requests, want 3 (1 + 2 retries)", got)
+	}
+}
+
+func TestFinalUpstream5xxOfARetriedGETPassesThrough(t *testing.T) {
+	e := newEnv(t, nil)
+	e.users.handler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Backend", "users")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"photo_storage_unavailable"}`))
+	}
+	resp, body := e.do("GET", "/api/v1/users/services/photo", nil)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("X-Backend") != "users" || !strings.Contains(string(body), "photo_storage_unavailable") {
+		t.Fatalf("got %d %v %s, want the backend's answer unchanged", resp.StatusCode, resp.Header, body)
+	}
+	if got := e.users.count(); got != 3 {
+		t.Fatalf("backend saw %d requests, want 3", got)
+	}
+}
+
+func TestPOSTIsNeverRetried(t *testing.T) {
+	e := newEnv(t, nil)
+	e.users.handler = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	resp, _ := e.do("POST", "/api/v1/users/jobs/track", strings.NewReader(`{}`))
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := e.users.count(); got != 1 {
+		t.Fatalf("backend saw %d requests, want exactly 1", got)
+	}
+}
+
+func TestCircuitBreakerShedsALoadFailingRoute(t *testing.T) {
+	e := newEnv(t, nil)
+	e.users.handler = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }
+	for i := 0; i < 5; i++ {
+		if resp, _ := e.do("POST", "/api/v1/users/jobs/track", strings.NewReader(`{}`)); resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("call %d: status %d", i, resp.StatusCode)
+		}
+	}
+	reached := e.users.count()
+	resp, body := e.do("POST", "/api/v1/users/jobs/track", strings.NewReader(`{}`))
+	m := jsonOf(t, body)
+	if resp.StatusCode != http.StatusBadGateway || m["error"] != "service unavailable" || m["target"] != "/api/v1/users/" {
+		t.Fatalf("open breaker: %d %s, want the gateway's own 502", resp.StatusCode, body)
+	}
+	if e.users.count() != reached {
+		t.Fatal("an open breaker must not reach the backend")
+	}
+	// Another route is not affected.
+	if resp, _ := e.do("GET", "/api/v1/chat/x", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("chat route: %d, want 200", resp.StatusCode)
+	}
+	// /health/internal says which breaker is open.
+	_, hb := e.do("GET", "/health/internal", nil)
+	var health struct {
+		Dependencies []struct{ Name, State string } `json:"dependencies"`
+	}
+	if err := json.Unmarshal(hb, &health); err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, d := range health.Dependencies {
+		states[d.Name] = d.State
+	}
+	if len(states) != 4 || states["/api/v1/users/"] != "open" || states["/api/v1/chat/"] != "closed" {
+		t.Fatalf("dependencies = %v, want four routes with only users open", states)
 	}
 }
 
@@ -810,13 +896,24 @@ func TestStartupConfigErrors(t *testing.T) {
 		for k, v := range vars {
 			cfg[k] = v
 		}
-		s, err := service.New("api-gateway", service.WithGetenv(func(k string) string { return cfg[k] }),
-			service.WithRegistry(obs.NewRegistry()), service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"))
+		s, err := service.New("api-gateway", append(serviceOptions(), service.WithGetenv(func(k string) string { return cfg[k] }),
+			service.WithRegistry(obs.NewRegistry()))...)
 		if err != nil {
 			return err
 		}
 		defer s.Shutdown(context.Background())
 		return setup(s, nil)
+	}
+	// preflight is what -check-env runs: it reads the gateway's own variables
+	// without connecting to anything.
+	preflight := func(vars map[string]string) error {
+		cfg := map[string]string{"APP_ENV": "test", "ADMIN_API_TOKEN": adminTok}
+		for k, v := range vars {
+			cfg[k] = v
+		}
+		_, err := service.New("api-gateway", append(serviceOptions(), service.WithGetenv(func(k string) string { return cfg[k] }),
+			service.WithRegistry(obs.NewRegistry()))...)
+		return err
 	}
 	if err := try(nil); err != nil {
 		t.Fatalf("minimal config: %v", err)
@@ -829,6 +926,9 @@ func TestStartupConfigErrors(t *testing.T) {
 	} {
 		if err := try(vars); err == nil {
 			t.Errorf("%s: started", name)
+		}
+		if err := preflight(vars); err == nil {
+			t.Errorf("%s: -check-env would not report it", name)
 		}
 	}
 	// The removed shared secrets stop the gateway, like every kit service.
