@@ -13,7 +13,6 @@ services:
         PKG: ports/saas-chat
         GOTAGS: nogrpc
     image: weft-saas-chat:staging
-    container_name: staging-weft-chat-service
     volumes: !override
       # /certs, not /app/certs: in the weft image /app is the binary itself.
       - ../certs/ca.crt:/certs/ca.crt:ro

@@ -16,7 +16,6 @@ services:
         PKG: ports/saas-notification
         GOTAGS: nogrpc
     image: weft-saas-notification:staging
-    container_name: staging-weft-notification-service
     volumes: !override
       # /certs, not /app/certs: in the weft image /app is the binary itself.
       - ../certs/ca.crt:/certs/ca.crt:ro

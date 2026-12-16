@@ -16,7 +16,6 @@ services:
         PKG: ports/saas-gateway
         GOTAGS: nogrpc
     image: weft-saas-gateway:staging
-    container_name: staging-weft-api-gateway
     volumes: !override
       # /certs, not /app/certs: in the weft image /app is the binary itself.
       - ../certs/ca.crt:/certs/ca.crt:ro
