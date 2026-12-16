@@ -43,6 +43,10 @@ func TestBenchSeed(t *testing.T) {
 	const lat, lon = 30.0444, 31.2357
 
 	tokens := map[string][]string{"user": nil, "owner": nil, "employee": nil}
+	// Customer tokens per tenant. They are interleaved at the end so that consecutive tokens belong
+	// to different tenants: the notification stream allows 5 open streams per tenant, and a scenario
+	// that takes the first N tokens would otherwise ask one tenant for all of them.
+	var perTenant [][]string
 	var tenantIDs, userIDs []string
 	for i := 0; i < tenants; i++ {
 		tenant := fmt.Sprintf("bench-t%d-%s", i, run)
@@ -72,13 +76,20 @@ func TestBenchSeed(t *testing.T) {
 			tokens["employee"] = append(tokens["employee"], tok)
 			userIDs = append(userIDs, id)
 		}
+		perTenant = append(perTenant, nil)
 		for c := 0; c < customers; c++ {
 			id := fmt.Sprintf("bench-cust%d-%d-%s", i, c, run)
 			must(db.SeedCustomer(ctx, tenant, id, id+"@bench.local"))
 			tok, err := cfg.GenerateJWT(id, "user", tenant, id+"@bench.local")
 			must(err)
-			tokens["user"] = append(tokens["user"], tok)
+			perTenant[i] = append(perTenant[i], tok)
 			userIDs = append(userIDs, id)
+		}
+	}
+
+	for c := 0; c < customers; c++ {
+		for i := range perTenant {
+			tokens["user"] = append(tokens["user"], perTenant[i][c])
 		}
 	}
 

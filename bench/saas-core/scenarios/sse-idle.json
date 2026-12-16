@@ -1,8 +1,8 @@
 {
   "name": "sse-idle",
-  "_comment": "500 idle notification streams held for 60 s: memory and CPU per connection (read them from resources.json).",
+  "_comment": "80 idle notification streams held for 60 s: memory and CPU per connection (read them from resources.json). 80 because the gateway allows 100 new streams a minute per client address and the notification service 5 open streams per tenant (20 seeded tenants, tokens interleaved). The stream reads its token from the query string.",
   "kind": "sse",
-  "connections": 500,
+  "connections": 80,
   "duration": "60s",
-  "requests": [{"path": "/api/v1/notifications/stream", "role": "user"}]
+  "requests": [{"path": "/api/v1/notifications/stream?token={token}", "role": "user"}]
 }

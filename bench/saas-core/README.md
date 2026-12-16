@@ -13,7 +13,7 @@ It is **not** part of the Go workspace and not part of the gate: it is a standal
 |---|---|
 | Latency p50, p90, p95, p99, p99.9, max; throughput; errors by status | `loadgen`, open loop (fixed rate, timed from when the request was due) and closed loop (saturation) |
 | Memory and CPU per container, per scenario | `sampler.py` polls `docker stats`; `summarize.py` assigns samples to scenario windows |
-| Memory and CPU per idle SSE connection | the `sse-idle` scenario holds 500 notification streams |
+| Memory and CPU per idle SSE connection | the `sse-idle` scenario holds 80 notification streams |
 | Start-up time | `startup.py`: `docker restart` until the first 2xx for a route that needs that service |
 | Image size | `docker compose images` |
 | Lines of code, binary size, packages linked | `static.sh` (needs no Docker) |
@@ -63,7 +63,7 @@ Needs Docker with Compose 2.24.4 or newer, Go, python3 and a saas-core checkout 
 | `reads-open.json` | 100 requests/s for 60 s, mixed authenticated reads | latency at a comfortable load |
 | `reads-saturate.json` | 64 workers, 30 s | the throughput ceiling under the same limits |
 | `gateway-only.json` | `GET /health`, 64 workers | the cost of the edge alone |
-| `sse-idle.json` | 500 idle notification streams, 60 s | memory per connection |
+| `sse-idle.json` | 80 idle notification streams, 60 s (the gateway lets 100 new streams a minute through per client address, the notification service 5 open per tenant) | memory per connection |
 
 Add a scenario by dropping a JSON file in `scenarios/`: `requests` take `{lat}`, `{lon}` from the fixtures
 and a `role` (`user`, `owner`, `employee`) whose tokens are used round-robin. Write endpoints are left out

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -90,28 +91,46 @@ func cmdSmoke(args []string) error {
 		if err != nil {
 			return err
 		}
+		// A stream never ends on its own: read the status line and headers, then hang up.
+		cancel := func() {}
+		if s.Kind == "sse" {
+			var ctx context.Context
+			ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+			req = req.WithContext(ctx)
+			req.Header.Set("Accept", "text/event-stream")
+		}
 		resp, err := c.Do(req)
 		if err != nil {
-			fmt.Printf("FAIL %-6s %-50s %v\n", req.Method, r.Path, err)
+			cancel()
+			fmt.Printf("FAIL %-6s %-50s %v\n", req.Method, shown(r.Path), err)
 			bad++
 			continue
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		verdict := "ok  "
-		if s.Kind == "sse" {
-			verdict = "ok  "
+		if s.Kind != "sse" {
+			_, _ = io.Copy(io.Discard, resp.Body)
 		}
+		resp.Body.Close()
+		cancel()
+		verdict := "ok  "
 		if resp.StatusCode/100 != 2 {
 			verdict = "FAIL"
 			bad++
 		}
-		fmt.Printf("%s %-6s %-50s %d\n", verdict, req.Method, r.Path, resp.StatusCode)
+		fmt.Printf("%s %-6s %-50s %d\n", verdict, req.Method, shown(r.Path), resp.StatusCode)
 	}
 	if bad > 0 {
 		return fmt.Errorf("%d of %d requests were not 2xx: fix the scenario or the fixtures before measuring", bad, len(s.Requests))
 	}
 	return nil
+}
+
+// shown is a request path safe to print: the token placeholder is never expanded here, and a query
+// string is cut off so a path that carries a credential cannot reach a log.
+func shown(path string) string {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		return path[:i] + "?..."
+	}
+	return path
 }
 
 func cmdRun(args []string) error {

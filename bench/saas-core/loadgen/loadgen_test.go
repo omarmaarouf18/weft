@@ -147,3 +147,52 @@ func TestCompareAndSmoke(t *testing.T) {
 		t.Fatal("smoke must fail when a request is not 2xx")
 	}
 }
+
+func TestBuildPutsTheTokenInTheQueryWhenAsked(t *testing.T) {
+	f := fixtures("http://x/")
+	r, err := f.build(Request{Path: "/stream?token={token}", Role: "user"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.URL.Query().Get("token"); got != "t2" {
+		t.Fatalf("token query = %q, want t2", got)
+	}
+	if shown("/stream?token={token}") != "/stream?..." {
+		t.Fatalf("a printed path must not carry the query: %q", shown("/stream?token={token}"))
+	}
+}
+
+func TestSmokeDoesNotWaitForAStreamToEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") == "" {
+			w.WriteHeader(400) // what the notification service answers without ?token=
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // never ends on its own
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	fx := filepath.Join(dir, "f.json")
+	_ = os.WriteFile(fx, []byte(`{"base_url":"`+srv.URL+`","tokens":{"user":["t1"]}}`), 0o644)
+	run := func(path string) error {
+		sc := filepath.Join(dir, "s.json")
+		_ = os.WriteFile(sc, []byte(`{"name":"s","kind":"sse","requests":[{"path":"`+path+`","role":"user"}]}`), 0o644)
+		return cmdSmoke([]string{"-fixtures", fx, "-scenario", sc})
+	}
+	done := make(chan error, 2)
+	go func() { done <- run("/stream?token={token}") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a live stream must pass the smoke check: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("smoke waited for the stream to end")
+	}
+	if err := run("/stream"); err == nil {
+		t.Fatal("a stream answering 400 must fail the smoke check")
+	}
+}

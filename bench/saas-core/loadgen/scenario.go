@@ -78,19 +78,26 @@ func (f *Fixtures) build(r Request, n uint64) (*http.Request, error) {
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequest(method, strings.TrimRight(f.BaseURL, "/")+f.expand(r.Path), body)
+	token := ""
+	if r.Role != "" {
+		toks := f.Tokens[r.Role]
+		if len(toks) == 0 {
+			return nil, fmt.Errorf("no tokens for role %q in the fixtures", r.Role)
+		}
+		token = toks[n%uint64(len(toks))]
+	}
+	// {token} puts the role's token in the path, for endpoints that read it from the query string
+	// (the notification stream: EventSource cannot set an Authorization header).
+	path := strings.ReplaceAll(f.expand(r.Path), "{token}", token)
+	req, err := http.NewRequest(method, strings.TrimRight(f.BaseURL, "/")+path, body)
 	if err != nil {
 		return nil, err
 	}
 	if r.Body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if r.Role != "" {
-		toks := f.Tokens[r.Role]
-		if len(toks) == 0 {
-			return nil, fmt.Errorf("no tokens for role %q in the fixtures", r.Role)
-		}
-		req.Header.Set("Authorization", "Bearer "+toks[n%uint64(len(toks))])
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return req, nil
 }
