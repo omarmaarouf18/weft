@@ -14,7 +14,7 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart; generated 
 |---|---|---|---|
 | Production Go lines | 7,750 | 7,599 | −2 % |
 | Test lines | 14,527 | 14,335 | (the original's 36 test files are kept and adapted, plus 2 new ones) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 14.6 MiB | 29.7 MiB; 16.7 MiB with `GOTAGS=nogrpc` (the image build) | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 14.6 MiB | 26.2 MiB; 15.0 MiB with `GOTAGS=nogrpc` (the image build) | |
 | Packages linked | 398 | 484; 368 with `nogrpc` | |
 
 The saving is small on purpose. An auth service is almost all contract: sign-up and sign-in, OTP

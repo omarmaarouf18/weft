@@ -14,7 +14,7 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart).
 |---|---|---|---|
 | Production Go lines | 1,691 | 1,373 | −19 % |
 | Test lines | 2,740 | 1,536 | (behaviour-level tests, see below) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 13.8 MiB | 29.4 MiB; 16.1 MiB with `GOTAGS=nogrpc` (the image build) | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 13.8 MiB | 25.9 MiB; 14.3 MiB with `GOTAGS=nogrpc` (the image build) | |
 | Packages linked | 388 | 476; 359 with `nogrpc` | |
 
 About 370 of the 1,368 lines are code the port keeps as it was: the semantic-version parser

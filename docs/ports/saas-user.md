@@ -14,7 +14,7 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart; generated 
 |---|---|---|---|
 | Production Go lines | 16,820 | 16,913 | +1 % |
 | Test lines | 33,557 | 34,053 | (the original's 103 test files are kept and adapted; 5 files added) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 15.8 MiB | 30.9 MiB; 17.9 MiB with `GOTAGS=nogrpc` (the image build) | +13 % with `nogrpc` |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 15.8 MiB | 27.4 MiB; 16.2 MiB with `GOTAGS=nogrpc` (the image build) | +3 % with `nogrpc` |
 | Packages linked | 396 | 486; 370 with `nogrpc` | |
 
 There is no saving, and the binary is larger. This service is almost all domain logic (the booking and

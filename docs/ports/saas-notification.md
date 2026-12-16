@@ -14,7 +14,7 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart).
 |---|---|---|---|
 | Production Go lines | 4,528 | 3,900 | −14 % |
 | Test lines | 7,202 | 1,863 | (behaviour-level tests, see below) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 14.1 MiB | 29.5 MiB; 16.4 MiB with `GOTAGS=nogrpc` (the image build) | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 14.1 MiB | 26.0 MiB; 14.6 MiB with `GOTAGS=nogrpc` (the image build) | |
 | Packages linked | 390 | 477; 360 with `nogrpc` | |
 
 The saving is smaller than the chat port's (−49 %) on purpose: about 1,700 lines (without the new in-memory twin) are business
@@ -145,5 +145,5 @@ changed in the kit for this port):
    route (the kit's request log omits the query string). A decision for the SSE helper in 1.
 8. **Mux 405s are plain text.** Clients that parse JSON errors on a wrong method get text; a kit
    option to answer 405 as `{"error": ...}` would keep contracts like this one.
-9. **Binary size.** Handled separately: the `nogrpc` build tag takes this port from 29.5 MiB to
-   16.4 MiB (original: 14.1 MiB).
+9. **Binary size.** Handled separately: the `nogrpc` build tag takes this port from 26.0 MiB to
+   14.6 MiB (original: 14.1 MiB).
