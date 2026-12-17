@@ -62,3 +62,9 @@ func ExtractTrace(ctx context.Context, headers map[string]string) context.Contex
 	}
 	return t.Extract(ctx, headers)
 }
+
+// Setup does nothing. It used to install OpenTelemetry's W3C propagators;
+// tracing is now opt-in and drivers/otlp installs them (otlp.New).
+//
+// Deprecated: remove the call; add drivers/otlp to trace.
+func Setup() {}
