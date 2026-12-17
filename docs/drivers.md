@@ -143,8 +143,12 @@ Provides all four capabilities over one connection.
 
 ### `drivers/otlp`
 
-Exports the traces the kit creates (HTTP, gRPC, service calls, bus) over OTLP/HTTP with JSON encoding.
-It provides no capability; it installs the OpenTelemetry TracerProvider and flushes it at shutdown.
+Turns tracing on and exports it over OTLP/HTTP with JSON encoding. Tracing is opt-in: the kit links no
+tracing library, and `otlp.New()` installs the hooks (`obs.UseTracing`) that add server spans to HTTP
+handlers, client spans to `obs.Transport` and service clients, and W3C trace context to bus headers. It
+provides no capability; it installs the OpenTelemetry TracerProvider and flushes it at shutdown. A
+service without it pays nothing for tracing (about 1.9 MiB less binary and 34 fewer allocations per
+request) and does not forward `traceparent`; gRPC builds keep their own OpenTelemetry interceptors.
 
 | | |
 |---|---|
@@ -198,7 +202,7 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 
 **2. Implement the capability interfaces it offers.** A bus implemented outside the `bus` package uses
 its small driver API: `bus.PublishSettings` and `bus.SubscribeSettings` decode the options (with
-defaults), `bus.InjectTrace` and `bus.ExtractTrace` carry the trace through message headers, and
+defaults), `bus.InjectTrace` and `bus.ExtractTrace` carry the trace through message headers when a tracing driver is installed (they do nothing otherwise, and `InjectTrace` may return nil), and
 `bus.ValidateName` applies the topic and group naming rule every backend shares.
 
 **3. Run the conformance suites** from the driver's tests. They pin the semantics the kit and services

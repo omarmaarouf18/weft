@@ -157,6 +157,13 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
 
 ### Changed
+- Tracing is opt-in. `kit/obs` and `kit/bus` no longer import OpenTelemetry: `obs.Middleware`,
+  `obs.Transport`, `bus.InjectTrace` and `bus.ExtractTrace` go through a dependency-free hook
+  (`obs.UseTracing`) that `drivers/otlp` fills when a service uses it. `obs.Setup` is removed (it only
+  installed propagators; `otlp.New()` does that now). A service without the otlp driver is about
+  1.9 MiB smaller and does 34 fewer allocations per request, but creates no spans and does not
+  forward `traceparent`. gRPC builds keep their OpenTelemetry interceptors.
+- Dependencies are kept on their latest releases; go-redis is back on v9.24.1 (no pin).
 - `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
   `HTTPClient`, `TokenVerifier`, `ServicesOnly`.
 - The ready services and `examples/orders` use the drivers, Ed25519 tokens and certificates. The

@@ -38,7 +38,7 @@ func main() {
 ```
 
 From the environment, weft wires structured logs, request ids, panic recovery, body limits,
-`/healthz` `/readyz` `/metrics`, trace propagation over HTTP, gRPC and the bus, mTLS on every
+`/healthz` `/readyz` `/metrics`, opt-in tracing over HTTP, gRPC and the bus (`drivers/otlp`), mTLS on every
 listener and outbound call outside dev, a gRPC server when you register one, and graceful shutdown.
 The drivers connect, report readiness and close in order.
 

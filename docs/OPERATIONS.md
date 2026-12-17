@@ -132,7 +132,9 @@ letter without replaying it, delete it with `redis-cli XDEL bus:<topic>:dlq <id>
 ## Traces
 
 Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC, service calls and
-bus messages go to the collector, linked across services by the propagated trace context.
+bus messages go to the collector, linked across services by the propagated trace context. Without the
+driver a service creates no spans and does not propagate trace context (request ids still flow), so add
+it to every service on a path you want to trace.
 
 ## Logs
 

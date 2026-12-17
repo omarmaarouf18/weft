@@ -72,8 +72,8 @@ driver) without connecting, and exits, `-healthcheck` probes the local `/healthz
 Bus handlers must be idempotent: a message can arrive twice after a crash or a retry. Use
 `Message.ID` or a business key to deduplicate.
 
-Request ids and W3C trace context flow through all of them, so one request can be followed across
-services in the logs and in a tracing backend.
+Request ids flow through all of them, so one request can be followed across services in the logs. With
+the `otlp` driver, W3C trace context flows too and the request shows up in a tracing backend.
 
 ## Observability
 

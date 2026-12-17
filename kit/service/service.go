@@ -185,7 +185,6 @@ func New(name string, opts ...Option) (*Service, error) {
 	}
 
 	logger := logx.New(logx.Options{Service: name, Dev: cfg.Dev, Level: cfg.LogLevel})
-	obs.Setup()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		Name: name, Config: cfg, Env: env, Log: logger,
