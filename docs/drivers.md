@@ -139,6 +139,7 @@ Provides all four capabilities over one connection.
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
 | Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
 | Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
+| Buffers | 4 KiB read and write per pooled connection, 16 KiB per pipeline connection (go-redis defaults to 32 KiB and 128 KiB); a larger reply is still read in full. Override in the URI: `?read_buffer_size=32768&write_buffer_size=32768` |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
 ### `drivers/otlp`

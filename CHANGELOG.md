@@ -164,6 +164,12 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   1.9 MiB smaller and does 34 fewer allocations per request, but creates no spans and does not
   forward `traceparent`. gRPC builds keep their OpenTelemetry interceptors.
 - Dependencies are kept on their latest releases; go-redis is back on v9.24.1 (no pin).
+- `drivers/redis` sizes connection buffers for the kit's small commands: 4 KiB read and write per
+  pooled connection and 16 KiB per pipeline connection, instead of go-redis's 32 KiB and 128 KiB. With
+  40 connections busy this holds about 1 MiB of heap instead of 3.2 MiB. A Redis URI that sets the
+  sizes keeps them.
+- `passwordpolicy` builds its common-password set on first use, not at program start, and `storage`
+  validates keys without a regular expression; neither costs heap in a service that never calls it.
 - `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
   `HTTPClient`, `TokenVerifier`, `ServicesOnly`.
 - The ready services and `examples/orders` use the drivers, Ed25519 tokens and certificates. The
