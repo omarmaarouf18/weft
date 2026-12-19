@@ -46,7 +46,7 @@ var notConfig = map[string]string{
 // them. A new one fails the test until it is documented and listed here.
 var dynamicReads = map[string]string{
 	"kit/service/service.go:Client":      "<SERVICE>_URL",
-	"kit/service/grpc.go:Dial":           "<SERVICE>_GRPC",
+	"drivers/grpc/driver.go:Dial":        "<SERVICE>_GRPC",
 	"kit/service/config.go:checkRemoved": "", // loops over the removed names, read literally below
 }
 

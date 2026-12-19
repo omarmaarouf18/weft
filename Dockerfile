@@ -1,7 +1,7 @@
 # One image recipe for every service in the workspace:
 #   docker build --build-arg PKG=services/auth -t auth .
-# A service that does not use gRPC builds smaller (about 13 MiB) with GOTAGS=nogrpc:
-#   docker build --build-arg PKG=services/auth --build-arg GOTAGS=nogrpc -t auth .
+# GOTAGS passes build tags through, if a service defines any. gRPC is no longer a tag: a
+# service links it only when it uses drivers/grpc.
 FROM golang:1.26.12 AS build
 WORKDIR /src
 COPY . .

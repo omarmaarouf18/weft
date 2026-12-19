@@ -402,7 +402,7 @@ jobs:
           else
             echo "=== DRY RUN ==="
             echo "Would create beta version: $BETA_VERSION"
-            echo "Would create tags: $BETA_TAG, kit/$BETA_TAG, drivers/redis/$BETA_TAG, drivers/mongo/$BETA_TAG, drivers/otlp/$BETA_TAG"
+            echo "Would create tags: $BETA_TAG, kit/$BETA_TAG, drivers/redis/$BETA_TAG, drivers/mongo/$BETA_TAG, drivers/otlp/$BETA_TAG, drivers/grpc/$BETA_TAG"
             echo "Would create a detached release commit with updated driver go.mod files"
             echo "Would verify with a GOWORK=off build of every library module"
             echo "Would push tags atomically with a GitHub App token; release.yml then creates the prerelease and the :beta images"

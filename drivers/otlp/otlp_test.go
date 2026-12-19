@@ -130,3 +130,18 @@ func TestDriverConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestNewInstallsTracingHooks(t *testing.T) {
+	weftotlp.New()
+	tp := sdktrace.NewTracerProvider()
+	defer tp.Shutdown(context.Background())
+	ctx, span := tp.Tracer("t").Start(context.Background(), "op")
+	defer span.End()
+	h := obs.InjectTrace(ctx, nil)
+	if h["traceparent"] == "" {
+		t.Fatalf("no traceparent injected after otlp.New: %v", h)
+	}
+	if _, ok := obs.Transport(http.DefaultTransport).(*http.Transport); ok {
+		t.Fatal("obs.Transport is not wrapped after otlp.New")
+	}
+}

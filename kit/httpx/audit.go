@@ -44,7 +44,8 @@ type Auditor struct {
 	service string
 	logger  *slog.Logger
 	sink    Sink
-	queue   chan SecurityEvent
+	queue   chan SecurityEvent // made by startWorker: only an Auditor with a Sink pays for it
+	qcap    int
 	dropped atomic.Int64
 	once    sync.Once
 	done    chan struct{}
@@ -71,7 +72,7 @@ func WithAuditOutput(w io.Writer) AuditorOption {
 func WithQueueCapacity(n int) AuditorOption {
 	return func(a *Auditor) {
 		if n > 0 {
-			a.queue = make(chan SecurityEvent, n)
+			a.qcap = n
 		}
 	}
 }
@@ -81,7 +82,7 @@ func NewAuditor(service string, opts ...AuditorOption) *Auditor {
 	a := &Auditor{
 		service: service,
 		logger:  slog.New(slog.NewJSONHandler(os.Stdout, nil)),
-		queue:   make(chan SecurityEvent, 1000),
+		qcap:    1000,
 		done:    make(chan struct{}),
 	}
 	for _, o := range opts {
@@ -160,6 +161,9 @@ func (a *Auditor) Close(ctx context.Context) {
 }
 
 func (a *Auditor) startWorker() {
+	// Made here, not in NewAuditor: every service has an Auditor but few
+	// have a Sink, and 1000 queued events are about 110 KB of heap.
+	a.queue = make(chan SecurityEvent, a.qcap)
 	go func() {
 		defer close(a.done)
 		for ev := range a.queue {
