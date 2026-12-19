@@ -41,23 +41,10 @@ spec:
 Check that your readiness and liveness probes still pass after you apply it: whether the kubelet's own
 traffic is subject to policy depends on your network plugin.
 
-## Smaller binaries without gRPC
+## gRPC is a driver
 
-`kit/service` links gRPC and protobuf into every service, because `Service.GRPC` and `Service.Dial` are
-part of its API. A service that does not serve or call gRPC can leave them out with the build tag
-`nogrpc`:
-
-```sh
-go build -tags nogrpc ./...
-docker build --build-arg PKG=services/auth --build-arg GOTAGS=nogrpc -t auth .
-```
-
-For the saas-chat port this takes the binary from 29.6 MiB to about 16.5 MiB and removes 117 packages
-from the build (`go build -trimpath -ldflags="-s -w"`, linux/amd64, measured on the same tree). Nothing else
-changes at run time. In a build with the tag, `Service.GRPC` and `Service.Dial` do not exist, so a service
-that uses them fails to compile, and `Service.GRPCAddr` returns `""`. Without the tag nothing changes.
-The images the weft repository publishes (`gateway`, `auth`, `notification`, `saas-chat`) and the
-compose stack are built with it, because none of them uses gRPC.
+gRPC and protobuf (about 11.6 MiB of binary) are linked only into a service that uses `drivers/grpc`;
+`kit/service` does not import them. There is no build tag to remember. See [drivers.md](drivers.md#driversgrpc).
 
 ## Probes
 
@@ -280,7 +267,7 @@ checks the **same** component, client and connection pool serve again with no re
 | Redis down | A consumer loses nothing: messages published by other instances during the outage, and one being handled when Redis died, are delivered after it returns (at least once); `Publish` from the cut-off instance returns an error instead of dropping the message | `drivers/redis` `TestOutageBusConsumerResumesWithoutLoss` |
 | Redis down | The revocation announcement channel (`account:events`) resubscribes | `drivers/redis` `TestOutagePubSubResubscribes` |
 | Token issuer down | Nothing cached: 503, not 401; cached keys keep working, even stale; a token of an unseen key, or a forged one under a known key id, is refused; after a restart with a rotated key set the new key is picked up with no verifier restart | `kit/auth` `TestIssuerOutageFailsClosedAndRecovers` |
-| No verified certificate | 401 outside dev (not an outage; listed because it is a row of the table) | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`, `kit/grpcx` `identity_test.go` |
+| No verified certificate | 401 outside dev (not an outage; listed because it is a row of the table) | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`, `drivers/grpc/grpcx` `identity_test.go` |
 
 The Redis driver tests run on miniredis everywhere and on a real server as well when `TEST_REDIS_URI` is
 set; the gateway test skips without it and the MongoDB test skips without `TEST_MONGO_URI`; the issuer

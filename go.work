@@ -3,6 +3,7 @@ go 1.26.0
 toolchain go1.26.12
 
 use (
+	./drivers/grpc
 	./drivers/mongo
 	./drivers/otlp
 	./drivers/redis

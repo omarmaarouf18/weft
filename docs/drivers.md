@@ -142,6 +142,27 @@ Provides all four capabilities over one connection.
 | Buffers | 4 KiB read and write per pooled connection, 16 KiB per pipeline connection (go-redis defaults to 32 KiB and 128 KiB); a larger reply is still read in full. Override in the URI: `?read_buffer_size=32768&write_buffer_size=32768` |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
+### `drivers/grpc`
+
+A gRPC server and gRPC clients with the kit's rules: mutual TLS and certificate identity outside dev,
+request ids and trace context, panic recovery, metrics and the standard health service. It is its own
+module, so a service that does not use gRPC links neither gRPC nor protobuf (about 11.6 MiB). It provides
+no capability; it implements `service.Listener`, so its listener opens in `Start` and drains in `Shutdown`.
+
+```go
+g := grpc.New()
+service.Main("orders", func(s *service.Service) error {
+	pb.RegisterOrdersServer(g.Server(), impl) // the listener opens only if Server was called
+	conn, err := g.Dial("user-service")       // reads USER_SERVICE_GRPC
+	...
+}, service.With(g))
+```
+
+| | |
+|---|---|
+| Environment | `GRPC_PORT` (default 9090), `<NAME>_GRPC` for each `Dial` target |
+| Packages | `drivers/grpc` (the driver), `drivers/grpc/grpcx` (server and client builders, interceptors) |
+
 ### `drivers/otlp`
 
 Turns tracing on and exports it over OTLP/HTTP with JSON encoding. Tracing is opt-in: the kit links no

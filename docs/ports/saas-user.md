@@ -14,8 +14,8 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart; generated 
 |---|---|---|---|
 | Production Go lines | 16,820 | 16,913 | +1 % |
 | Test lines | 33,557 | 34,053 | (the original's 103 test files are kept and adapted; 5 files added) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 15.8 MiB | 27.4 MiB; 16.2 MiB with `GOTAGS=nogrpc` (the image build) | +3 % with `nogrpc` |
-| Packages linked | 396 | 486; 370 with `nogrpc` | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 15.8 MiB | 16.0 MiB (gRPC and OpenTelemetry are opt-in drivers, not linked) | +1 % |
+| Packages linked | 396 | 338 | |
 
 There is no saving, and the binary is larger. This service is almost all domain logic (the booking and
 dispatch cascade, price negotiation, escrow and COD settlement, the wallet and ledger, payouts, reconciliation,
@@ -83,7 +83,7 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 - Photos: mount the same volume. `STORAGE_BASE_DIR` is where the encrypted files are, `STORAGE_BASE_URL`
   the prefix of the signed links (default `/api/v1`, as before).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-user`
-  (`.github/workflows/images.yml`, built with `nogrpc`).
+  (`.github/workflows/images.yml`).
 - Memory in production: the port's runtime memory has not been measured (no Docker in the session that
   wrote it); run the benchmark (`bench/saas-core`) before pinning a limit.
 - `-check-env` validates the kit's configuration only (the port's own variables are checked at startup,

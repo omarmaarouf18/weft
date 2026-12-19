@@ -11,12 +11,12 @@
 //   - structured logging, request ids, panic recovery, security headers,
 //     body size limits
 //   - /healthz, /readyz (with each driver's checks) and /metrics
-//   - OpenTelemetry trace propagation over HTTP, gRPC and the bus
+//   - trace propagation over HTTP and the bus when drivers/otlp is used
 //   - the drivers given to With (databases, caches, brokers), connected at
 //     start-up and closed at shutdown, and the capabilities they provide:
 //     event bus, key-value store, pub/sub, rate-limit store
 //   - mTLS on every listener and outbound call outside dev
-//   - a gRPC server when gRPC services are registered
+//   - a gRPC server and clients through drivers/grpc
 //   - graceful shutdown on SIGINT/SIGTERM
 package service
 
@@ -86,7 +86,6 @@ type Service struct {
 	httpLn     net.Listener
 	adminSrv   *http.Server
 	adminLn    net.Listener
-	grpc       grpcState // gRPC server and listener; empty when built with -tags nogrpc
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closers    []func(context.Context) error
@@ -487,11 +486,34 @@ func (s *Service) Start() error {
 		s.Log.Info("admin listening (probes, metrics)", slog.String("addr", al.Addr().String()))
 	}
 
-	if err := s.startGRPC(); err != nil {
-		_ = s.httpSrv.Close()
-		return err
+	for i, d := range s.opts.drivers {
+		l, ok := d.(Listener)
+		if !ok {
+			continue
+		}
+		if err := l.Start(s, s.fail); err != nil {
+			for _, started := range s.opts.drivers[:i] {
+				if sl, ok := started.(Listener); ok {
+					sl.Stop(context.Background())
+				}
+			}
+			_ = s.httpSrv.Close()
+			if s.adminSrv != nil {
+				_ = s.adminSrv.Close()
+			}
+			return fmt.Errorf("service: start %s: %w", d.Name(), err)
+		}
 	}
 	return nil
+}
+
+// fail reports a listener failure; Run then shuts the service down. Only the
+// first failure is kept.
+func (s *Service) fail(err error) {
+	select {
+	case s.serveErr <- err:
+	default:
+	}
 }
 
 // Addr is the bound HTTP address (useful with PORT=0 in tests).
@@ -532,7 +554,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	s.stopGRPC(ctx)
+	for _, d := range s.opts.drivers {
+		if l, ok := d.(Listener); ok {
+			l.Stop(ctx)
+		}
+	}
 	s.cancel()
 	if s.Bus != nil {
 		if err := s.Bus.Close(); err != nil {

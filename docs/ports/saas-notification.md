@@ -14,8 +14,8 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart).
 |---|---|---|---|
 | Production Go lines | 4,528 | 3,900 | −14 % |
 | Test lines | 7,202 | 1,863 | (behaviour-level tests, see below) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 14.1 MiB | 26.0 MiB; 14.6 MiB with `GOTAGS=nogrpc` (the image build) | |
-| Packages linked | 390 | 477; 360 with `nogrpc` | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 14.1 MiB | 14.3 MiB (gRPC and OpenTelemetry are opt-in drivers, not linked) | |
+| Packages linked | 390 | 327 | |
 
 The saving is smaller than the chat port's (−49 %) on purpose: about 1,700 lines (without the new in-memory twin) are business
 logic that the port keeps byte for byte, not infrastructure: the FCM client and its OAuth token
@@ -75,7 +75,7 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
   `/auth/internal/device-token/unregister`. The callers above must reach notification with their own
   certificates (they already do over mTLS).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-notification`
-  (`.github/workflows/images.yml`, built with `nogrpc`).
+  (`.github/workflows/images.yml`).
 - Database name: set `MONGO_DATABASE` (the original read `NOTIFICATION_MONGO_DATABASE`, else
   `MONGO_INITDB_DATABASE`, default `notification_db`). Service URLs and the FCM variables keep their
   names. `PORT`, `TLS_*`, `REDIS_URI`, `MONGO_URI` are the kit's own.
@@ -145,5 +145,5 @@ changed in the kit for this port):
    route (the kit's request log omits the query string). A decision for the SSE helper in 1.
 8. **Mux 405s are plain text.** Clients that parse JSON errors on a wrong method get text; a kit
    option to answer 405 as `{"error": ...}` would keep contracts like this one.
-9. **Binary size.** Handled separately: the `nogrpc` build tag takes this port from 26.0 MiB to
-   14.6 MiB (original: 14.1 MiB).
+9. **Binary size.** Handled: gRPC is the opt-in `drivers/grpc`, so this port links neither gRPC
+   nor OpenTelemetry and builds to 14.3 MiB with no build tag (original: 14.1 MiB).

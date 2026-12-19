@@ -42,7 +42,7 @@ import (
 
 const (
 	mdRequestID = "x-request-id"
-	tracerName  = "github.com/omarmaarouf18/weft/kit/grpcx"
+	tracerName  = "github.com/omarmaarouf18/weft/drivers/grpc/grpcx"
 )
 
 // ServerOptions configures NewServer.

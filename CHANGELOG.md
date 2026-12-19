@@ -157,6 +157,12 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
 
 ### Changed
+- gRPC is a driver. `drivers/grpc` (its own module) holds the server and client (`kit/grpcx` moved to
+  `drivers/grpc/grpcx`, same API), and `Service.GRPC`, `Service.Dial` and `Service.GRPCAddr` became
+  `Driver.Server`, `Driver.Dial` and `Driver.Addr`. The `kit` module no longer requires gRPC, protobuf
+  or OpenTelemetry, and the `nogrpc` build tag is gone: a service links gRPC (about 11.6 MiB) only when it
+  passes `grpc.New()` to `service.With`. Drivers with a listener of their own implement the new
+  `service.Listener` interface. Approved by the owner on 2026-12-19 (decision card in the project).
 - Tracing is opt-in. `kit/obs` and `kit/bus` no longer import OpenTelemetry: `obs.Middleware`,
   `obs.Transport`, `bus.InjectTrace` and `bus.ExtractTrace` go through a dependency-free hook
   (`obs.UseTracing`) that `drivers/otlp` fills when a service uses it. `obs.Setup` is deprecated and does
