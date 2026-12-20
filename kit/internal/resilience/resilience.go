@@ -165,7 +165,7 @@ func NewClient(client *http.Client, serviceName string, maxRetries int, attemptT
 func (rc *ResilienceClient) Do(req *http.Request) (*http.Response, error) {
 	isIdempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
 	maxAttempts := 1
-	if isIdempotent {
+	if isIdempotent && rc.maxRetries > 0 {
 		maxAttempts = rc.maxRetries + 1
 	}
 
@@ -280,7 +280,7 @@ func NewRoundTripper(underlying http.RoundTripper, serviceName string, maxRetrie
 func (rt *ResilienceRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	isIdempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
 	maxAttempts := 1
-	if isIdempotent {
+	if isIdempotent && rt.maxRetries > 0 {
 		maxAttempts = rt.maxRetries + 1
 	}
 

@@ -469,3 +469,35 @@ func TestResilienceRoundTripper_SwitchingProtocolsPreserved(t *testing.T) {
 		t.Errorf("expected resp.Body to implement io.ReadWriteCloser for WebSocket upgrades, got %T", resp.Body)
 	}
 }
+
+// A negative maxRetries must still make one attempt, never return (nil, nil) (#148).
+func TestNegativeMaxRetriesStillAttemptsOnce(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		hits.Store(0)
+		rc := NewClient(srv.Client(), "neg-client-"+method, -1, time.Second)
+		req, _ := http.NewRequest(method, srv.URL, nil)
+		resp, err := rc.Do(req)
+		if err != nil || resp == nil {
+			t.Fatalf("Do %s: resp=%v err=%v", method, resp, err)
+		}
+		resp.Body.Close()
+
+		rt := NewRoundTripper(http.DefaultTransport, "neg-rt-"+method, -1, time.Second)
+		req, _ = http.NewRequest(method, srv.URL, nil)
+		resp, err = rt.RoundTrip(req)
+		if err != nil || resp == nil {
+			t.Fatalf("RoundTrip %s: resp=%v err=%v", method, resp, err)
+		}
+		resp.Body.Close()
+		if n := hits.Load(); n != 2 {
+			t.Fatalf("%s: want 2 hits (one per client), got %d", method, n)
+		}
+	}
+}

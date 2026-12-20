@@ -44,7 +44,8 @@ type Options struct {
 	BaseURL string
 	// TLS is the client TLS config (from tlsx.ClientConfig); nil = plain.
 	TLS *tls.Config
-	// MaxRetries for GET/HEAD (default 2). Other methods are never retried.
+	// MaxRetries for GET/HEAD: 0 means the default of 2, a negative value
+	// turns retries off (one attempt). Other methods are never retried.
 	MaxRetries int
 	// AttemptTimeout bounds time to response headers per attempt (default 5s).
 	AttemptTimeout time.Duration
@@ -100,8 +101,11 @@ func New(o Options) (*Client, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("svcclient: %s: base URL must be absolute (got %q)", o.Name, o.BaseURL)
 	}
-	if o.MaxRetries == 0 {
+	switch {
+	case o.MaxRetries == 0:
 		o.MaxRetries = 2
+	case o.MaxRetries < 0:
+		o.MaxRetries = 0
 	}
 	if o.AttemptTimeout <= 0 {
 		o.AttemptTimeout = 5 * time.Second

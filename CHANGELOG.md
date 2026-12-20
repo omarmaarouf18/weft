@@ -3,6 +3,12 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
+## Unreleased
+
+### kit
+- `svcclient`: a negative `MaxRetries` now means no retries (one attempt); before, GET and HEAD
+  returned a nil response with a nil error. The retry loop always makes at least one attempt (#148).
+
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
