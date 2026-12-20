@@ -8,6 +8,7 @@ package kv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -33,6 +34,35 @@ type Store interface {
 	// remaining lifetime (an attempt counter stored with a code). It reports
 	// false, and stores nothing, when key does not exist.
 	Replace(ctx context.Context, key string, value []byte) (bool, error)
+}
+
+// SetNXer is implemented by stores that can claim a key atomically. Both
+// stores in this module (Memory and the Redis driver's KV) implement it; it
+// is a separate interface so that a Store written elsewhere stays valid.
+// Call it through the SetNX function.
+type SetNXer interface {
+	// SetNX stores value under key with ttl only if key is absent (a missing
+	// or expired entry counts as absent), and reports whether it did. When
+	// several callers claim the same key at once, exactly one gets true
+	// (idempotency keys, in-flight locks). An existing entry is left as it
+	// is, value and lifetime.
+	SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (stored bool, err error)
+}
+
+// ErrNoSetNX is returned by SetNX for a store that does not implement
+// SetNXer. It wraps errors.ErrUnsupported.
+var ErrNoSetNX = fmt.Errorf("kv: store cannot set if absent: %w", errors.ErrUnsupported)
+
+// SetNX claims key on s: it stores value with ttl only if key is absent and
+// reports whether it did (see SetNXer). It fails with ErrNoSetNX when s does
+// not implement SetNXer, rather than falling back to a Get then Set that two
+// callers could both win.
+func SetNX(ctx context.Context, s Store, key string, value []byte, ttl time.Duration) (bool, error) {
+	n, ok := s.(SetNXer)
+	if !ok {
+		return false, ErrNoSetNX
+	}
+	return n.SetNX(ctx, key, value, ttl)
 }
 
 // ErrEmptyKey is returned for an empty key by every implementation.
@@ -97,6 +127,13 @@ func (m *Memory) Set(_ context.Context, key string, value []byte, ttl time.Durat
 	if ttl > 0 {
 		e.expires = now.Add(ttl)
 	}
+	m.store(now, key, e)
+	return nil
+}
+
+// store writes e under key and sweeps expired entries every 1024 writes.
+// m.mu must be held.
+func (m *Memory) store(now time.Time, key string, e entry) {
 	m.items[key] = e
 	m.writes++
 	if m.writes%1024 == 0 {
@@ -106,7 +143,27 @@ func (m *Memory) Set(_ context.Context, key string, value []byte, ttl time.Durat
 			}
 		}
 	}
-	return nil
+}
+
+var _ SetNXer = (*Memory)(nil)
+
+// SetNX implements SetNXer.
+func (m *Memory) SetNX(_ context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	if key == "" {
+		return false, ErrEmptyKey
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	if e, ok := m.items[key]; ok && !e.expired(now) {
+		return false, nil
+	}
+	e := entry{value: append([]byte(nil), value...)}
+	if ttl > 0 {
+		e.expires = now.Add(ttl)
+	}
+	m.store(now, key, e)
+	return true, nil
 }
 
 // Delete implements Store.

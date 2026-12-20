@@ -5,6 +5,12 @@ All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (G
 
 ## Unreleased
 
+### kit
+- `kv`: `SetNX` claims a key only if it is absent, atomically (idempotency keys, in-flight locks).
+  It is the optional `kv.SetNXer` interface, so existing stores stay valid; `kv.Memory` and the
+  Redis driver's `KV` (`SET NX PX`) implement it, `kvtest` checks it, and `kv.SetNX` returns
+  `kv.ErrNoSetNX` for a store without it.
+
 ## v0.1.0
 
 First release, extracted from saas-core and elmetr-academy.
