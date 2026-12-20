@@ -3,6 +3,13 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
+## Unreleased
+
+### kit
+- `ratelimit`: `NewLockout(store, prefix, Policy)` with `Locked`, `RecordFailure` and `Reset` locks a
+  key after failures under any `Policy`, per client or as one global ceiling over all clients. It
+  fails closed like the other limiters (#145).
+
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
