@@ -5,6 +5,11 @@ All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (G
 
 ## Unreleased
 
+### kit
+- `httpx`: `DecodeJSON` / `DecodeJSONLimit` decode one JSON value from a request body with a size cap
+  (1 MiB by default), reject trailing data, and answer 400 `invalid_json` or 413 `body_too_large`
+  through `WriteSafeError`.
+
 ## v0.1.0
 
 First release, extracted from saas-core and elmetr-academy.
