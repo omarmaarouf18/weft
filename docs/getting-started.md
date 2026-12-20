@@ -112,6 +112,11 @@ srv := httptest.NewServer(s.Handler())
 alice := tk.Token(t, "alice") // Authorization: Bearer <alice>
 ```
 
+`testutil` also has the fakes handler tests keep rewriting: `NewFaultKV` (an in-memory `kv.Store`
+that fails on demand per operation and key, with `Flush`), `NewLimits` (a `ratelimit.Store` with
+`Flush`), `tk.IssueClaims(t, c)` to sign claims as given (an expired token, a wrong role), and
+`r.TLS = testutil.PeerState("auth-service")` to send a request as another service.
+
 Test your MongoDB store against a real server when `TEST_MONGO_URI` is set (CI provides one), and the
 in-memory twin always, with the same assertions.
 
