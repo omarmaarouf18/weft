@@ -5,6 +5,14 @@ All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (G
 
 ## Unreleased
 
+### kit
+- `pubsub`: `SubscribeSkipOwn` and the optional `OwnSkipper` interface leave out this instance's own
+  messages without changing the payload (#131). `Memory.NewInstance` stands for another instance on
+  the same in-process broker. `pubsubtest` checks it for implementations that provide it.
+
+### drivers/redis
+- `PubSub` implements `pubsub.OwnSkipper`.
+
 ## v0.1.0
 
 First release, extracted from saas-core and elmetr-academy.

@@ -25,7 +25,8 @@ type Handler func(channel string, msg []byte)
 // revocations) depend on this half alone.
 type Publisher interface {
 	// Publish sends msg to the subscribers of channel on every instance,
-	// including subscribers in this process.
+	// including subscribers in this process (except those that asked to
+	// skip this instance's messages with SubscribeSkipOwn).
 	Publish(ctx context.Context, channel string, msg []byte) error
 }
 
@@ -50,6 +51,36 @@ type Subscription interface {
 // ErrNoChannels is returned by Subscribe without channels.
 var ErrNoChannels = errors.New("pubsub: no channels")
 
+// OwnSkipper is implemented by a PubSub that can leave out the messages
+// published through itself (this instance). Memory and drivers/redis
+// implement it; call it through SubscribeSkipOwn.
+type OwnSkipper interface {
+	// SubscribeSkipOwn is Subscribe, except that messages published
+	// through this same PubSub value are not delivered to h. Messages from
+	// every other instance are, unchanged: nothing is added to the payload,
+	// so publishers and subscribers that do not use it (older instances,
+	// other languages) interoperate as before.
+	SubscribeSkipOwn(ctx context.Context, h Handler, channels ...string) (Subscription, error)
+}
+
+// ErrSkipOwnUnsupported is returned by SubscribeSkipOwn when ps does not
+// implement OwnSkipper.
+var ErrSkipOwnUnsupported = errors.New("pubsub: this implementation cannot skip its own messages")
+
+// SubscribeSkipOwn subscribes h to channels on ps, leaving out the messages
+// this instance published through ps. It is for a service that delivers a
+// message locally first and then publishes it for the other instances, so
+// it does not receive its own message back. It returns
+// ErrSkipOwnUnsupported, and subscribes nothing, when ps does not implement
+// OwnSkipper.
+func SubscribeSkipOwn(ctx context.Context, ps PubSub, h Handler, channels ...string) (Subscription, error) {
+	o, ok := ps.(OwnSkipper)
+	if !ok {
+		return nil, ErrSkipOwnUnsupported
+	}
+	return o.SubscribeSkipOwn(ctx, h, channels...)
+}
+
 // Match reports whether channel is selected by pattern (exact, or a prefix
 // when pattern ends in "*"). Drivers without native patterns use it.
 func Match(pattern, channel string) bool {
@@ -62,7 +93,13 @@ func Match(pattern, channel string) bool {
 // Memory is an in-process PubSub. Each subscription has its own queue of
 // QueueSize messages; when a slow handler lets it fill up, new messages for
 // that subscription are dropped (at most once, as with any driver).
-type Memory struct {
+//
+// One Memory is one instance for SubscribeSkipOwn. NewInstance returns
+// another instance on the same broker, for tests that stand for several
+// instances of a service in one process.
+type Memory struct{ b *memBroker }
+
+type memBroker struct {
 	mu   sync.RWMutex
 	subs map[*memSub]struct{}
 	size int
@@ -79,8 +116,15 @@ func NewMemory(o MemoryOptions) *Memory {
 	if o.QueueSize <= 0 {
 		o.QueueSize = 1024
 	}
-	return &Memory{subs: map[*memSub]struct{}{}, size: o.QueueSize}
+	return &Memory{b: &memBroker{subs: map[*memSub]struct{}{}, size: o.QueueSize}}
 }
+
+// NewInstance returns another instance on m's broker: messages published
+// through either reach the subscribers of both, and SubscribeSkipOwn on
+// one still receives what the other publishes.
+func (m *Memory) NewInstance() *Memory { return &Memory{b: m.b} }
+
+var _ OwnSkipper = (*Memory)(nil)
 
 type memMsg struct {
 	channel string
@@ -89,11 +133,12 @@ type memMsg struct {
 
 type memSub struct {
 	patterns []string
+	skipFrom *Memory // non-nil: messages published through it are left out
 	queue    chan memMsg
 	stop     chan struct{}
 	done     chan struct{}
 	once     sync.Once
-	owner    *Memory
+	owner    *memBroker
 }
 
 // Publish implements Publisher.
@@ -101,9 +146,12 @@ func (m *Memory) Publish(_ context.Context, channel string, msg []byte) error {
 	if channel == "" {
 		return errors.New("pubsub: empty channel")
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for s := range m.subs {
+	m.b.mu.RLock()
+	defer m.b.mu.RUnlock()
+	for s := range m.b.subs {
+		if s.skipFrom == m {
+			continue
+		}
 		for _, p := range s.patterns {
 			if Match(p, channel) {
 				select {
@@ -119,19 +167,30 @@ func (m *Memory) Publish(_ context.Context, channel string, msg []byte) error {
 
 // Subscribe implements PubSub.
 func (m *Memory) Subscribe(ctx context.Context, h Handler, channels ...string) (Subscription, error) {
+	return m.subscribe(ctx, nil, h, channels)
+}
+
+// SubscribeSkipOwn implements OwnSkipper: messages published through m are
+// not delivered to h.
+func (m *Memory) SubscribeSkipOwn(ctx context.Context, h Handler, channels ...string) (Subscription, error) {
+	return m.subscribe(ctx, m, h, channels)
+}
+
+func (m *Memory) subscribe(ctx context.Context, skipFrom *Memory, h Handler, channels []string) (Subscription, error) {
 	if len(channels) == 0 {
 		return nil, ErrNoChannels
 	}
 	s := &memSub{
 		patterns: append([]string(nil), channels...),
-		queue:    make(chan memMsg, m.size),
+		skipFrom: skipFrom,
+		queue:    make(chan memMsg, m.b.size),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
-		owner:    m,
+		owner:    m.b,
 	}
-	m.mu.Lock()
-	m.subs[s] = struct{}{}
-	m.mu.Unlock()
+	m.b.mu.Lock()
+	m.b.subs[s] = struct{}{}
+	m.b.mu.Unlock()
 	go func() {
 		defer close(s.done)
 		for {
