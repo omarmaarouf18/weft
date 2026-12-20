@@ -13,7 +13,8 @@
 //
 //	ROUTES              "/auth/=http://auth:8080,/orders/=http://orders:8080"
 //	API_PREFIX          optional prefix removed before routing (for example /api/v1)
-//	TRUSTED_PROXIES     IPs of the TLS terminator in front (for example Caddy)
+//	TRUSTED_PROXIES     IPs or CIDR ranges of the TLS terminator in front (for
+//	                    example Caddy): "10.0.0.5,172.16.0.0/12"
 //	CORS_ORIGINS        exact browser origins allowed
 //	RATE_LIMIT_PER_MIN  requests per client IP per minute (default 300)
 package main
@@ -25,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -85,6 +87,41 @@ func ParseRoutes(spec string) ([]Route, error) {
 // forged through it.
 var strippedHeaders = [...]string{"X-Internal-Token", "X-Gateway-Secret"}
 
+// ParseTrustedProxies reads TRUSTED_PROXIES entries: single addresses
+// ("10.0.0.5", "::1") or CIDR ranges ("10.0.0.0/8", "fd00::/8"). Anything else
+// is an error, so a typo fails startup instead of silently trusting nobody.
+func ParseTrustedProxies(items []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			p, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, fmt.Errorf("gateway: TRUSTED_PROXIES entry %q is not an IP or CIDR range", item)
+			}
+			if p.Addr().Is4In6() {
+				// ::ffff:10.0.0.0/104 means 10.0.0.0/8; clients are compared unmapped.
+				if p.Bits() < 96 {
+					return nil, fmt.Errorf("gateway: TRUSTED_PROXIES entry %q is not an IP or CIDR range", item)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(item)
+		if err != nil || a.Zone() != "" {
+			return nil, fmt.Errorf("gateway: TRUSTED_PROXIES entry %q is not an IP or CIDR range", item)
+		}
+		a = a.Unmap()
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out, nil
+}
+
 func isInternal(path string) bool {
 	p := strings.ToLower(path)
 	return strings.HasPrefix(p, "/internal/") || strings.Contains(p, "/internal/") || p == "/internal"
@@ -93,10 +130,12 @@ func isInternal(path string) bool {
 func setup(s *service.Service) error {
 	routes, err := ParseRoutes(s.Env.Required("ROUTES"))
 	s.Env.Check(err)
+	trusted, err := ParseTrustedProxies(s.Env.List("TRUSTED_PROXIES"))
+	s.Env.Check(err)
 	g := &Gateway{
 		routes:    routes,
 		prefix:    strings.TrimRight(s.Env.String("API_PREFIX", ""), "/"),
-		trusted:   s.Env.List("TRUSTED_PROXIES"),
+		trusted:   trusted,
 		origins:   s.Env.List("CORS_ORIGINS"),
 		log:       s.Log,
 		transport: newTransport(s),
@@ -140,7 +179,7 @@ type Gateway struct {
 	routes    []Route
 	proxies   map[string]*httputil.ReverseProxy
 	prefix    string
-	trusted   []string
+	trusted   []netip.Prefix
 	origins   []string
 	limiter   *ratelimit.RateLimiter
 	log       *slog.Logger
@@ -237,18 +276,33 @@ func (g *Gateway) clientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	for _, t := range g.trusted {
-		if t == host {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				first, _, _ := strings.Cut(xff, ",")
-				if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
-					return ip.String()
-				}
+	if g.isTrusted(host) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+				return ip.String()
 			}
-			break
 		}
 	}
 	return host
+}
+
+// isTrusted reports whether host (the peer address) falls in TRUSTED_PROXIES.
+func (g *Gateway) isTrusted(host string) bool {
+	if len(g.trusted) == 0 {
+		return false
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	a = a.WithZone("").Unmap()
+	for _, p := range g.trusted {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // cors answers preflight requests and sets headers for allowed origins. It
