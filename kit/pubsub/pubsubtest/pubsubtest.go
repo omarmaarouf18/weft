@@ -1,6 +1,7 @@
 // Package pubsubtest is the conformance suite every pubsub.PubSub
 // implementation must pass. NewPair returns two handles on the same
-// broker, standing for two instances of a service.
+// broker, standing for two instances of a service. Implementations of
+// pubsub.OwnSkipper also run RunSkipOwn.
 package pubsubtest
 
 import (
@@ -122,6 +123,111 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 			t.Fatalf("Subscribe() = %v, want pubsub.ErrNoChannels", err)
 		}
 	})
+}
+
+// RunSkipOwn checks pubsub.SubscribeSkipOwn, for implementations of
+// pubsub.OwnSkipper. Unlike Run, newPair must return two distinct
+// instances on the same, otherwise empty, broker: messages a publishes are
+// a's own and b's are not. It fails when a is not a pubsub.OwnSkipper.
+func RunSkipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
+	t.Helper()
+	ctx := context.Background()
+	pair := func(t *testing.T) (a, b pubsub.PubSub) {
+		t.Helper()
+		a, b = newPair(t)
+		if _, ok := a.(pubsub.OwnSkipper); !ok {
+			t.Fatalf("%T does not implement pubsub.OwnSkipper", a)
+		}
+		return a, b
+	}
+
+	t.Run("other instances still delivered, plain subscribers unchanged", func(t *testing.T) {
+		a, b := pair(t)
+		skip, plainA, plainB := &recorder{}, &recorder{}, &recorder{}
+		closeAll(t, mustSkipOwn(t, a, skip.h, "n"), mustSub(t, a, plainA.h, "n"), mustSub(t, b, plainB.h, "n"))
+		_ = a.Publish(ctx, "n", []byte("mine"))
+		_ = b.Publish(ctx, "n", []byte("theirs"))
+		plainA.wait(t, 2)
+		plainB.wait(t, 2)
+		skip.wait(t, 1)
+		time.Sleep(100 * time.Millisecond)
+		if got := skip.all(); len(got) != 1 || got[0] != "n=theirs" {
+			t.Fatalf("skip-own subscriber got %v, want only n=theirs", got)
+		}
+	})
+
+	t.Run("every own message is skipped", func(t *testing.T) {
+		a, b := pair(t)
+		skip := &recorder{}
+		closeAll(t, mustSkipOwn(t, a, skip.h, "n"))
+		for range 3 {
+			_ = a.Publish(ctx, "n", []byte("dup"))
+		}
+		_ = a.Publish(ctx, "n", []byte("other"))
+		_ = b.Publish(ctx, "n", []byte("end"))
+		skip.wait(t, 1)
+		time.Sleep(100 * time.Millisecond)
+		if got := skip.all(); len(got) != 1 || got[0] != "n=end" {
+			t.Fatalf("got %v, want only n=end", got)
+		}
+	})
+
+	t.Run("an identical message from another instance arrives once", func(t *testing.T) {
+		a, b := pair(t)
+		skip := &recorder{}
+		closeAll(t, mustSkipOwn(t, a, skip.h, "n"))
+		_ = a.Publish(ctx, "n", []byte("same"))
+		_ = b.Publish(ctx, "n", []byte("same"))
+		skip.wait(t, 1)
+		time.Sleep(100 * time.Millisecond)
+		if got := skip.all(); len(got) != 1 || got[0] != "n=same" {
+			t.Fatalf("got %v, want n=same once", got)
+		}
+	})
+
+	t.Run("prefix patterns and overlapping channels", func(t *testing.T) {
+		a, b := pair(t)
+		skip := &recorder{}
+		closeAll(t, mustSkipOwn(t, a, skip.h, "ws:*", "ws:1", "ws:1"))
+		_ = a.Publish(ctx, "ws:1", []byte("mine"))
+		_ = a.Publish(ctx, "ws:2", []byte("mine"))
+		_ = b.Publish(ctx, "ws:2", []byte("theirs"))
+		skip.wait(t, 1)
+		time.Sleep(100 * time.Millisecond)
+		for _, m := range skip.all() {
+			if m != "ws:2=theirs" {
+				t.Fatalf("got %v, want only ws:2=theirs", skip.all())
+			}
+		}
+	})
+
+	t.Run("close and cancel stop delivery", func(t *testing.T) {
+		a, b := pair(t)
+		r := &recorder{}
+		sub := mustSkipOwn(t, a, r.h, "c")
+		_ = b.Publish(ctx, "c", []byte("1"))
+		r.wait(t, 1)
+		if err := sub.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_ = b.Publish(ctx, "c", []byte("2"))
+		time.Sleep(150 * time.Millisecond)
+		if n := len(r.all()); n != 1 {
+			t.Fatalf("%d messages after Close, want 1", n)
+		}
+		if _, err := pubsub.SubscribeSkipOwn(ctx, a, r.h); !errors.Is(err, pubsub.ErrNoChannels) {
+			t.Fatalf("SubscribeSkipOwn() = %v, want pubsub.ErrNoChannels", err)
+		}
+	})
+}
+
+func mustSkipOwn(t *testing.T, ps pubsub.PubSub, h pubsub.Handler, ch ...string) pubsub.Subscription {
+	t.Helper()
+	s, err := pubsub.SubscribeSkipOwn(context.Background(), ps, h, ch...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func mustSub(t *testing.T, ps pubsub.PubSub, h pubsub.Handler, ch ...string) pubsub.Subscription {

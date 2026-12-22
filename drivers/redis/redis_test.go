@@ -59,6 +59,20 @@ func TestPubSubConformance(t *testing.T) {
 	})
 }
 
+func TestPubSubSkipOwnConformance(t *testing.T) {
+	pubsubtest.RunSkipOwn(t, func(t *testing.T) (pubsub.PubSub, pubsub.PubSub) {
+		mr := miniredis.RunT(t)
+		return weftredis.NewPubSub(client(t, mr)), weftredis.NewPubSub(client(t, mr))
+	})
+}
+
+func TestPubSubIsComparable(t *testing.T) {
+	a := weftredis.NewPubSub(nil)
+	if *a == *weftredis.NewPubSub(nil) {
+		t.Fatal("two PubSubs must be distinct instances")
+	}
+}
+
 func TestLimitsConformance(t *testing.T) {
 	ratelimittest.Run(t, func(t *testing.T) ratelimittest.Harness {
 		mr := miniredis.RunT(t)

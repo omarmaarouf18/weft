@@ -16,6 +16,12 @@ it. The kit defines the what as small interfaces, the *capabilities*. Drivers pr
 order was paid), `pubsub` for notices that only matter to whoever is listening now (a message for a
 connected socket, "close this user's connections").
 
+A service that delivers a message locally and then publishes it for the other instances subscribes
+with `pubsub.SubscribeSkipOwn(ctx, s.PubSub, h, channels...)`: messages published through the same
+`PubSub` value are left out, nothing is added to the payload, so older instances and other
+languages on the same channels keep working. It is an optional method (`pubsub.OwnSkipper`);
+`pubsub.NewMemory` and the Redis driver implement it, and `pubsubtest.RunSkipOwn` checks it.
+
 Each capability ships an **in-memory implementation in the core** (`bus.NewMemory`, `kv.NewMemory`,
 `pubsub.NewMemory`, `ratelimit.NewMemoryStore`). They have the same semantics within one process and
 are what tests and local runs use.
