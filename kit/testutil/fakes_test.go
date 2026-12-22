@@ -204,7 +204,9 @@ func TestPeerState(t *testing.T) {
 }
 
 // TestOnlyTestsImportTestutil keeps IssueClaims and the fakes out of
-// production code: only _test.go files may import this package.
+// production code. Tests may import this package, and so may test-helper
+// packages, named like kvtest or storetest with a "test" suffix; production
+// code may import neither, so testutil cannot reach it through a helper.
 func TestOnlyTestsImportTestutil(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -213,7 +215,10 @@ func TestOnlyTestsImportTestutil(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Skipf("repository root not found at %s", root)
 	}
-	const path = "github.com/omarmaarouf18/weft/kit/testutil"
+	const (
+		module = "github.com/omarmaarouf18/weft/"
+		path   = module + "kit/testutil"
+	)
 	self := filepath.Join(root, "kit", "testutil")
 	fset := token.NewFileSet()
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -233,10 +238,17 @@ func TestOnlyTestsImportTestutil(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if strings.HasSuffix(f.Name.Name, "test") {
+			return nil // a test-helper package
+		}
+		rel, _ := filepath.Rel(root, p)
 		for _, imp := range f.Imports {
-			if v, _ := strconv.Unquote(imp.Path.Value); v == path || strings.HasPrefix(v, path+"/") {
-				rel, _ := filepath.Rel(root, p)
-				t.Errorf("%s imports %s; only tests may", rel, path)
+			v, _ := strconv.Unquote(imp.Path.Value)
+			switch {
+			case v == path || strings.HasPrefix(v, path+"/"):
+				t.Errorf("%s imports %s; only tests and test-helper packages may", rel, v)
+			case strings.HasPrefix(v, module) && strings.HasSuffix(v, "test"):
+				t.Errorf("%s imports the test-helper package %s; only tests and test-helper packages may", rel, v)
 			}
 		}
 		return nil
