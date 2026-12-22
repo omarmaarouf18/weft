@@ -95,7 +95,7 @@ func TestServiceIdentityFromCertificates(t *testing.T) {
 	s, err := New("orders", WithGetenv(envOf(map[string]string{
 		"APP_ENV": "production", "PORT": "0", "GRPC_PORT": "0",
 		"TLS_CERT_PATH": cert, "TLS_KEY_PATH": key, "TLS_CA_PATH": p.caPath,
-	})), BehindGateway(), WithRegistry(obs.NewRegistry()))
+	})), BehindGateway(), WithoutBus(), WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}

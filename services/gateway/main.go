@@ -1,8 +1,9 @@
 // Command gateway is the single public entry point. It routes by path prefix
 // to internal services, and on the way:
-//   - removes any X-Internal-Token a client sent, and adds X-Gateway-Secret
-//   - sets X-Forwarded-For to the real client address (trusting it only
-//     from TRUSTED_PROXIES)
+//   - removes the X-Internal-Token and X-Gateway-Secret headers a client sent
+//     (weft no longer reads them, but a backend not yet on weft may)
+//   - sets X-Forwarded-For and X-Real-IP to the real client address
+//     (trusting a reported one only from TRUSTED_PROXIES)
 //   - refuses /internal/ paths, which are for service-to-service calls only
 //   - rate limits per client IP, shared by every instance (ratelimit.Store)
 //   - answers CORS for CORS_ORIGINS
@@ -30,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
@@ -42,7 +42,7 @@ import (
 func main() {
 	// The gateway keeps no state of its own: Redis only shares the rate
 	// limits between its instances.
-	service.Main("gateway", setup, service.PublicListener(), service.WithLargeBodies("/"),
+	service.Main("gateway", setup, service.PublicListener(), service.WithoutBus(), service.WithLargeBodies("/"),
 		service.With(redis.New(redis.Required(), redis.Provide(redis.CapLimits))))
 }
 
@@ -80,6 +80,11 @@ func ParseRoutes(spec string) ([]Route, error) {
 	return out, nil
 }
 
+// strippedHeaders are the removed shared-secret headers (ADR 0010). The
+// gateway drops them from every client request so they can never be
+// forged through it.
+var strippedHeaders = [...]string{"X-Internal-Token", "X-Gateway-Secret"}
+
 func isInternal(path string) bool {
 	p := strings.ToLower(path)
 	return strings.HasPrefix(p, "/internal/") || strings.Contains(p, "/internal/") || p == "/internal"
@@ -88,13 +93,9 @@ func isInternal(path string) bool {
 func setup(s *service.Service) error {
 	routes, err := ParseRoutes(s.Env.Required("ROUTES"))
 	s.Env.Check(err)
-	if !s.Config.Dev && s.Config.GatewaySecret == "" {
-		s.Env.Check(errors.New("config: GATEWAY_SECRET is required outside dev"))
-	}
 	g := &Gateway{
 		routes:    routes,
 		prefix:    strings.TrimRight(s.Env.String("API_PREFIX", ""), "/"),
-		secret:    s.Config.GatewaySecret,
 		trusted:   s.Env.List("TRUSTED_PROXIES"),
 		origins:   s.Env.List("CORS_ORIGINS"),
 		log:       s.Log,
@@ -139,7 +140,6 @@ type Gateway struct {
 	routes    []Route
 	proxies   map[string]*httputil.ReverseProxy
 	prefix    string
-	secret    string
 	trusted   []string
 	origins   []string
 	limiter   *ratelimit.RateLimiter
@@ -159,8 +159,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		path = strings.TrimPrefix(path, g.prefix)
 	}
-	if isInternal(path) || strings.Contains(r.URL.RawPath, "%2") {
-		// Encoded slashes or dots could smuggle a path past prefix checks.
+	if isInternal(path) || strings.Contains(r.URL.RawPath, "%2") || strings.Contains(path, `\`) {
+		// Encoded slashes or dots could smuggle a path past prefix checks,
+		// and so could backslashes (raw or %5C), which some servers behind a
+		// gateway read as slashes ("/orders/..\internal\x").
 		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
@@ -203,14 +205,18 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
-			// The outbound request starts from the inbound headers: drop
-			// anything only services may set, then add the gateway's mark.
-			pr.Out.Header.Del(auth.HeaderInternalToken)
-			pr.Out.Header.Del(auth.HeaderGatewaySecret)
-			if g.secret != "" {
-				pr.Out.Header.Set(auth.HeaderGatewaySecret, g.secret)
+			// weft removed these shared headers (ADR 0010), but a backend
+			// that is not on weft yet may still trust them: never pass on
+			// a client's copy.
+			for _, h := range strippedHeaders {
+				pr.Out.Header.Del(h)
 			}
-			pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("X-Forwarded-For"))
+			// One client address, in both headers apps read it from, so a
+			// client cannot pass a forged one through X-Real-IP. (Rewrite has
+			// already dropped Forwarded and the client's X-Forwarded-*.)
+			client := pr.In.Header.Get("X-Forwarded-For")
+			pr.Out.Header.Set("X-Forwarded-For", client)
+			pr.Out.Header.Set("X-Real-IP", client)
 			pr.Out.Header.Set("X-Forwarded-Prefix", g.prefix+rt.Prefix)
 			if id := httpx.RequestIDFrom(pr.In.Context()); id != "" {
 				pr.Out.Header.Set(httpx.HeaderRequestID, id)

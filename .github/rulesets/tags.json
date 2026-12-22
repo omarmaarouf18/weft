@@ -14,8 +14,7 @@
       "parameters": {}
     },
     {
-      "type": "update",
-      "parameters": {}
+      "type": "update"
     },
     {
       "type": "deletion",

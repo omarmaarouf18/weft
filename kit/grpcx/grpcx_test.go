@@ -50,10 +50,10 @@ var probeDesc = grpc.ServiceDesc{
 	}},
 }
 
-func start(t *testing.T, p *probeServer, token string) (string, *obs.Registry) {
+func start(t *testing.T, p *probeServer, _ string) (string, *obs.Registry) {
 	t.Helper()
 	reg := obs.NewRegistry()
-	s := NewServer(ServerOptions{Service: "svc", InternalToken: token, Registry: reg})
+	s := NewServer(ServerOptions{Service: "svc", Registry: reg})
 	s.RegisterService(&probeDesc, p)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -73,21 +73,16 @@ func TestTokenRequestIDAndMetrics(t *testing.T) {
 	p := &probeServer{seen: make(chan string, 1)}
 	addr, reg := start(t, p, "secret-token")
 
-	bad, _ := Dial(addr, ClientOptions{InternalToken: "wrong"})
-	defer bad.Close()
-	if err := call(context.Background(), bad); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("wrong token: %v, want Unauthenticated", err)
-	}
+	conn, _ := Dial(addr, ClientOptions{})
+	defer conn.Close()
 
-	// The health service stays reachable without a token (orchestrator probes).
-	if _, err := healthpb.NewHealthClient(bad).Check(context.Background(), &healthpb.HealthCheckRequest{}); err != nil {
+	// The health service stays reachable (orchestrator probes).
+	if _, err := healthpb.NewHealthClient(conn).Check(context.Background(), &healthpb.HealthCheckRequest{}); err != nil {
 		t.Fatalf("health without token: %v", err)
 	}
 
-	good, _ := Dial(addr, ClientOptions{InternalToken: "secret-token"})
-	defer good.Close()
 	ctx := httpx.WithRequestID(context.Background(), "req-77")
-	if err := call(ctx, good); err != nil {
+	if err := call(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-p.seen; got != "req-77" {

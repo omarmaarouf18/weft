@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/service"
@@ -47,6 +48,8 @@ type Driver struct {
 	client   *goredis.Client // injected with WithClient; not closed by the driver
 	conn     ConnectOptions
 	rdb      *goredis.Client
+	maxLen   int64
+	every    time.Duration
 }
 
 // Option configures New.
@@ -74,9 +77,18 @@ func Provide(caps ...Capability) Option {
 // keeps ownership: the driver does not close it.
 func WithClient(c *goredis.Client) Option { return func(d *Driver) { d.client = c } }
 
+// BusMaxLen caps each bus stream and dead-letter stream at about n entries
+// (default 100000; see BusOptions.MaxLen for how trimming works). Size it
+// so the slowest consumer group never falls that far behind.
+func BusMaxLen(n int64) Option { return func(d *Driver) { d.maxLen = n } }
+
+// backlogEvery is how often the driver reads the bus backlog for the
+// bus_consumer_* gauges.
+const backlogEvery = 15 * time.Second
+
 // New returns a Redis driver.
 func New(opts ...Option) *Driver {
-	d := &Driver{provide: map[Capability]bool{CapBus: true, CapKV: true, CapPubSub: true, CapLimits: true}}
+	d := &Driver{provide: map[Capability]bool{CapBus: true, CapKV: true, CapPubSub: true, CapLimits: true}, every: backlogEvery}
 	for _, o := range opts {
 		o(d)
 	}
@@ -122,7 +134,14 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 	s.Health.Add("redis", func(ctx context.Context) error { return rdb.Ping(ctx).Err() })
 	var caps service.Capabilities
 	if d.provide[CapBus] {
-		caps.Bus = NewBus(rdb, BusOptions{Logger: s.Log})
+		b := NewBus(rdb, BusOptions{Logger: s.Log, MaxLen: d.maxLen})
+		caps.Bus = b
+		if s.Metrics != nil {
+			wctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+			done := make(chan struct{})
+			go func() { defer close(done); b.watchBacklog(wctx, s.Metrics, s.Name, d.every) }()
+			s.OnShutdown(func(context.Context) error { stop(); <-done; return nil })
+		}
 	}
 	if d.provide[CapKV] {
 		caps.KV = NewKV(rdb, "")
@@ -138,6 +157,16 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 	}
 	s.Log.Info("redis connected", slog.Any("provides", d.provided()))
 	return nil
+}
+
+// Provides implements service.Provider: the capabilities Open will offer,
+// known after Configure. None when Redis is not configured (the driver then
+// stays idle).
+func (d *Driver) Provides() []string {
+	if d.client == nil && !d.configured() {
+		return nil
+	}
+	return d.provided()
 }
 
 func (d *Driver) provided() []string {

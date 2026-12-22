@@ -83,17 +83,6 @@ func TestAuthRateLimiter(t *testing.T) {
 	}
 }
 
-func TestReviewerRateLimiter(t *testing.T) {
-	s, _ := memory()
-	rl := ratelimit.NewReviewerRateLimiter(s, "reviewer")
-	if rl.RecordFailure("r") != 0 || rl.RecordFailure("r") != 0 {
-		t.Fatal("locked before the 3rd failure")
-	}
-	if d := rl.RecordFailure("r"); d != 5*time.Minute {
-		t.Fatalf("3rd failure locked for %v, want 5m", d)
-	}
-}
-
 // Without a store every limiter must deny (fail closed) and never panic.
 func TestNoStoreFailsClosed(t *testing.T) {
 	limited, ttl, err := ratelimit.NewRateLimiter(nil, 100, time.Minute, "x").CheckAndRecordDetailed("k")
@@ -109,10 +98,6 @@ func TestNoStoreFailsClosed(t *testing.T) {
 		t.Fatal("auth limiter without a store must fail closed")
 	}
 	a.Reset("k")
-	r := ratelimit.NewReviewerRateLimiter(nil, "x")
-	if locked, _ := r.IsLocked("k"); !locked || r.RecordFailure("k") <= 0 {
-		t.Fatal("reviewer limiter without a store must fail closed")
-	}
 	var nilAuth *ratelimit.AuthRateLimiter
 	if locked, _ := nilAuth.IsLocked("k"); !locked {
 		t.Fatal("nil auth limiter must deny")

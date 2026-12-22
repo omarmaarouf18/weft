@@ -1,14 +1,28 @@
 // Command weft is the weft command line: it scaffolds new services.
 //
-//	weft new service <name>    create services/<name> and wire it into compose and the gateway
-//	weft keys [kid]            print a new Ed25519 token key: JWT_SIGNING_KEYS (auth) and JWT_PUBLIC_KEYS
-//	weft secret                print a random 32-byte secret (OTP_KEY, INTERNAL_SERVICE_TOKEN, ...)
+//	weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>]
+//	                          outside the weft repository: create ./<name>, a module of its own
+//	                          that requires released kit and driver versions; inside it (the
+//	                          directory with go.work): create services/<name> and wire it into
+//	                          compose and the gateway
+//	weft keys [kid]           print a new Ed25519 token key: JWT_SIGNING_KEYS (auth) and JWT_PUBLIC_KEYS
+//	weft secret               print a random 32-byte secret (OTP_KEY, other secrets, ...)
+//	weft version              print this weft's version and the kit and driver versions it generates against
+//	weft dlq list <topic>     print a topic's dead letters (Redis bus; REDIS_URI as the services use it)
+//	weft dlq replay <topic> (--id <id>... | --all)
+//	                          publish dead letters to the topic again and remove them from the dead letters
 //
-// Run it from the repository root (the directory with go.work).
+// Install a release with
+//
+//	go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z
+//
+// kit, the drivers and weft are tagged together, so a weft built from tag
+// vX.Y.Z generates services that require kit and drivers at vX.Y.Z.
 package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"embed"
@@ -21,6 +35,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"text/template"
 	"time"
@@ -29,7 +45,17 @@ import (
 //go:embed templates/*.tmpl
 var templates embed.FS
 
+// repoModule is the module path prefix of kit and the drivers.
+const repoModule = "github.com/omarmaarouf18/weft"
+
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}[a-z0-9]$`)
+
+// versionRe accepts a release (v1.2.3), a pre-release (v1.0.0-rc.1) and a
+// pseudo-version (v0.0.0-20261213110000-abcdef123456).
+var versionRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+
+// moduleRe is a conservative module path: letters, digits and ._~-/, no "..".
+var moduleRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]*(/[A-Za-z0-9._~-]+)*$`)
 
 // reserved names collide with the base services or with Go tooling.
 var reserved = map[string]bool{"gateway": true, "auth": true, "notification": true, "internal": true, "vendor": true, "testdata": true}
@@ -41,10 +67,31 @@ func main() {
 	}
 }
 
+// buildVersion is the module version this binary was built from: the tag
+// for `go install ...@vX.Y.Z`, "(devel)" for go run or go build in a
+// checkout.
+func buildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+		return bi.Main.Version
+	}
+	return "(devel)"
+}
+
+const usage = "usage: weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>] | weft keys [kid] | weft secret | weft version | weft dlq list|replay <topic> ..."
+
 func run(args []string, root string, out io.Writer) error {
+	return runWith(args, root, out, buildVersion())
+}
+
+// runWith is run with the build version passed in (tests).
+func runWith(args []string, root string, out io.Writer, version string) error {
 	switch {
-	case len(args) == 3 && args[0] == "new" && args[1] == "service":
-		return newService(root, args[2], out)
+	case len(args) >= 3 && args[0] == "new" && args[1] == "service":
+		opts, err := parseNewFlags(args[3:])
+		if err != nil {
+			return err
+		}
+		return newService(root, args[2], opts, version, out)
 	case len(args) >= 1 && len(args) <= 2 && args[0] == "keys":
 		kid := "k" + time.Now().UTC().Format("20060102")
 		if len(args) == 2 {
@@ -58,8 +105,55 @@ func run(args []string, root string, out io.Writer) error {
 		}
 		_, err := fmt.Fprintln(out, hex.EncodeToString(b))
 		return err
+	case len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version"):
+		return printVersion(version, out)
+	case len(args) >= 1 && args[0] == "dlq":
+		return runDLQ(context.Background(), args[1:], os.Getenv, out)
 	}
-	return errors.New("usage: weft new service <name> | weft keys [kid] | weft secret")
+	return errors.New(usage)
+}
+
+// printVersion prints the weft version and what weft new service requires.
+func printVersion(version string, out io.Writer) error {
+	gen := version
+	if !versionRe.MatchString(version) {
+		gen = "none (development build: pass --weft-version to weft new service)"
+	}
+	_, err := fmt.Fprintf(out, "weft %s\ngenerates services against: kit %s, drivers/mongo %s, drivers/redis %s\nbuilt with %s\n",
+		version, gen, gen, gen, runtime.Version())
+	return err
+}
+
+// newOptions are the flags of weft new service.
+type newOptions struct {
+	module  string // module path of a standalone service (default: its name)
+	version string // kit and driver version to require (default: this weft's)
+}
+
+func parseNewFlags(args []string) (newOptions, error) {
+	var o newOptions
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		if !strings.HasPrefix(args[i], "-") {
+			return o, errors.New(usage)
+		}
+		if !hasVal {
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--%s needs a value", name)
+			}
+			i++
+			val = args[i]
+		}
+		switch name {
+		case "module":
+			o.module = val
+		case "weft-version":
+			o.version = val
+		default:
+			return o, fmt.Errorf("unknown flag --%s; %s", name, usage)
+		}
+	}
+	return o, nil
 }
 
 // Data feeds the templates.
@@ -71,55 +165,136 @@ type Data struct {
 	Module string
 }
 
-func newService(root, name string, out io.Writer) error {
+// inWeftRepo reports whether root is the weft repository itself (go.work
+// next to the kit module), where new services join the workspace.
+func inWeftRepo(dir *os.Root) bool {
+	if _, err := dir.Stat("go.work"); err != nil {
+		return false
+	}
+	b, err := dir.ReadFile(filepath.Join("kit", "go.mod"))
+	return err == nil && strings.HasPrefix(string(b), "module "+repoModule+"/kit\n")
+}
+
+func newService(root, name string, opts newOptions, version string, out io.Writer) error {
 	if !nameRe.MatchString(name) || strings.Contains(name, "--") {
 		return fmt.Errorf("invalid name %q: use 3-32 lowercase letters, digits and single dashes, starting with a letter", name)
 	}
 	if reserved[name] {
 		return fmt.Errorf("%q is reserved", name)
 	}
-	// All file access goes through an os.Root opened on the repository, so
-	// nothing can be read or written outside it whatever a name or a symlink
-	// inside says.
-	repo, err := os.OpenRoot(root)
+	// All file access goes through an os.Root opened on the working
+	// directory, so nothing can be read or written outside it whatever a
+	// name or a symlink inside says.
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
-	defer repo.Close()
-	if _, err := repo.Stat("go.work"); err != nil {
-		return errors.New("run weft from the repository root (go.work not found)")
+	defer dir.Close()
+	if inWeftRepo(dir) {
+		if opts.module != "" || opts.version != "" {
+			return errors.New("--module and --weft-version are for a service outside the weft repository; here the service joins the workspace")
+		}
+		return newRepoService(dir, name, out)
 	}
-	rel := filepath.Join("services", name)
-	if _, err := repo.Stat(rel); err == nil {
-		return fmt.Errorf("%s already exists", rel)
-	}
-	d := Data{Name: name, Ident: ident(name, false), Title: ident(name, true), Topic: name + ".events", Module: "github.com/omarmaarouf18/weft/services"}
+	return newStandaloneService(dir, name, opts, version, out)
+}
 
+// render executes the templates for d and gofmt-s the result.
+func render(d Data) (map[string][]byte, error) {
 	files := map[string]string{"main.go": "main.go.tmpl", "main_test.go": "main_test.go.tmpl"}
 	rendered := map[string][]byte{}
 	for dst, src := range files {
 		t, err := template.ParseFS(templates, "templates/"+src)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var b bytes.Buffer
 		if err := t.Execute(&b, d); err != nil {
-			return err
+			return nil, err
 		}
 		formatted, err := format.Source(b.Bytes())
 		if err != nil {
-			return fmt.Errorf("generated %s is not valid Go: %w", dst, err)
+			return nil, fmt.Errorf("generated %s is not valid Go: %w", dst, err)
 		}
 		rendered[dst] = formatted
 	}
-	if err := repo.MkdirAll(rel, 0o750); err != nil {
+	return rendered, nil
+}
+
+func writeAll(dir *os.Root, rel string, files map[string][]byte) error {
+	if err := dir.MkdirAll(rel, 0o750); err != nil {
 		return err
 	}
-	for dst, b := range rendered {
+	for dst, b := range files {
 		// Source files are meant to be read by other tools and users.
-		if err := repo.WriteFile(filepath.Join(rel, dst), b, 0o644); err != nil { // #nosec G306 -- Go source in the repository
+		if err := dir.WriteFile(filepath.Join(rel, dst), b, 0o644); err != nil { // #nosec G306 -- Go source the user asked for
 			return err
 		}
+	}
+	return nil
+}
+
+// newStandaloneService creates ./<name> as a module of its own that
+// requires kit and the two drivers the template uses at one released
+// version: no replace directive and no path back into a weft checkout.
+func newStandaloneService(dir *os.Root, name string, opts newOptions, version string, out io.Writer) error {
+	v := opts.version
+	if v == "" {
+		v = version
+	}
+	if !versionRe.MatchString(v) {
+		return fmt.Errorf("this weft is a development build (%s), so it does not know which kit version to require: pass --weft-version vX.Y.Z, or install a release with go install %s/tools/weft@vX.Y.Z", version, repoModule)
+	}
+	module := opts.module
+	if module == "" {
+		module = name
+	}
+	if !moduleRe.MatchString(module) || strings.Contains(module, "..") {
+		return fmt.Errorf("invalid module path %q", module)
+	}
+	if _, err := dir.Stat(name); err == nil {
+		return fmt.Errorf("%s already exists", name)
+	}
+	d := Data{Name: name, Ident: ident(name, false), Title: ident(name, true), Topic: name + ".events", Module: module}
+	files, err := render(d)
+	if err != nil {
+		return err
+	}
+	files["go.mod"] = []byte(goMod(module, v))
+	if err := writeAll(dir, name, files); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "created %s/go.mod, main.go and main_test.go (kit and drivers %s)\n", name, v)
+	fmt.Fprintf(out, "\nnext:\n  cd %s\n  go mod tidy\n  go test ./...\n", name)
+	return nil
+}
+
+// goMod is the go.mod of a standalone service. go mod tidy adds the
+// indirect requirements and go.sum; the go line is the language version of
+// the toolchain that built weft (at least the kit's floor).
+func goMod(module, version string) string {
+	goLine := strings.TrimPrefix(runtime.Version(), "go")
+	if parts := strings.SplitN(goLine, ".", 3); len(parts) >= 2 {
+		goLine = parts[0] + "." + strings.TrimRightFunc(parts[1], func(r rune) bool { return r < '0' || r > '9' }) + ".0"
+	}
+	return fmt.Sprintf("module %s\n\ngo %s\n\nrequire (\n\t%s/drivers/mongo %s\n\t%s/drivers/redis %s\n\t%s/kit %s\n)\n",
+		module, goLine, repoModule, version, repoModule, version, repoModule, version)
+}
+
+// newRepoService creates services/<name> inside the weft repository and
+// wires it into compose and the gateway.
+func newRepoService(repo *os.Root, name string, out io.Writer) error {
+	rel := filepath.Join("services", name)
+	if _, err := repo.Stat(rel); err == nil {
+		return fmt.Errorf("%s already exists", rel)
+	}
+	d := Data{Name: name, Ident: ident(name, false), Title: ident(name, true), Topic: name + ".events", Module: repoModule + "/services"}
+	rendered, err := render(d)
+	if err != nil {
+		return err
+	}
+	if err := writeAll(repo, rel, rendered); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "created %s/main.go and main_test.go\n", rel)
 

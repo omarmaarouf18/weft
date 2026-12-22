@@ -1,0 +1,289 @@
+# The auth service's HTTP API: the v1 contract.
+#
+# Covered by docs/COMPATIBILITY.md section 2.3: a v1.x release never removes or renames a route, a
+# field, a status code or an error code listed here, never tightens what a request may contain, and
+# never starts requiring something optional. It may add routes, optional request fields and response
+# fields; clients ignore fields they do not know.
+#
+# services/auth/contract_test.go runs every operation and status below against the real handlers and
+# fails when this file and the code disagree. Keep the layout simple: the test reads paths, methods
+# and response codes with a line parser (services/internal/openapi), not a YAML library.
+openapi: 3.0.3
+info:
+  title: weft auth service
+  version: 1.0.0
+  description: |
+    Passwordless sign-in with one-time codes by email or SMS, rotating refresh tokens and a JWKS
+    endpoint for verifying access tokens. Public routes are reached through the gateway, which may
+    add a prefix such as /api/v1 (API_PREFIX). Routes under /internal/ are for other services,
+    identified by their certificate (ADR 0007), and are never reachable through the gateway.
+
+    Access tokens are Ed25519 JWTs (EdDSA, header "kid"); send one as "Authorization: Bearer <token>".
+    Claims and key formats are covered by docs/COMPATIBILITY.md section 2.5.
+
+    Error bodies. Handlers answer {"error": string, "code": string}; errors raised by the shared
+    middleware and unexpected failures also carry "request_id" (httpx SafeError). A client reads the
+    status and "code" and ignores the rest. The codes are: invalid_request, invalid_code, locked,
+    rate_limited, invalid_token, unauthorized, forbidden, service_unavailable, internal_error. A route
+    can also answer 500 (internal_error) or 503 (service_unavailable, for example when the store that
+    holds codes and revocations is unreachable); both are retryable.
+
+    Known inconsistencies, frozen as they are in v1 (a later minor may add the missing fields):
+    some errors have no "request_id" (invalid_request, invalid_code, locked, rate_limited, and the
+    404 {"error": "not found"} which has no "code"), and 401 on a route that takes a token is
+    "unauthorized" when the token is missing and "invalid_token" when it is not valid.
+paths:
+  /auth/otp/request:
+    post:
+      summary: Send a one-time code to an email address or phone number
+      description: |
+        The answer is the same whether or not the destination has an account, and delivery happens
+        in the background, so timing and errors reveal nothing. A code is valid for "expires_in"
+        seconds and a new request replaces the previous one. Limits: 5 requests per destination and
+        30 per client address in 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OTPRequest'
+      responses:
+        '202':
+          description: '{"status": "sent", "expires_in": integer seconds}'
+        '400':
+          description: Not JSON, a channel that is not enabled, or a destination that is not valid (code invalid_request)
+        '429':
+          description: Too many requests (code rate_limited); Retry-After gives whole seconds
+  /auth/otp/verify:
+    post:
+      summary: Exchange a one-time code for tokens (creates the user on first sign-in)
+      description: |
+        A code works once. After OTP_MAX_ATTEMPTS wrong codes (default 5) it is burned, and after
+        repeated failures for the same destination verification is locked for a while (30 seconds,
+        doubling up to 5 minutes), also for a correct code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+      responses:
+        '200':
+          description: TokenResponse
+        '400':
+          description: Same as /auth/otp/request (code invalid_request)
+        '401':
+          description: The code is wrong, expired or already used (code invalid_code)
+        '429':
+          description: Locked after repeated wrong codes (code locked); Retry-After gives whole seconds
+  /auth/refresh:
+    post:
+      summary: Exchange a refresh token for new tokens (rotation)
+      description: |
+        The refresh token is consumed. Presenting a consumed token again revokes the whole session
+        (every token of it stops working), because it signals theft. A revoked session or a user
+        signed out everywhere cannot be refreshed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: TokenResponse (without new_user)
+        '400':
+          description: Not JSON or no refresh_token (code invalid_request)
+        '401':
+          description: Unknown, consumed, expired or revoked refresh token (code invalid_token)
+  /auth/logout:
+    post:
+      summary: End the session of the access token, and optionally delete one refresh token
+      description: Bearer token required. The body is optional; an unreadable body is ignored.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '204':
+          description: The session is revoked (access and refresh tokens of it stop working)
+        '401':
+          description: Missing token (code unauthorized) or invalid, expired or revoked token (code invalid_token)
+  /auth/me:
+    get:
+      summary: The signed-in user
+      responses:
+        '200':
+          description: User
+        '401':
+          description: As above
+        '404':
+          description: The token is valid but the user no longer exists. Body {"error": "not found"}
+  /auth/.well-known/jwks.json:
+    get:
+      summary: The public keys that verify access tokens (JWKS, RFC 7517)
+      description: |
+        Content-Type application/jwk-set+json, Cache-Control public, max-age=300. During a key
+        rotation the set holds the old and the new key. Ed25519 keys only (kty OKP, crv Ed25519,
+        use sig, alg EdDSA).
+      responses:
+        '200':
+          description: '{"keys": [JWK]}'
+  /internal/jwks:
+    get:
+      summary: The same key set, for services (JWT_JWKS_URL points here)
+      responses:
+        '200':
+          description: '{"keys": [JWK]}'
+        '401':
+          description: The caller has no certificate (production)
+        '403':
+          description: The caller's certificate name is not allowed (the gateway never is)
+  /internal/users/{id}:
+    get:
+      summary: Read a user by id
+      responses:
+        '200':
+          description: User
+        '401':
+          description: As above
+        '403':
+          description: As above
+        '404':
+          description: No such user. Body {"error": "not found"}
+  /internal/users/{id}/revoke:
+    post:
+      summary: Sign a user out everywhere
+      description: |
+        Every access token issued before now stops verifying, on every service, and every refresh
+        token issued before now stops working. Tokens issued afterwards are valid. Works for ids
+        that do not exist (nothing to revoke).
+      responses:
+        '204':
+          description: Done
+        '401':
+          description: As above
+        '403':
+          description: As above
+  /internal/users/{id}/role:
+    post:
+      summary: Change a user's role and sign them out everywhere so the new role applies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRequest'
+      responses:
+        '204':
+          description: Done
+        '400':
+          description: Not JSON, or role empty or longer than 32 characters (code invalid_request)
+        '401':
+          description: As above
+        '403':
+          description: As above
+        '404':
+          description: No such user. Body {"error": "not found"}
+components:
+  schemas:
+    OTPRequest:
+      type: object
+      required: [channel, destination]
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+          description: Only the channels in OTP_CHANNELS are enabled (both by default)
+        destination:
+          type: string
+          description: An email address (lower-cased, at most 254 characters) or an international phone number such as +201001234567 (spaces, dashes and brackets are removed)
+    VerifyRequest:
+      type: object
+      required: [channel, destination, code]
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        destination:
+          type: string
+        code:
+          type: string
+          description: The code that was sent; surrounding spaces are ignored
+        client:
+          type: string
+          description: Optional label of the app or device; carried in the token claims
+    RefreshRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+    RoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          maxLength: 32
+    TokenResponse:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+          description: JWT, lifetime ACCESS_TTL (default 15 minutes)
+        refresh_token:
+          type: string
+          description: Opaque; single use; lifetime REFRESH_TTL (default 30 days)
+        token_type:
+          type: string
+          description: Always "Bearer"
+        expires_in:
+          type: integer
+          description: Seconds until the access token expires
+        user:
+          $ref: '#/components/schemas/User'
+        new_user:
+          type: boolean
+          description: Present and true only on the sign-in that created the user
+    User:
+      type: object
+      required: [id, role, created_at]
+      properties:
+        id:
+          type: string
+          description: A UUID; the "sub" of the user's tokens
+        email:
+          type: string
+          description: Omitted when the user signed up by phone
+        phone:
+          type: string
+          description: Omitted when the user signed up by email
+        role:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    JWK:
+      type: object
+      required: [kty, crv, x, kid, alg, use]
+      properties:
+        kty:
+          type: string
+          description: Always OKP
+        crv:
+          type: string
+          description: Always Ed25519
+        x:
+          type: string
+          description: Public key, base64url without padding
+        kid:
+          type: string
+        alg:
+          type: string
+          description: Always EdDSA
+        use:
+          type: string
+          description: Always sig

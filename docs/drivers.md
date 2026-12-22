@@ -8,7 +8,7 @@ it. The kit defines the what as small interfaces, the *capabilities*. Drivers pr
 | Capability | Interface | Guarantee | Used by |
 |---|---|---|---|
 | Durable events | `bus.Bus` | At least once per consumer group; instances of a group share work; retries, then a dead-letter stream | `s.Publish`, `s.Subscribe`, your consumers |
-| Values with a lifetime | `kv.Store` | Get / Set / Delete with TTL; `Take` is atomic (exactly one concurrent caller wins); `Replace` keeps the lifetime | `jwt` revocation, the auth service's codes and refresh tokens |
+| Values with a lifetime | `kv.Store` | Get / Set / Delete with TTL; `Take` is atomic (exactly one concurrent caller wins); `Replace` keeps the lifetime | `jwt` revocation (and its store generation marker, [SECURITY](SECURITY.md#revocation-store)), the auth service's codes and refresh tokens |
 | Broadcast | `pubsub.PubSub` | Every instance, at most once, nothing stored; order kept per publisher and channel | `ws` fan-out, account events from `jwt` |
 | Rate-limit store | `ratelimit.Store` | Atomic count-and-lock per key across instances | `ratelimit` limiters, the gateway, auth |
 
@@ -48,11 +48,55 @@ Capabilities land on the service: `s.Bus`, `s.KV`, `s.PubSub`, `s.Limits`. `s.Pr
 the driver behind one. Two drivers offering the same capability is a start-up error, never a silent
 override.
 
+### How capabilities grow
+
+The exported `service.Driver` interface and existing capability interfaces (`bus.Bus`, `kv.Store`,
+`pubsub.PubSub`, `ratelimit.Store`) are stable contracts: kit will not add methods to them during v1.x.
+A new behavior that extends an existing capability, or `service.Driver` itself, is a separate optional
+interface. A driver may implement it without changing its existing interface implementation, and
+callers discover it with a type assertion (the service does the same for optional `Driver`
+interfaces). Optional interfaces are supported only when the concrete driver provides them; callers
+must handle the interface being absent.
+
+```go
+if r, ok := bus.Unwrap(s.Bus).(bus.DeadLetterReplayer); ok { // hypothetical optional interface
+	err = r.ReplayDeadLetters(ctx, "orders")
+} else {
+	// the driver predates it: fall back or report that replay is unavailable
+}
+```
+
+The kit instruments `s.Bus`, so bus optional interfaces must be asserted on the implementation returned
+by `bus.Unwrap(s.Bus)`, not on `s.Bus` itself. `bus.Unwrap` removes the kit's instrumentation wrapper
+and otherwise returns the bus unchanged. Calls on the unwrapped bus skip the instrumentation and are not
+counted in the `bus_*` metrics, so keep `Publish` and `Subscribe` on `s.Bus`. The kit does not wrap
+`s.KV`, `s.PubSub`, or `s.Limits` during v1.x: each holds exactly the value its driver provided, so
+callers may assert optional interfaces directly on those values.
+
+A genuinely new top-level capability adds a field to `service.Capabilities` and `service.Service`,
+with the corresponding handling in `Service.Provide`. New configuration may also add fields to
+`service.Config`. These are additive exported-struct changes; consumers must use keyed struct literals
+and must not depend on the exact set of fields. Both structs stay comparable, so a new field is never a
+slice, map or function. Existing `Service` fields are not renamed or removed in v1.x. New capabilities
+remain optional unless a caller or service explicitly checks for them.
+
+Optional interfaces that exist today: `service.Provider` on a driver (what it will provide, known
+before it connects) and `kv.BatchGetter` on a `kv.Store` (read several keys in one request; use
+`kv.GetMany`, which falls back to one `Get` per key; the suite is `kvtest.RunGetMany`).
+
+Conformance checks for a new optional interface come as a separate helper (for example a
+`bustest.RunDeadLetterReplay` next to `bustest.Run`) that skips when the driver does not implement the
+interface. A driver that passes `bustest.Run` today keeps passing it in v1.x.
+
+See [ADR 0009](adr/0009-extensible-driver-contracts.md) for the compatibility decision and its limits,
+[ADR 0005](adr/0005-stack-neutral-core-and-drivers.md) for why capabilities are interfaces, and
+[ADR 0008](adr/0008-v1-compatibility-policy.md) for what v1.x promises.
+
 ### When no driver provides a capability
 
 | | Dev (`APP_ENV=local\|test`) | Production |
 |---|---|---|
-| `s.Bus` | in-memory, with a warning | in-memory, with a warning |
+| `s.Bus` | in-memory, with a warning | the service **refuses to start**; `service.WithoutBus()` opts a service that never publishes or subscribes out, and its `s.Bus` then returns `service.ErrNoBus` |
 | `s.KV`, `s.PubSub`, `s.Limits` | in-memory stand-ins, with a warning | `nil` |
 | `jwt.New` without a store | allowed (revocation skipped) | refuses to start |
 | rate limiters without a store | n/a (stand-in) | deny every request (fail closed) |
@@ -60,6 +104,13 @@ override.
 
 Mark a driver `Required()` when the service must not run without it: outside dev its missing settings
 then stop the service at start-up.
+
+The in-process bus keeps events in memory, so outside dev it would lose every event on restart and
+never reach another instance. That is why a production service without a bus driver does not start
+rather than start with a warning. A driver can let the service (and `-check-env`) know before it
+connects by implementing the optional `service.Provider` (`Provides() []string`, called after
+`Configure`). A driver without it is assumed able to provide anything, and the bus is checked after
+`Open`.
 
 ### Combining drivers
 
@@ -88,11 +139,13 @@ Provides all four capabilities over one connection.
 | | |
 |---|---|
 | Environment | `REDIS_URI`, or Sentinel: `REDIS_SENTINEL_ADDRS` (comma-separated), `REDIS_SENTINEL_MASTER_NAME` (default `mymaster`), `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD` |
-| Options | `Required()`, `Provide(CapBus, CapKV, CapPubSub, CapLimits)`, `WithClient(c)` (use your client; the driver does not close it) |
+| Options | `Required()`, `Provide(CapBus, CapKV, CapPubSub, CapLimits)`, `WithClient(c)` (use your client; the driver does not close it), `BusMaxLen(n)` (cap each bus stream and dead-letter stream at about n entries, default 100000; see [Bus retention](OPERATIONS.md#bus-retention)) |
 | Access | `Client()` for commands the capabilities do not cover |
 | Standalone | `NewBus`, `NewKV`, `NewPubSub`, `NewLimits` build a capability over any `*redis.Client` |
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
-| Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) |
+| Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
+| Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
+| Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
 ### `drivers/otlp`
 

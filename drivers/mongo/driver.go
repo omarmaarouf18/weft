@@ -64,6 +64,10 @@ func New(opts ...Option) *Driver {
 // Name implements service.Driver.
 func (d *Driver) Name() string { return "mongo" }
 
+// Provides implements service.Provider: mongo provides none of the kit's
+// capabilities (bus, kv, pubsub, ratelimit).
+func (d *Driver) Provides() []string { return nil }
+
 // Configure implements service.Driver.
 func (d *Driver) Configure(env *config.Env, cfg service.Config) {
 	d.uri = env.String("MONGO_URI", "")

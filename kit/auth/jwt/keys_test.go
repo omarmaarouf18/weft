@@ -101,16 +101,50 @@ func TestAlgorithmConfusionIsRefused(t *testing.T) {
 	if _, err := verifier.Verify(ctx, s); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("token without kid: %v", err)
 	}
-	// A legacy verifier refuses EdDSA tokens (no algorithm mixing).
-	edTok, _ := manager(t, testKeys(t)).Issue(Subject{UserID: "u1"})
-	if _, err := manager(t, SharedSecret(secret)).Verify(ctx, edTok); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("EdDSA token on an HS256 verifier: %v", err)
+}
+
+// TestHS256TokensAreRejectedByEveryVerifier: HS256 support was removed in v1
+// (ADR 0010). A token that is valid in every way except that it is HS256,
+// signed with a shared secret the way the removed legacy mode signed it, is
+// refused by every kind of key set, including one built from the
+// environment. The same claims signed with EdDSA pass, so the algorithm is
+// the only reason for the refusal.
+func TestHS256TokensAreRejectedByEveryVerifier(t *testing.T) {
+	ctx := context.Background()
+	sk := testKeys(t)
+	good, err := manager(t, sk).Issue(Subject{UserID: "u1"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Legacy HS256 still round-trips for systems that need it.
-	legacy := manager(t, SharedSecret(secret))
-	ht, _ := legacy.Issue(Subject{UserID: "u1"})
-	if _, err := legacy.Verify(ctx, ht); err != nil {
-		t.Fatalf("legacy round trip: %v", err)
+	parsed, _, err := gojwt.NewParser().ParseUnverified(good, &Claims{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := gojwt.NewWithClaims(gojwt.SigningMethodHS256, parsed.Claims)
+	hs.Header["kid"] = testKey.ID
+	legacy, err := hs.SignedString([]byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub, _ := NewPublicKeys(testKey.Public())
+	remote, err := NewRemoteKeys(RemoteOptions{URL: newJWKSServer(t, sk).srv.URL, MinInterval: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := config.FromMap(map[string]string{"APP_ENV": "production", "JWT_PUBLIC_KEYS": testKey.Public().String()})
+	fromEnv := VerifierKeysFromEnv(e, EnvOptions{})
+	if e.Err() != nil {
+		t.Fatal(e.Err())
+	}
+	for name, keys := range map[string]Keys{"signing keys": sk, "public keys": pub, "remote keys": remote, "keys from env": fromEnv} {
+		m := manager(t, keys)
+		if _, err := m.Verify(ctx, good); err != nil {
+			t.Fatalf("%s: the EdDSA control token: %v", name, err)
+		}
+		if _, err := m.Verify(ctx, legacy); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("%s: HS256 token with a shared secret: %v, want ErrInvalidToken", name, err)
+		}
 	}
 }
 
@@ -166,10 +200,6 @@ func newJWKSServer(t *testing.T, sk *SigningKeys) *jwksServer {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
-		if r.Header.Get("X-Internal-Token") != "tok" {
-			http.Error(w, "no", http.StatusUnauthorized)
-			return
-		}
 		_, _ = w.Write(j.body.Load().([]byte))
 	}))
 	t.Cleanup(j.srv.Close)
@@ -180,7 +210,7 @@ func TestRemoteKeys(t *testing.T) {
 	ctx := context.Background()
 	sk := testKeys(t)
 	j := newJWKSServer(t, sk)
-	rk, err := NewRemoteKeys(RemoteOptions{URL: j.srv.URL, Header: http.Header{"X-Internal-Token": {"tok"}}, MinInterval: time.Minute})
+	rk, err := NewRemoteKeys(RemoteOptions{URL: j.srv.URL, MinInterval: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,14 +305,5 @@ func TestKeysFromEnv(t *testing.T) {
 	e = env(map[string]string{"APP_ENV": "test"})
 	if VerifierKeysFromEnv(e, EnvOptions{}); e.Err() == nil {
 		t.Fatal("a verifier without keys accepted")
-	}
-	// Legacy is explicit and needs a strong secret.
-	e = env(map[string]string{"APP_ENV": "production", "JWT_ALGORITHM": "HS256"})
-	if VerifierKeysFromEnv(e, EnvOptions{}); e.Err() == nil || !strings.Contains(e.Err().Error(), "JWT_SECRET") {
-		t.Fatalf("legacy without secret: %v", e.Err())
-	}
-	e = env(map[string]string{"APP_ENV": "test", "JWT_SECRET": secret})
-	if _, ok := VerifierKeysFromEnv(e, EnvOptions{}).(sharedSecret); ok {
-		t.Fatal("JWT_SECRET alone must not switch to HS256")
 	}
 }

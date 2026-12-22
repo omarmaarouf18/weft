@@ -3,27 +3,13 @@ package httpx
 import (
 	"net/http"
 	"strings"
-	"time"
-
-	"github.com/omarmaarouf18/weft/kit/ratelimit"
 )
 
-type RateLimiter struct {
-	rl *ratelimit.RateLimiter
-}
-
-func NewRateLimiter(rl *ratelimit.RateLimiter) *RateLimiter {
-	return &RateLimiter{rl: rl}
-}
-
-func (rl *RateLimiter) CheckAndRecord(key string) (bool, time.Duration) {
-	return rl.rl.CheckAndRecord(key)
-}
-
-// GetIP extracts the client IP, preferring X-Forwarded-For.
-// Trusts X-Forwarded-For only because api-gateway overwrites it at the
-// edge (see proxy.go) — do not expose these services directly to the
-// internet without that guarantee holding.
+// GetIP extracts the client IP, preferring X-Forwarded-For, then X-Real-IP,
+// then the connection's remote address.
+// It trusts X-Forwarded-For only because the gateway overwrites that header
+// with the address it saw (services/gateway); a service that is reachable
+// without the gateway in front must not use GetIP to identify clients.
 func GetIP(r *http.Request) string {
 	var ip string
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
+  <img src="docs/brand/wordmark.svg" alt="weft" height="72">
+</picture>
+
 # weft
 
 > In weaving, the weft is the thread that runs across and binds the lengthwise threads into one
@@ -51,7 +56,7 @@ A complete example with authentication, persistence and events in both direction
 | **kit** | The framework: service bootstrap and the building blocks | `github.com/omarmaarouf18/weft/kit` |
 | **drivers** | Infrastructure behind the kit's interfaces | `.../drivers/redis`, `.../drivers/mongo`, `.../drivers/otlp` |
 | **services** | Ready services, run as they are | binaries / images |
-| **weft CLI** | Generator for new services | `go run ./tools/weft` |
+| **weft CLI** | Generator for new services; keys, secrets, and bus dead letters (`weft dlq`) | `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`, or `go run ./tools/weft` here |
 
 ### Capabilities and drivers
 
@@ -81,16 +86,15 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `ratelimit` | Rate limits and failed-attempt lockouts, fail closed |
 | `auth/jwt` | Ed25519 access tokens with key ids, JWKS, rotation; sessions, tenants; revocation by token, session or user |
 | `auth` | Middleware: caller identity from certificates (`ServicesOnly`, `FromGateway`), end-user JWT with roles |
-| `svcclient` | Service-to-service HTTP: mTLS, internal token, request id and trace, retries, circuit breaker |
-| `grpcx` | gRPC server and client: mTLS, token, tracing, metrics, recovery, health, retries |
+| `svcclient` | Service-to-service HTTP: mTLS, request id and trace, retries, circuit breaker |
+| `grpcx` | gRPC server and client: mTLS and certificate identity, tracing, metrics, recovery, health, retries |
 | `ws` | WebSocket hub: rooms, per-user delivery, cross-instance fan-out, disconnect on revocation |
 | `obs` | Prometheus metrics (HTTP, gRPC, bus), OpenTelemetry propagation, liveness and readiness |
 | `httpx` | Middleware, safe errors, request ids, security-event auditor |
 | `tlsx` | TLS loading and the transport policy (mutual TLS outside dev) |
-| `resilience` | Retries with jitter, circuit breakers, response caps |
-| `storage` | Encrypted local file storage with key rotation |
-| `logx`, `redact` | Structured logging with secret redaction |
-| `passwordpolicy`, `textguard`, `secrets`, `testutil` | Small shared rules and helpers |
+| `logx` | Structured logging with secret redaction |
+| `testutil` | Test helpers |
+| `storage`, `redact`, `passwordpolicy` | **Experimental**, outside the v1 promise: encrypted local file storage with key rotation, URI and token redaction, a password strength rule |
 
 ### Ready services
 
@@ -152,7 +156,8 @@ curl localhost:8080/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 A new service:
 
 ```sh
-go run ./tools/weft new service billing   # services/billing + compose + gateway route
+go run ./tools/weft new service billing   # here: services/billing + compose + gateway route
+weft new service billing                  # elsewhere, after go install: ./billing, its own module
 ```
 
 [Getting started](docs/getting-started.md) walks through both, then testing and deployment.
@@ -168,6 +173,7 @@ go run ./tools/weft new service billing   # services/billing + compose + gateway
 | [Security](docs/SECURITY.md) | Trust boundaries, tokens, fail-closed rules |
 | [Operations](docs/OPERATIONS.md) | Ports, probes, metrics, production checklist |
 | [Compatibility](docs/COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
+| [Upgrading from v0.1.0](docs/UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](docs/adr/) | Architecture decision records |
 | [Dependencies](docs/DEPENDENCIES.md) | Direct dependencies, why each, and the pin rules |
 | [Contributing](CONTRIBUTING.md), [Workflow](docs/WORKFLOW.md), [CI/CD](docs/CI_CD_AND_HOOKS.md) | Working on weft itself |

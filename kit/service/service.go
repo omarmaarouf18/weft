@@ -26,12 +26,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -62,7 +64,11 @@ type Service struct {
 	Audit   *httpx.Auditor
 
 	// Bus carries durable events. A driver provides it (drivers/redis: Redis
-	// Streams); without one it is the in-process bus, with a warning.
+	// Streams). Outside dev a service without one does not start, because the
+	// in-process bus would lose every event on restart and never reach other
+	// instances; WithoutBus opts a service that neither publishes nor
+	// subscribes out (its Bus then fails every call with ErrNoBus). In dev
+	// the in-process bus stands in, with a warning.
 	Bus bus.Bus
 	// KV, PubSub and Limits come from drivers (With). In dev a missing one
 	// is an in-process stand-in; outside dev it stays nil and its users
@@ -100,6 +106,7 @@ type options struct {
 	largeBody []string
 	public    bool
 	behindGW  bool
+	noBus     bool
 	drivers   []Driver
 }
 
@@ -122,9 +129,16 @@ func PublicListener() Option { return func(o *options) { o.public = true } }
 // BehindGateway declares that public traffic reaches this service only
 // through the API gateway: every route except /internal/ (guarded with
 // ServicesOnly instead) and the probes must come from the certificate named
-// GATEWAY_IDENTITY (default "gateway"). In dev, without TLS, GATEWAY_SECRET
-// is checked when set, else the service can be called directly.
+// GATEWAY_IDENTITY (default "gateway"). In dev (APP_ENV=local|test),
+// without TLS, the service can also be called directly.
 func BehindGateway() Option { return func(o *options) { o.behindGW = true } }
+
+// WithoutBus declares that the service neither publishes nor subscribes (the
+// API gateway), so it needs no event bus driver. Outside dev a service
+// without a bus driver refuses to start unless it says so with this option;
+// with it, Service.Bus returns ErrNoBus from every call instead of
+// silently dropping events into an in-process bus.
+func WithoutBus() Option { return func(o *options) { o.noBus = true } }
 
 // WithLargeBodies lets requests under these path prefixes carry up to 10 MiB
 // (the default limit is 1 MiB).
@@ -135,35 +149,9 @@ func WithLargeBodies(prefixes ...string) Option {
 // New loads configuration, connects dependencies and returns the service
 // ready for routes. Every configuration problem is reported at once.
 func New(name string, opts ...Option) (*Service, error) {
-	o := options{getenv: os.Getenv, registry: obs.Default}
-	for _, fn := range opts {
-		fn(&o)
-	}
-	env := config.New(o.getenv)
-	cfg := LoadConfig(name, env)
-	var err error
-	if !cfg.Dev {
-	}
-	var serverTLS *tls.Config
-	if o.public {
-		pub := tlsx.Files{Cert: env.String("PUBLIC_TLS_CERT_PATH", ""), Key: env.String("PUBLIC_TLS_KEY_PATH", "")}
-		serverTLS, err = tlsx.ServerConfig(pub, true)
-		env.Check(err)
-	} else {
-		serverTLS, err = tlsx.ServerConfig(cfg.TLS, cfg.Dev)
-		env.Check(err)
-	}
-	clientTLS, err := tlsx.ClientConfig(cfg.TLS, cfg.Dev)
-	env.Check(err)
-	seen := map[string]bool{}
-	for _, d := range o.drivers {
-		if seen[d.Name()] {
-			env.Check(fmt.Errorf("service: driver %s given twice", d.Name()))
-		}
-		seen[d.Name()] = true
-		d.Configure(env, cfg)
-	}
-	if err := env.Err(); err != nil {
+	o := newOptions(opts)
+	env, cfg, serverTLS, clientTLS, err := prepare(name, o)
+	if err != nil {
 		return nil, err
 	}
 
@@ -183,7 +171,7 @@ func New(name string, opts ...Option) (*Service, error) {
 	if o.behindGW {
 		s.middleware = append(s.middleware, auth.FromGateway(auth.GatewayOptions{
 			Identity: cfg.GatewayIdentity, RequireCertificate: !cfg.Dev,
-			Secret: cfg.GatewaySecret, Skip: []string{"/internal/"},
+			Skip: []string{"/internal/"},
 		}))
 	}
 
@@ -195,9 +183,20 @@ func New(name string, opts ...Option) (*Service, error) {
 		}
 	}
 
-	if s.Bus == nil {
+	switch {
+	case s.Bus != nil:
+	case o.noBus:
+		s.Bus = noBus{}
+	case cfg.Dev:
 		s.Bus = bus.NewMemory()
-		logger.Warn("no driver provides the event bus: using the in-process bus (single instance, messages lost on restart)")
+		logger.Warn("dev: no driver provides the event bus, using the in-process bus (single instance, messages lost on restart)")
+	default:
+		// prepare already refused a configuration no driver can serve; this
+		// is a driver that declared a bus (or could not say) and then did
+		// not provide one.
+		s.shutdownDeps(context.Background())
+		cancel()
+		return nil, errNoBusDriver
 	}
 	s.Bus = bus.Instrument(s.Bus, o.registry, name)
 	if cfg.Dev {
@@ -221,6 +220,52 @@ func New(name string, opts ...Option) (*Service, error) {
 	return s, nil
 }
 
+func newOptions(opts []Option) options {
+	o := options{getenv: os.Getenv, registry: obs.Default}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	return o
+}
+
+// prepare is everything New can check without connecting to anything: the
+// shared configuration, the TLS files (read and parsed, so a missing or
+// mismatched certificate fails here), every driver's Configure, and whether
+// outside dev some driver can provide the event bus. All problems are
+// returned together. -check-env runs exactly this, so it reports what New
+// would refuse before a single connection is made.
+func prepare(name string, o options) (*config.Env, Config, *tls.Config, *tls.Config, error) {
+	env := config.New(o.getenv)
+	cfg := LoadConfig(name, env)
+	var serverTLS *tls.Config
+	var err error
+	if o.public {
+		pub := tlsx.Files{Cert: env.String("PUBLIC_TLS_CERT_PATH", ""), Key: env.String("PUBLIC_TLS_KEY_PATH", "")}
+		serverTLS, err = tlsx.ServerConfig(pub, true)
+		env.Check(err)
+	} else {
+		serverTLS, err = tlsx.ServerConfig(cfg.TLS, cfg.Dev)
+		env.Check(err)
+	}
+	clientTLS, err := tlsx.ClientConfig(cfg.TLS, cfg.Dev)
+	env.Check(err)
+	seen := map[string]bool{}
+	for _, d := range o.drivers {
+		if seen[d.Name()] {
+			env.Check(fmt.Errorf("service: driver %s given twice", d.Name()))
+		}
+		seen[d.Name()] = true
+		d.Configure(env, cfg)
+	}
+	if !cfg.Dev && !o.noBus && !busMayBeProvided(o.drivers) {
+		env.Check(errNoBusDriver)
+	}
+	if err := env.Err(); err != nil {
+		return nil, Config{}, nil, nil, err
+	}
+	return env, cfg, serverTLS, clientTLS, nil
+}
+
 // Context is cancelled when the service starts shutting down.
 func (s *Service) Context() context.Context { return s.ctx }
 
@@ -238,7 +283,7 @@ func (s *Service) Use(mw ...httpx.Middleware) { s.middleware = append(s.middlewa
 func (s *Service) GRPC() *grpcx.Server {
 	if s.grpcSrv == nil {
 		s.grpcSrv = grpcx.NewServer(grpcx.ServerOptions{
-			Service: s.Name, TLS: s.ServerTLS, InternalToken: s.Config.InternalToken,
+			Service: s.Name, TLS: s.ServerTLS,
 			RequireCertificate: !s.Config.Dev, DenyServices: []string{s.Config.GatewayIdentity},
 			Logger: s.Log, Registry: s.Metrics,
 		})
@@ -254,7 +299,7 @@ func (s *Service) Client(target string, opts ...func(*svcclient.Options)) (*svcc
 	if base == "" {
 		return nil, fmt.Errorf("service: %s is not set", v)
 	}
-	o := svcclient.Options{Name: target, BaseURL: base, TLS: s.ClientTLS, InternalToken: s.Config.InternalToken}
+	o := svcclient.Options{Name: target, BaseURL: base, TLS: s.ClientTLS}
 	for _, fn := range opts {
 		fn(&o)
 	}
@@ -269,7 +314,7 @@ func (s *Service) Dial(target string) (*grpc.ClientConn, error) {
 	if addr == "" {
 		return nil, fmt.Errorf("service: %s is not set", v)
 	}
-	conn, err := grpcx.Dial(addr, grpcx.ClientOptions{TLS: s.ClientTLS, InternalToken: s.Config.InternalToken})
+	conn, err := grpcx.Dial(addr, grpcx.ClientOptions{TLS: s.ClientTLS})
 	if err != nil {
 		return nil, err
 	}
@@ -529,8 +574,12 @@ func (s *Service) Run() error {
 
 // probe calls /healthz of the service running in this container. It reads
 // only PORT and whether TLS files are configured; it is the container health
-// check, so it must work without the service's other dependencies.
-func probe() int {
+// check, so it must work without the service's other dependencies. public
+// says the service was built with PublicListener: it then follows the same
+// rule as New, so only PUBLIC_TLS_CERT_PATH makes its listener TLS and
+// TLS_* files (outbound mTLS only) never do; a plain public listener is
+// probed over plain HTTP.
+func probe(public bool) int {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -542,11 +591,13 @@ func probe() int {
 	scheme := "http"
 	tr := &http.Transport{}
 	files := tlsx.Files{Cert: os.Getenv("TLS_CERT_PATH"), Key: os.Getenv("TLS_KEY_PATH"), CA: os.Getenv("TLS_CA_PATH")}
-	if pub := os.Getenv("PUBLIC_TLS_CERT_PATH"); pub != "" {
-		scheme = "https"
-		// #nosec G402 -- loopback probe of this same process; the certificate
-		// names the public host, not localhost.
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+	if public {
+		if os.Getenv("PUBLIC_TLS_CERT_PATH") != "" {
+			scheme = "https"
+			// #nosec G402 -- loopback probe of this same process; the certificate
+			// names the public host, not localhost.
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+		}
 	} else if mode, _ := files.Mode(); mode != tlsx.Plain {
 		scheme = "https"
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -575,25 +626,53 @@ func probe() int {
 	return 0
 }
 
+// Exit codes and output of -check-env (docs/configuration.md, "-check-env").
+// Both are part of the v1 contract (docs/COMPATIBILITY.md, section 2.9).
+const (
+	// checkEnvOK: every check passed; stdout is exactly "check-env: ok".
+	checkEnvOK = 0
+	// checkEnvInvalid: the configuration has at least one problem; stderr
+	// holds one "check-env: <problem>" line per problem and stdout is empty.
+	checkEnvInvalid = 1
+	// Exit code 2 is the flag package's: an unknown flag or a bad value on
+	// the command line, before any check runs.
+)
+
+// reportCheckEnv writes the result of -check-env and returns the exit code.
+// Every problem gets its own line with the same prefix, so a deployment
+// script can count or grep them; error text never holds a secret value
+// (config.Env names variables, not values).
+func reportCheckEnv(stdout, stderr io.Writer, err error) int {
+	if err == nil {
+		_, _ = fmt.Fprintln(stdout, "check-env: ok")
+		return checkEnvOK
+	}
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			_, _ = fmt.Fprintln(stderr, "check-env: "+line)
+		}
+	}
+	return checkEnvInvalid
+}
+
 // Main is the whole main function of a service: it handles -check-env
-// (validate configuration and exit), builds the service, runs setup to
+// (run the same configuration, TLS-file and driver checks as start-up, connect
+// to nothing, and exit), builds the service, runs setup to
 // register routes/subscriptions, and runs until stopped.
 func Main(name string, setup func(*Service) error, opts ...Option) {
 	checkEnv := flag.Bool("check-env", false, "validate the environment and exit")
 	healthcheck := flag.Bool("healthcheck", false, "probe this service's /healthz on localhost and exit 0 if healthy (container HEALTHCHECK)")
 	flag.Parse()
 	if *healthcheck {
-		os.Exit(probe())
+		var o options
+		for _, fn := range opts {
+			fn(&o)
+		}
+		os.Exit(probe(o.public))
 	}
 	if *checkEnv {
-		env := config.FromOS()
-		_ = LoadConfig(name, env)
-		if err := env.Err(); err != nil {
-			fmt.Fprintf(os.Stderr, "check-env: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("check-env: ok")
-		os.Exit(0)
+		_, _, _, _, err := prepare(name, newOptions(opts))
+		os.Exit(reportCheckEnv(os.Stdout, os.Stderr, err))
 	}
 	s, err := New(name, opts...)
 	if err != nil {

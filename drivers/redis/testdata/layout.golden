@@ -1,0 +1,5 @@
+app:greeting	string
+bus:orders.created	stream	d,h,k,t
+bus:orders.created:dlq	stream	a,d,g,h,id,k,r,t
+ratelimit:count:ip-1	string
+ratelimit:lockout:ip-1	string

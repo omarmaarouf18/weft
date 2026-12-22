@@ -3,7 +3,6 @@
 //
 //	env := config.FromOS()
 //	port := env.String("PORT", "8080")
-//	secret := env.Secret("JWT_SECRET")
 //	ttl := env.Duration("TOKEN_TTL", time.Hour)
 //	if err := env.Err(); err != nil { ... }
 //
@@ -21,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/secrets"
+	"github.com/omarmaarouf18/weft/kit/internal/secrets"
 )
 
 // Env reads typed values and collects errors.
