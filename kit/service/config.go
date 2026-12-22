@@ -16,7 +16,7 @@ import (
 //
 //	APP_ENV            local | test | anything else = production
 //	PORT               HTTP port (default 8080)
-//	GRPC_PORT          gRPC port (default 9090; used only when gRPC services are registered)
+//	GRPC_PORT          gRPC port (default 9090; read by drivers/grpc)
 //	ADMIN_PORT         probes and metrics of internet-facing services (default 9100)
 //	HTTP_READ_TIMEOUT  bound on reading one request including its body (default 60s)
 //	TLS_CERT_PATH, TLS_KEY_PATH, TLS_CA_PATH   mTLS files (required outside dev)

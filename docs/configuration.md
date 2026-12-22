@@ -23,14 +23,14 @@ drivers stop the service.
 |---|---|---|
 | `APP_ENV` | production | `local` \| `test` \| anything else = production |
 | `PORT` | `8080` | HTTP listener |
-| `GRPC_PORT` | `9090` | gRPC listener, opened only when gRPC services are registered |
+| `GRPC_PORT` | `9090` | gRPC listener of `drivers/grpc`, opened only when the service calls `Server()` |
 | `ADMIN_PORT` | `9100` | Probes and metrics of an internet-facing service (`PublicListener`); keep internal |
 | `HTTP_READ_TIMEOUT` | `60s` | Bound on reading one request, body included |
 | `TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH` | | Mutual TLS files; required outside dev |
 | `PUBLIC_TLS_CERT_PATH`, `PUBLIC_TLS_KEY_PATH` | | TLS of a `PublicListener` (else plain, behind a terminator) |
 | `GATEWAY_IDENTITY` | `gateway` | Certificate name of the gateway; `BehindGateway` services accept public routes only from it |
 | `<SERVICE>_URL` | | Base URL of another service, read by `s.Client("<service>")` (`user-service` → `USER_SERVICE_URL`) |
-| `<SERVICE>_GRPC` | | Address of another service, read by `s.Dial("<service>")` |
+| `<SERVICE>_GRPC` | | Address of another service, read by `(*grpc.Driver).Dial("<service>")` from `drivers/grpc` |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `SHUTDOWN_TIMEOUT` | `20s` | Graceful shutdown bound |
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
@@ -119,7 +119,7 @@ Each driver reads its own variables; they apply only to services that use the dr
 | `API_PREFIX` | | Public prefix removed before routing (for example `/api/v1`) |
 | `CORS_ORIGINS` | | Allowed browser origins |
 | `RATE_LIMIT_PER_MIN` | `300` | Requests per IP per minute (`0` disables) |
-| `TRUSTED_PROXIES` | | Proxies whose `X-Forwarded-For` is believed |
+| `TRUSTED_PROXIES` | | IPs or CIDR ranges (`10.0.0.0/8,172.16.0.0/12`) of proxies whose `X-Forwarded-For` is believed; an invalid entry fails startup |
 
 ### auth
 

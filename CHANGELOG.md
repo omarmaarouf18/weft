@@ -165,6 +165,28 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
 
 ### Changed
+- gRPC is a driver. `drivers/grpc` (its own module) holds the server and client (`kit/grpcx` moved to
+  `drivers/grpc/grpcx`, same API), and `Service.GRPC`, `Service.Dial` and `Service.GRPCAddr` became
+  `Driver.Server`, `Driver.Dial` and `Driver.Addr`. The `kit` module no longer requires gRPC, protobuf
+  or OpenTelemetry, and the `nogrpc` build tag is gone: a service links gRPC (about 11.6 MiB) only when it
+  passes `grpc.New()` to `service.With`. Drivers with a listener of their own implement the new
+  `service.Listener` interface. Approved by the owner on 2026-12-19 (decision card in the project).
+- Tracing is opt-in. `kit/obs` and `kit/bus` no longer import OpenTelemetry: `obs.Middleware`,
+  `obs.Transport`, `bus.InjectTrace` and `bus.ExtractTrace` go through a dependency-free hook
+  (`obs.UseTracing`) that `drivers/otlp` fills when a service uses it. `obs.Setup` is deprecated and does
+  nothing (it only installed propagators; `otlp.New()` does that now). A service without the otlp driver is about
+  1.9 MiB smaller and does 34 fewer allocations per request, but creates no spans and does not
+  forward `traceparent`. gRPC builds keep their OpenTelemetry interceptors.
+- Dependencies are kept on their latest releases; go-redis is back on v9.24.1 (no pin).
+- `drivers/redis` sizes connection buffers for the kit's small commands: 4 KiB read and write per
+  pooled connection and 16 KiB per pipeline connection, instead of go-redis's 32 KiB and 128 KiB. With
+  40 connections busy this holds about 1 MiB of heap instead of 3.2 MiB. A Redis URI that sets the
+  sizes keeps them.
+- `passwordpolicy` builds its common-password set on first use, not at program start, and `storage`
+  validates keys without a regular expression; neither costs heap in a service that never calls it.
+- `httpx.Auditor` makes its shipping queue when it first ships to a Sink, not in `NewAuditor`.
+  Every service has an Auditor and few set a Sink, so each one held about 110 KB of heap (1000
+  empty events) for nothing; idle heap of the saas-core ports drops from about 0.78 MiB to 0.67 MiB.
 - `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
   `HTTPClient`, `TokenVerifier`, `ServicesOnly`.
 - The ready services and `examples/orders` use the drivers, Ed25519 tokens and certificates. The

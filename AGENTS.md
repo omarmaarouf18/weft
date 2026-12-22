@@ -10,10 +10,10 @@
 shares, with infrastructure plugged in through drivers.
 
 - `kit/` — the framework (one Go module): service bootstrap, config, capability interfaces with
-  in-memory implementations (bus, kv, pubsub, ratelimit), JWT, auth middleware, service client, gRPC,
+  in-memory implementations (bus, kv, pubsub, ratelimit), JWT, auth middleware, service client,
   WebSockets, observability, resilience, TLS policy, storage. It imports no database, cache or broker
-  client.
-- `drivers/<name>/` — one Go module per backend (`redis`, `mongo`), implementing the kit's interfaces.
+  client, gRPC or OpenTelemetry.
+- `drivers/<name>/` — one Go module per backend (`redis`, `mongo`, `otlp`, `grpc`), implementing the kit's interfaces.
 - `services/` — ready services run as they are: `gateway`, `auth`, `notification` (one Go module).
 - `examples/orders` — a complete example service.
 - `tools/weft` — the generator (`make new-service NAME=x`).
@@ -87,7 +87,7 @@ kit/            the framework module (see README package table)
 drivers/        one module per backend: redis, mongo
 services/       gateway, auth, notification (one module, package main each)
 examples/       orders: complete reference service
-ports/          existing services rebuilt on weft (saas-chat), with reports in docs/ports/
+ports/          existing services rebuilt on weft (saas-chat, saas-notification, saas-gateway, saas-auth, saas-user), with reports in docs/ports/
 tools/weft/     generator + templates
 deploy/         docker-compose for the local stack, .env.example
 scripts/        gate, stamps, commit, release, tool install, smoke test

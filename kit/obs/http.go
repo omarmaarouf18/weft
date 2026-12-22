@@ -7,19 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 )
-
-// Setup installs the W3C trace-context and baggage propagators so trace ids
-// flow through HTTP, gRPC and bus messages. Exporting spans needs a
-// TracerProvider (otel.SetTracerProvider), which a deployment plugs in; with
-// none installed, spans are no-ops but ids are still propagated.
-func Setup() {
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-}
 
 // HTTPMetrics are the RED metrics recorded for every HTTP request.
 type HTTPMetrics struct {
@@ -82,9 +70,10 @@ func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // websockets, deadlines).
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-// Middleware records metrics and starts a server span per request. The route
-// label uses the matched ServeMux pattern (never the raw path, which would
-// explode cardinality); unmatched requests are labelled "unmatched".
+// Middleware records metrics per request and, when a tracing driver is
+// installed (UseTracing), starts a server span. The route label uses the
+// matched ServeMux pattern (never the raw path, which would explode
+// cardinality); unmatched requests are labelled "unmatched".
 func (m *HTTPMetrics) Middleware(service string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		measured := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,21 +95,23 @@ func (m *HTTPMetrics) Middleware(service string) func(http.Handler) http.Handler
 			}()
 			next.ServeHTTP(sw, r)
 		})
-		return otelhttp.NewHandler(measured, service,
-			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
-				if r.Pattern != "" {
-					return r.Pattern
-				}
-				return r.Method
-			}))
+		if t := currentTracing(); t.Handler != nil {
+			return t.Handler(measured, service)
+		}
+		return measured
 	}
 }
 
-// Transport wraps an outbound RoundTripper so client spans are created and
-// the trace context is injected into every request.
+// Transport wraps an outbound RoundTripper so that, when a tracing driver is
+// installed, client spans are created and the trace context is injected into
+// every request. Without one it returns base (http.DefaultTransport when nil)
+// unchanged. Call it after UseTracing: the choice is made here, not per call.
 func Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return otelhttp.NewTransport(base)
+	if t := currentTracing(); t.Transport != nil {
+		return t.Transport(base)
+	}
+	return base
 }

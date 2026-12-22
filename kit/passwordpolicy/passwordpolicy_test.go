@@ -95,10 +95,10 @@ func TestValidate_ErrorMessagesAreUserFacing(t *testing.T) {
 }
 
 func TestCommonPasswordListLoaded(t *testing.T) {
-	if len(commonPasswords) < 100 {
-		t.Fatalf("embedded common-password list looks empty or truncated: %d entries", len(commonPasswords))
+	if len(commonPasswords()) < 100 {
+		t.Fatalf("embedded common-password list looks empty or truncated: %d entries", len(commonPasswords()))
 	}
-	for entry := range commonPasswords {
+	for entry := range commonPasswords() {
 		if entry != strings.ToLower(entry) {
 			t.Errorf("common password entry %q is not stored lowercase", entry)
 		}
