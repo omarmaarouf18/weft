@@ -387,7 +387,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BETA_TAG: ${{ steps.version.outputs.beta_tag }}
-        run: gh workflow run release.yml -f tag="$BETA_TAG"
+        run: gh workflow run release.yml --ref "$BETA_TAG" -f tag="$BETA_TAG"
 
       - name: Dry run summary
         if: env.DRY_RUN == 'true' || steps.version.outputs.skip == 'true'
