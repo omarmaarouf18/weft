@@ -170,7 +170,7 @@ func backoffWithJitter(attempt int, initialBackoff, maxBackoff time.Duration) ti
 func (c *core) do(req *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	isIdempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
 	maxAttempts := 1
-	if isIdempotent {
+	if isIdempotent && c.maxRetries > 0 {
 		maxAttempts = c.maxRetries + 1
 	}
 
