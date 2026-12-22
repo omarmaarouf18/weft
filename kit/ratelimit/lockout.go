@@ -10,14 +10,31 @@ import (
 const defaultFailClosed = 5 * time.Minute
 
 // Lockout locks a key out after repeated failures under a caller-chosen
-// Policy. Use it when the fixed policy of AuthRateLimiter does not fit,
-// for example:
+// Policy. Use it when the fixed policy of AuthRateLimiter does not fit.
+//
+// Counting follows Policy: Window is not a fixed or sliding period. The
+// count of a key is forgotten only after Window passes with no failure, and
+// every failure starts that Window again. Failures spaced less than Window
+// apart therefore keep adding up for as long as they continue: under
+// Policy{Limit: 19, Window: 5 * time.Minute}, one failure every 4 minutes
+// locks on the 20th, 76 minutes after the first. Read Limit+1 failures as
+// "with no pause of Window or longer between them", never as "within one
+// Window". For example:
 //
 //   - per client: lock for 5 min on the 3rd failure and count again from
-//     zero afterwards: Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute};
-//   - global ceiling: lock every caller for 5 min after 20 failures of any
-//     client within 5 min: Policy{Limit: 19, Window: 5 * time.Minute,
-//     Lockout: 5 * time.Minute}, used with one fixed key such as "all".
+//     zero afterwards; failures are forgotten after a day without one:
+//     Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute};
+//   - global ceiling: lock every caller for 5 min on the 20th failure of
+//     any client, counted until 5 min pass with no failure:
+//     Policy{Limit: 19, Window: 5 * time.Minute, Lockout: 5 * time.Minute},
+//     used with one fixed key such as "all".
+//
+// A global ceiling trades availability for protection: anyone who can make
+// Limit+1 failing attempts, from any address and at any pace that never
+// pauses for Window, locks the endpoint for every client, legitimate ones
+// included, and can keep it locked by repeating that after each lockout.
+// Use it only where a full stop of that endpoint is acceptable, alert on
+// it, and keep a way in that does not depend on it (Reset clears it by hand).
 //
 // Like every limiter in this package it fails closed: without a store, when
 // the store errors, or when the Policy is invalid, Locked reports locked and

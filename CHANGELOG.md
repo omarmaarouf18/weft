@@ -8,7 +8,9 @@ All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (G
 ### kit
 - `ratelimit`: `NewLockout(store, prefix, Policy)` with `Locked`, `RecordFailure` and `Reset` locks a
   key after failures under any `Policy`, per client or as one global ceiling over all clients. It
-  fails closed like the other limiters (#145).
+  fails closed like the other limiters. As everywhere in the package, `Window` restarts on each
+  failure; the doc comment says so and warns that a global ceiling lets anyone lock everybody out
+  (#145).
 
 ## v1.0.0
 

@@ -127,7 +127,7 @@ func ExampleNewLockout() {
 	store := ratelimit.NewMemoryStore(ratelimit.MemoryStoreOptions{})
 	// Each client: 5 min on the 3rd failure, then a fresh count.
 	perClient := ratelimit.NewLockout(store, "signin", ratelimit.Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute})
-	// Every client: 5 min after 20 failures within 5 min.
+	// Every client: 5 min on the 20th failure, counted until 5 min pass without one.
 	ceiling := ratelimit.NewLockout(store, "signin:global", ratelimit.Policy{Limit: 19, Window: 5 * time.Minute, Lockout: 5 * time.Minute})
 
 	signIn := func(ip string, ok bool) string {
@@ -156,4 +156,21 @@ func ExampleNewLockout() {
 	// wrong password
 	// locked for 5m0s
 	// signed in
+}
+
+// Window restarts on every failure: spaced failures that never pause for a
+// whole Window keep counting, so the ceiling locks on the 20th failure even
+// though no 5-minute period held 20 of them (the documented behaviour).
+func TestLockoutWindowRestartsOnEachFailure(t *testing.T) {
+	s, c := memory()
+	global := ratelimit.NewLockout(s, "g", ratelimit.Policy{Limit: 19, Window: 5 * time.Minute, Lockout: 5 * time.Minute})
+	for i := 1; i <= 19; i++ {
+		if d := global.RecordFailure("all"); d != 0 {
+			t.Fatalf("failure %d locked", i)
+		}
+		c.Advance(4 * time.Minute)
+	}
+	if d := global.RecordFailure("all"); d != 5*time.Minute {
+		t.Fatalf("20th failure, 76 min after the first, locked for %v; want 5m", d)
+	}
 }
