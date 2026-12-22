@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/pubsub"
 	"github.com/omarmaarouf18/weft/kit/service"
@@ -728,7 +730,7 @@ func TestValidDeepLink(t *testing.T) {
 }
 
 func TestLoadFCM(t *testing.T) {
-	get := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	get := func(m map[string]string) *config.Env { return config.New(func(k string) string { return m[k] }) }
 	if f := loadFCM(get(nil)); f.saJSON != "" || !strings.HasPrefix(f.status, "push disabled") {
 		t.Errorf("empty = %+v", f)
 	}
@@ -748,6 +750,50 @@ func TestLoadFCM(t *testing.T) {
 	}
 	if strings.Contains(f.status, "FAKE") {
 		t.Error("status leaks key material")
+	}
+	// Every variable that can carry the key is read as a secret.
+	for _, name := range []string{"FCM_SERVICE_ACCOUNT_JSON", "FCM_CREDENTIALS_JSON", "FCM_SERVICE_ACCOUNT_JSON_B64"} {
+		env := get(map[string]string{name: key})
+		loadFCM(env)
+		if got := env.Redact("client: bad option " + key); strings.Contains(got, "FAKE") {
+			t.Errorf("%s is not redacted: %s", name, got)
+		}
+	}
+}
+
+// TestCheckEnv: -check-env (service.New up to the first connection) refuses
+// what start-up would refuse, and an unusable push key is not a refusal.
+func TestCheckEnv(t *testing.T) {
+	k, _ := jwt.GenerateSigningKey("check-env")
+	for _, tt := range []struct {
+		name, unset string
+		set         map[string]string
+		want        string // "" accepts
+	}{
+		{name: "complete"},
+		{name: "no token keys", unset: "JWT_PUBLIC_KEYS", want: "JWT_PUBLIC_KEYS"},
+		{name: "no auth-service", unset: "AUTH_SERVICE_URL", want: "AUTH_SERVICE_URL"},
+		{name: "relative auth-service URL", set: map[string]string{"AUTH_SERVICE_URL": "auth:3002"}, want: "auth-service"},
+		{name: "unusable push key", set: map[string]string{"FCM_SERVICE_ACCOUNT_JSON": "{nope"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": k.Public().String(), "AUTH_SERVICE_URL": "http://auth:3002"}
+			for k, v := range tt.set {
+				vars[k] = v
+			}
+			delete(vars, tt.unset)
+			s, err := service.New("notification-service", append(serviceOptions(),
+				service.WithGetenv(func(k string) string { return vars[k] }), service.WithRegistry(obs.NewRegistry()))...)
+			if err == nil {
+				defer s.Shutdown(context.Background())
+				if _, err := s.Publish(context.Background(), "t", 1); !errors.Is(err, service.ErrNoBus) {
+					t.Errorf("publish = %v, want ErrNoBus: the service uses no bus", err)
+				}
+			}
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("New = %v, want an error naming %q", err, tt.want)
+			}
+		})
 	}
 }
 

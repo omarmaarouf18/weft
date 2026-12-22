@@ -131,6 +131,38 @@ func TestSetupRefusesUnsafeConfiguration(t *testing.T) {
 	}
 }
 
+// TestCheckEnv: -check-env (service.New up to the first connection) refuses
+// what setup refuses.
+func TestCheckEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name, unset string
+		set         map[string]string
+		want        string // "" accepts
+	}{
+		{name: "complete"},
+		{name: "no photo signing secret", unset: "PHOTO_SIGNING_SECRET", want: "PHOTO_SIGNING_SECRET"},
+		{name: "no token keys", unset: "JWT_PUBLIC_KEYS", want: "JWT_PUBLIC_KEYS"},
+		{name: "conflicting payment flags", set: map[string]string{"DIGITAL_PAYMENTS_ENABLED": "true", "ELECTRONIC_PAYMENTS_ENABLED": "false"}, want: "disagree"},
+		{name: "relative auth-service URL", set: map[string]string{"AUTH_SERVICE_URL": "auth:3002"}, want: "auth-service"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := baseEnv(t)
+			for k, v := range tt.set {
+				vars[k] = v
+			}
+			delete(vars, tt.unset)
+			s, err := service.New("user-service", append(serviceOptions(),
+				service.WithGetenv(func(k string) string { return vars[k] }), service.WithRegistry(obs.NewRegistry()))...)
+			if err == nil {
+				defer s.Shutdown(context.Background())
+			}
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("New = %v, want an error naming %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestSetupDocumentKeyRules(t *testing.T) {
 	// Outside dev the kit wants certificates and real stores before setup
 	// runs, so the production rules are checked on the validator setup uses.

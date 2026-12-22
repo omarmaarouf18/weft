@@ -63,7 +63,7 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 | Security events go through the kit's auditor (a JSON line per event); CloudWatch shipping is dropped | The kit has no CloudWatch client. The container's log driver does the shipping. |
 | MongoDB is required | The original fell back to memory when `MONGO_URI` was unset. |
 | Database name from `MONGO_DATABASE` (not `USER_MONGO_DATABASE`) | The kit's convention. The default would be `user_service`, an empty database: set `MONGO_DATABASE=user_db` (the overlay does). |
-| The command-line flags `--count-unfunded-digital-jobs`, `--count-stuck-cod-reconciliation-jobs`, `--repair-stuck-cod-reconciliation-jobs [--confirm]` and `--check-env` are not in the binary | They are one-off operations, not part of the service. The store functions behind them (`CountUnfundedDigitalJobsAt`, `CountStuckCODReconciliationJobsAt`, `RepairStuckCODReconciliationJobsAt`) are kept and tested, so a small `cmd/` can be added; until then run them from the original repository against the same database. |
+| The command-line flags `--count-unfunded-digital-jobs`, `--count-stuck-cod-reconciliation-jobs` and `--repair-stuck-cod-reconciliation-jobs [--confirm]` are not in the binary | They are one-off operations, not part of the service. The store functions behind them (`CountUnfundedDigitalJobsAt`, `CountStuckCODReconciliationJobsAt`, `RepairStuckCODReconciliationJobsAt`) are kept and tested, so a small `cmd/` can be added; until then run them from the original repository against the same database. |
 | Probes and metrics are the kit's (`/healthz`, `/readyz`, `/metrics`) | `GET /health` stays for saas-core's tooling. |
 
 ## Migration notes
@@ -89,8 +89,10 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
   (`.github/workflows/images.yml`).
 - Memory in production: the port's runtime memory has not been measured (no Docker in the session that
   wrote it); run the benchmark (`bench/saas-core`) before pinning a limit.
-- `-check-env` validates the kit's configuration only (the port's own variables are checked at startup,
-  [#140](https://github.com/omarmaarouf18/weft/issues/140)).
+- `-check-env` validates the service's own variables too (`service.WithConfigCheck`): it refuses what
+  start-up refuses, without connecting to anything. It needs the variables and the certificate files
+  the container really gets, so run it as `docker compose run --rm --no-deps user-service -check-env`;
+  saas-core's CD pre-flight passes placeholder certificate paths, which the kit refuses (it reads the files).
 
 ## Stability evidence
 

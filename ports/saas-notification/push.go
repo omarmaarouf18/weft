@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
 	"github.com/omarmaarouf18/weft/ports/saas-notification/internal/fcm"
 	"github.com/omarmaarouf18/weft/ports/saas-notification/internal/templates"
@@ -169,18 +170,19 @@ type fcmSettings struct {
 // FCM_SERVICE_ACCOUNT_JSON_B64 (base64 of the key file). FCM_PROJECT_ID
 // defaults to the key's project_id. A missing or unusable key disables push
 // without failing startup, unless FCM_ENDPOINT_URL points at an internal
-// relay, which needs no key. The status never contains key material.
-func loadFCM(get func(string) string) fcmSettings {
-	trim := func(k string) string { return strings.TrimSpace(get(k)) }
+// relay, which needs no key. The status never contains key material, and the
+// key variables are read as secrets, so env.Redact hides them.
+func loadFCM(env *config.Env) fcmSettings {
+	trim := func(k string) string { return strings.TrimSpace(env.String(k, "")) }
 	endpoint := trim("FCM_ENDPOINT_URL")
 	projectID := trim("FCM_PROJECT_ID")
-	saJSON := get("FCM_SERVICE_ACCOUNT_JSON")
+	saJSON := env.OptionalBlob("FCM_SERVICE_ACCOUNT_JSON")
 	if saJSON == "" {
-		saJSON = get("FCM_CREDENTIALS_JSON")
+		saJSON = env.OptionalBlob("FCM_CREDENTIALS_JSON")
 	}
 	source, reason := "FCM_SERVICE_ACCOUNT_JSON", ""
 	if saJSON == "" {
-		if b64 := get("FCM_SERVICE_ACCOUNT_JSON_B64"); b64 != "" {
+		if b64 := env.OptionalBlob("FCM_SERVICE_ACCOUNT_JSON_B64"); b64 != "" {
 			source = "FCM_SERVICE_ACCOUNT_JSON_B64"
 			if dec, err := decodeBase64(b64); err != nil {
 				reason = source + " is not valid base64"
