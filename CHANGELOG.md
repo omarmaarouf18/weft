@@ -163,6 +163,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   the upgrade guide ([UPGRADING.md](docs/UPGRADING.md)). MIT [LICENSE](LICENSE).
 
 - `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
+- `httpx.DecodeJSON` / `httpx.DecodeJSONLimit` decode one JSON value from a request body with a size
+  cap (1 MiB by default), reject trailing data, and answer 400 `invalid_json` or 413 `body_too_large`
+  (new `httpx.ErrCodeBodyTooLarge`) through `WriteSafeError`.
 
 ### Changed
 - gRPC is a driver. `drivers/grpc` (its own module) holds the server and client (`kit/grpcx` moved to
