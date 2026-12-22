@@ -143,8 +143,9 @@ The saving is smaller than the chat port's (−49 %) on purpose: a gateway is al
   MongoDB.
 - A built binary was started in dev and queried with curl (`/health`, `/`, a refused admin token,
   a preflight, an unreachable backend, the audit list).
-- Not covered here: saas-core's e2e suite (`tests/e2e`) against the port, and the TLS listener behind
-  the real Caddy. The staging overlay below is the way to run them.
+- saas-core's e2e suite passes on its staging stack (real Caddy, MongoDB 7, Redis 7, mutual TLS) with
+  this port alone and with all five ports together: every one of the 191 tests and subtests the original
+  stack passes, with `GET_Health_Internal` adapted as described below.
 
 ## Staging test against the real saas-core stack
 
@@ -157,10 +158,12 @@ OVERLAYS="$PWD/ports/saas-chat/staging/docker-compose.weft.yml $PWD/ports/saas-n
   bash bench/saas-core/run.sh weft
 ```
 
-`WEFT_GATEWAY_ORIGINS` overrides the allowed browser origins. Expected differences from the e2e
-suite until it is updated: `GET_Health_Internal` (sends `X-Internal-Token` instead of a certificate),
-and the chat and notification ports still call auth-service without `X-Internal-Token`, which the
-original auth-service requires (see #143).
+`WEFT_GATEWAY_ORIGINS` overrides the allowed browser origins. Expected difference from the e2e
+suite until it is updated: the 200 case of `GET_Health_Internal` sends `X-Internal-Token` through Caddy
+instead of calling the gateway with a service certificate.
+
+A caller without a certificate gets 403 on `/health/internal`, `/admin/version` and
+`/admin/internal/audit`, as in the original, also when the stack runs with `APP_ENV=local`.
 
 ## What it exposed in weft, and what was done
 
