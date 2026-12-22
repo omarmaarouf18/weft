@@ -89,7 +89,7 @@ The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR
 2. Creates a detached release commit with `kit-version.sh`
 3. Verifies with a `GOWORK=off` build of every library module
 4. Tags all modules atomically (`vX.Y.Z-beta.N`, `kit/...`, `drivers/...`)
-5. Pushes the tags with a short-lived token of the weft GitHub App (see [GitHub App](#github-app)), then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`); GitHub skips push events when more than three tags are pushed at once, and a release pushes more
+5. Pushes the tags with a short-lived token of the weft GitHub App (see [GitHub App](#github-app)), then dispatches `release.yml` explicitly with the tag (`gh workflow run release.yml --ref <tag> -f tag=<tag>`); GitHub skips push events when more than three tags are pushed at once, and a release pushes more
 
 Controlled by:
 - Repository variable `BETA_PUBLISH` (default false → dry run)

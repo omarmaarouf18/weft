@@ -1,6 +1,6 @@
 # Release — turns a vX.Y.Z tag into a GitHub release and images.
 # Pre-release tags (v*.*.*-beta.*, v*.*.*-rc.*) become GitHub prereleases
-# without requiring a CHANGELOG section.
+# without requiring a CHANGELOG section; an rc shows the section of its release.
 #
 # One path only: ci.yml (beta) and release-stable.yml (stable) push tags with
 # the weft GitHub App token, then dispatch this workflow explicitly with the `tag` input.
@@ -73,7 +73,10 @@ jobs:
         run: |
           set -euo pipefail
           tmp_notes=$(mktemp)
-          awk '$0 ~ "^## Unreleased" {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$tmp_notes" || true
+          # A release candidate has the notes of the release it is a candidate for.
+          section="## Unreleased"
+          case "$TAG" in *-rc.*) section="## ${TAG%-rc.*}" ;; esac
+          awk -v s="$section" '$0 == s || index($0, s " ") == 1 {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$tmp_notes" || true
           if [ ! -s "$tmp_notes" ]; then
             echo "Pre-release ${TAG}" > "$tmp_notes"
           fi

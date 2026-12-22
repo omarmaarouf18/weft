@@ -37,7 +37,7 @@ prerelease:
 4. **Tags**: all module tags are created on the detached commit and pushed atomically:
    repository tag `vX.Y.Z-beta.N`, `kit/vX.Y.Z-beta.N`, `drivers/<name>/vX.Y.Z-beta.N`.
 5. **Release workflow**: the tags are pushed with a GitHub App token (docs/CI_CD_AND_HOOKS.md), then the job dispatches
-   `release.yml` explicitly with the tag (`gh workflow run release.yml -f tag=...`), because
+   `release.yml` explicitly with the tag (`gh workflow run release.yml --ref <tag> -f tag=<tag>`), because
    GitHub skips push events when more than three tags are pushed at once. `release.yml`
    creates the GitHub prerelease and calls `images.yml` for `:beta` (moving),
    `:X.Y.Z-beta.N` (immutable) and `:sha-<short>`.
@@ -259,7 +259,7 @@ step that moves `main`.
 1. Merge any PR to `dev` that passes CI.
 2. If `BETA_PUBLISH=true`, the `publish-beta` job in `ci.yml` computes the next beta version, creates
    a detached release commit, and pushes the tags atomically with a GitHub App token. It then
-   dispatches `release.yml` explicitly with the tag (`gh workflow run ... -f tag=...`), because
+   dispatches `release.yml` explicitly with the tag (`gh workflow run ... --ref <tag> -f tag=<tag>`), because
    GitHub skips push events when more than three tags are pushed at once. `release.yml` creates
    the GitHub prerelease and the `:beta` images.
 
