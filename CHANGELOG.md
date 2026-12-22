@@ -155,6 +155,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   the upgrade guide ([UPGRADING.md](docs/UPGRADING.md)). MIT [LICENSE](LICENSE).
 
 - `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
+- `httpx.DecodeJSON` / `httpx.DecodeJSONLimit` decode one JSON value from a request body with a size
+  cap (1 MiB by default), reject trailing data, and answer 400 `invalid_json` or 413 `body_too_large`
+  (new `httpx.ErrCodeBodyTooLarge`) through `WriteSafeError`.
 
 ### Changed
 - `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
@@ -199,11 +202,6 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `make outage-test` and tests that kill Redis, MongoDB and the token issuer under running components
   and check that they deny and recover.
 - An API compatibility check on every pull request (`scripts/api-check.sh`, the `API compatibility` job, `make api-check`): `apidiff` compares the exported Go API of `kit` and each driver with the pull request's base and fails on a breaking change. An intended break is listed, with a reason, in `.github/api-breaks.allow` ([COMPATIBILITY.md](docs/COMPATIBILITY.md), section 7).
-
-### kit
-- `httpx`: `DecodeJSON` / `DecodeJSONLimit` decode one JSON value from a request body with a size cap
-  (1 MiB by default), reject trailing data, and answer 400 `invalid_json` or 413 `body_too_large`
-  through `WriteSafeError`.
 
 ## v0.1.0
 
