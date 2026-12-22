@@ -36,6 +36,10 @@ drivers stop the service.
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
 
 Secrets (`*_SECRET`, `*_TOKEN`, keys) must be at least 32 bytes and not a placeholder outside dev.
+Credentials that are not shared passwords (a service-account JSON, an FCM or APNs key) are read
+with `s.Env.Blob` or `s.Env.OptionalBlob`, which skip that rule; usually mounted as `NAME_FILE`.
+Every value read as a secret or a blob is kept out of `Env` errors, and `s.Env.Redact(text)` strips
+them from text before it is logged.
 
 Service-specific settings are read in `setup` through `s.Env`, with the same rules.
 

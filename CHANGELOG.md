@@ -3,6 +3,14 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
+## Unreleased
+
+### Added
+- `config`: `Env.Blob` and `Env.OptionalBlob` read a secret that is not a shared password (a
+  service-account JSON, an FCM or APNs key) without the strength rule, and `Env.Redact` strips every
+  value read through `Secret`, `OptionalSecret`, `Blob` or `OptionalBlob` from text before it is
+  logged (#135).
+
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).

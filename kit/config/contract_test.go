@@ -30,7 +30,7 @@ import (
 // rest of its arguments).
 var envMethods = map[string]int{
 	"String": 1, "Required": -1, "RequiredInProd": -1, "Secret": -1,
-	"OptionalSecret": -1, "Int": 1, "Bool": 1, "Duration": 1, "List": 1,
+	"OptionalSecret": -1, "Blob": -1, "OptionalBlob": -1, "Int": 1, "Bool": 1, "Duration": 1, "List": 1,
 }
 
 // scanned are the source trees under the contract, relative to the repo root.
