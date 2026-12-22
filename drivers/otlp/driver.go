@@ -1,7 +1,8 @@
 // Package otlp exports a service's traces to an OpenTelemetry collector or
-// any backend that speaks OTLP/HTTP (JSON encoding). The kit already
-// creates spans for HTTP, gRPC, service clients and the bus; this driver
-// sends them somewhere.
+// any backend that speaks OTLP/HTTP (JSON encoding). Tracing is opt-in: the
+// kit links no tracing library, and this driver is what adds spans for HTTP,
+// service clients and the bus (through obs.UseTracing), W3C trace-context
+// propagation, and the exporter that sends them somewhere.
 //
 //	service.Main("orders", setup, service.With(redis.New(), otlp.New()))
 //
@@ -57,8 +58,11 @@ func Required() Option { return func(d *Driver) { d.required = true } }
 // WithHTTPClient replaces the exporting client (custom TLS, proxies).
 func WithHTTPClient(c *http.Client) Option { return func(d *Driver) { d.client = c } }
 
-// New returns the OTLP trace driver.
+// New returns the OTLP trace driver. Building it installs the kit's tracing
+// hooks (obs.UseTracing), so call it before service.Main builds handlers and
+// clients, as in the package example.
 func New(opts ...Option) *Driver {
+	installTracing()
 	d := &Driver{}
 	for _, o := range opts {
 		o(d)
