@@ -6,8 +6,8 @@
 #
 # Lines are counted with `wc -l` over *.go, excluding *_test.go, *.pb.go and testdata: blank lines
 # and comments included on both sides. Binaries are built the way each Dockerfile builds them
-# (CGO_ENABLED=0, -ldflags="-s -w"; weft adds -trimpath). GOTAGS=nogrpc builds the weft side the way
-# its image is built (without gRPC).
+# (CGO_ENABLED=0, -ldflags="-s -w"; weft adds -trimpath). GOTAGS (empty by default) is passed to the weft build the way
+# its image is built (no tags today; gRPC is linked only by services that use drivers/grpc).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WEFT="$(cd "$HERE/../.." && pwd)"

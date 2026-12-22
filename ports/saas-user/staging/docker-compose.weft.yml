@@ -18,7 +18,6 @@ services:
       dockerfile: Dockerfile
       args:
         PKG: ports/saas-user
-        GOTAGS: nogrpc
     image: weft-saas-user:staging
     volumes: !override
       # /certs, not /app/certs: in the weft image /app is the binary itself.

@@ -34,6 +34,17 @@ type Driver interface {
 	Open(ctx context.Context, s *Service) error
 }
 
+// Listener is an optional interface of a Driver that serves a listener of
+// its own, such as drivers/grpc. Start runs in Service.Start after the HTTP
+// listeners are open; a failure while serving goes to fail, which makes Run
+// shut the service down. Stop runs in Service.Shutdown right after the HTTP
+// listeners stop, before the bus and the other dependencies close: it drains
+// in-flight calls until ctx ends.
+type Listener interface {
+	Start(s *Service, fail func(error)) error
+	Stop(ctx context.Context)
+}
+
 // With gives the service its drivers.
 //
 //	service.Main("orders", setup, service.With(redis.New(redis.Required()), mongo.New()))

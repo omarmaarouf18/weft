@@ -130,3 +130,71 @@ func TestParseRoutes(t *testing.T) {
 		t.Fatal(rs[1].Target)
 	}
 }
+
+func TestParseTrustedProxies(t *testing.T) {
+	for _, bad := range []string{"10.0.0.0/33", "caddy", "10.0.0.1/", "10.0.0", "fe80::1%eth0", "::ffff:10.0.0.0/8"} {
+		if _, err := ParseTrustedProxies([]string{bad}); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+	ps, err := ParseTrustedProxies([]string{"10.0.0.0/8", " 172.16.5.4/12 ", "192.168.1.7", "::1", "fd00::/8", "::ffff:10.1.2.3", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.1.7/32", "::1/128", "fd00::/8", "10.1.2.3/32"}
+	if len(ps) != len(want) {
+		t.Fatalf("got %v", ps)
+	}
+	for i, p := range ps {
+		if p.String() != want[i] {
+			t.Errorf("entry %d: got %s, want %s", i, p, want[i])
+		}
+	}
+}
+
+func TestSetupRejectsBadTrustedProxies(t *testing.T) {
+	env := map[string]string{"APP_ENV": "test", "ROUTES": "/orders/=http://orders:8080", "TRUSTED_PROXIES": "10.0.0.0/8,caddy"}
+	s, err := service.New("gateway", service.WithGetenv(func(k string) string { return env[k] }), service.PublicListener(), service.WithRegistry(obs.NewRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Shutdown(context.Background())
+	if err := setup(s); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
+		t.Fatalf("an invalid TRUSTED_PROXIES entry must fail startup, got %v", err)
+	}
+}
+
+func TestClientIPTrustedProxies(t *testing.T) {
+	trusted, err := ParseTrustedProxies([]string{"10.0.0.0/8", "172.16.0.0/12", "192.168.1.7", "fd00::/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Gateway{trusted: trusted}
+	cases := []struct {
+		remote, xff, want string
+	}{
+		{"10.3.2.1:5000", "203.0.113.9", "203.0.113.9"},                 // inside a /8
+		{"172.31.255.254:5000", "203.0.113.9, 10.0.0.1", "203.0.113.9"}, // edge of a /12
+		{"172.32.0.1:5000", "203.0.113.9", "172.32.0.1"},                // just outside the /12
+		{"192.168.1.7:5000", "203.0.113.9", "203.0.113.9"},              // exact IP
+		{"192.168.1.8:5000", "203.0.113.9", "192.168.1.8"},              // neighbour of the exact IP
+		{"[fd00::5]:5000", "2001:db8::1", "2001:db8::1"},                // IPv6 range
+		{"[::ffff:10.0.0.9]:5000", "203.0.113.9", "203.0.113.9"},        // IPv4-mapped peer
+		{"8.8.8.8:5000", "203.0.113.9", "8.8.8.8"},                      // untrusted peer: header ignored
+		{"10.0.0.2:5000", "not-an-ip", "10.0.0.2"},                      // trusted but garbage header
+		{"10.0.0.2:5000", "", "10.0.0.2"},                               // trusted, no header
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = c.remote
+		if c.xff != "" {
+			r.Header.Set("X-Forwarded-For", c.xff)
+		}
+		if got := g.clientIP(r); got != c.want {
+			t.Errorf("remote=%s xff=%q: got %s, want %s", c.remote, c.xff, got, c.want)
+		}
+	}
+	if got := (&Gateway{}).clientIP(&http.Request{RemoteAddr: "10.0.0.2:1", Header: http.Header{"X-Forwarded-For": {"1.2.3.4"}}}); got != "10.0.0.2" {
+		t.Errorf("no TRUSTED_PROXIES must trust nobody, got %s", got)
+	}
+}

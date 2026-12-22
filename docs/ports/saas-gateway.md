@@ -14,8 +14,8 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart).
 |---|---|---|---|
 | Production Go lines | 1,691 | 1,373 | −19 % |
 | Test lines | 2,740 | 1,536 | (behaviour-level tests, see below) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 13.8 MiB | 25.9 MiB; 14.3 MiB with `GOTAGS=nogrpc` (the image build) | |
-| Packages linked | 388 | 476; 359 with `nogrpc` | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`) | 13.8 MiB | 14.1 MiB (gRPC and OpenTelemetry are opt-in drivers, not linked) | |
+| Packages linked | 388 | 327 | |
 
 About 370 of the 1,368 lines are code the port keeps as it was: the semantic-version parser
 (`internal/version/semver.go`, 67), the version policy store (172) and the admin audit store (134).
@@ -100,7 +100,7 @@ The saving is smaller than the chat port's (−49 %) on purpose: a gateway is al
 - Database: set `MONGO_DATABASE=gateway_db` (the original read `GATEWAY_MONGO_DATABASE`, default
   `gateway_db`; the kit's default would be `api_gateway`, an empty database).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-gateway`
-  (`.github/workflows/images.yml`, built with `nogrpc`).
+  (`.github/workflows/images.yml`).
 - Memory in production: the original runs under `mem_limit: 32m`, `GOMEMLIMIT=25MiB`. The port's
   runtime memory has not been measured (no Docker in the session that wrote it); run the benchmark
   (`bench/saas-core`) before pinning it with that limit.
