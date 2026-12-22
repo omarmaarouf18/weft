@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"errors"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -36,15 +37,17 @@ const (
 //go:embed common_passwords.txt
 var commonPasswordsFile string
 
-// commonPasswords is loaded once from the embedded blocklist. Entries are
-// compared lowercased, so the file may be written in any case.
-var commonPasswords = func() map[string]struct{} {
+// commonPasswords is built from the embedded blocklist on first use, not at
+// program start, so a service that links this package but never validates a
+// password does not hold the set (about 30 KB of heap). Entries are compared
+// lowercased, so the file may be written in any case.
+var commonPasswords = sync.OnceValue(func() map[string]struct{} {
 	set := make(map[string]struct{})
 	for _, entry := range strings.Fields(commonPasswordsFile) {
 		set[strings.ToLower(entry)] = struct{}{}
 	}
 	return set
-}()
+})
 
 // Errors returned by Validate. Error() strings are safe to show to end
 // users as-is.
@@ -63,7 +66,7 @@ func Validate(password string) error {
 	if len(password) > MaxLength {
 		return ErrTooLong
 	}
-	if _, common := commonPasswords[strings.ToLower(password)]; common {
+	if _, common := commonPasswords()[strings.ToLower(password)]; common {
 		return ErrTooCommon
 	}
 	return nil

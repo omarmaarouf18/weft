@@ -20,8 +20,7 @@ import (
 	"fmt"
 	"time"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
+	"github.com/omarmaarouf18/weft/kit/obs"
 )
 
 // Message is one delivered event.
@@ -206,33 +205,18 @@ func SubscribeJSON[T any](ctx context.Context, b Bus, topic, group string, h fun
 	}, opts...)
 }
 
-// propagator carries trace context and baggage through message headers.
-func propagator() propagation.TextMapPropagator {
-	p := otel.GetTextMapPropagator()
-	if len(p.Fields()) == 0 {
-		return propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
-	}
-	return p
-}
-
-// InjectTrace adds the trace context of ctx to message headers h (allocating
-// h when nil) so the consumer continues the producer's trace. Drivers call
-// it in Publish.
+// InjectTrace adds the trace context of ctx to message headers h so the
+// consumer continues the producer's trace. Drivers call it in Publish. It
+// does nothing unless a tracing driver is installed (obs.UseTracing), and
+// may return a nil h.
 func InjectTrace(ctx context.Context, h map[string]string) map[string]string {
-	if h == nil {
-		h = map[string]string{}
-	}
-	propagator().Inject(ctx, propagation.MapCarrier(h))
-	return h
+	return obs.InjectTrace(ctx, h)
 }
 
 // ExtractTrace returns ctx carrying the trace context found in message
 // headers h. Drivers call it before running a handler.
 func ExtractTrace(ctx context.Context, h map[string]string) context.Context {
-	if len(h) == 0 {
-		return ctx
-	}
-	return propagator().Extract(ctx, propagation.MapCarrier(h))
+	return obs.ExtractTrace(ctx, h)
 }
 
 // ValidateName checks a topic or group name ("topic", "group" as kind):

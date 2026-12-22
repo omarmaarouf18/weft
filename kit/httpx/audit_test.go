@@ -121,3 +121,23 @@ func TestAuditAfterClose(t *testing.T) {
 	none.Emit(ctx, "login_success", "", "", "", "")
 	none.Close(ctx)
 }
+
+// TestAuditWithoutSinkHasNoQueue: an Auditor that only logs (every service
+// that sets no Sink) must not hold the shipping queue, about 110 KB of heap
+// at the default capacity.
+func TestAuditWithoutSinkHasNoQueue(t *testing.T) {
+	var out bytes.Buffer
+	a := NewAuditor("auth", WithAuditOutput(&out))
+	a.Emit(context.Background(), "login_success", "u1", "t1", "", "")
+	a.Close(context.Background())
+	if a.queue != nil {
+		t.Fatalf("queue allocated without a sink (cap %d)", cap(a.queue))
+	}
+	b := NewAuditor("auth", WithAuditOutput(&out), WithQueueCapacity(7),
+		WithSink(SinkFunc(func(context.Context, SecurityEvent) error { return nil })))
+	b.Emit(context.Background(), "login_success", "u1", "t1", "", "")
+	if cap(b.queue) != 7 {
+		t.Fatalf("queue capacity = %d, want 7", cap(b.queue))
+	}
+	b.Close(context.Background())
+}
