@@ -150,6 +150,7 @@ that job needs, and the action revokes it when the job ends.
 | Workflow | Job | Token permissions | Why |
 |---|---|---|---|
 | `ci.yml` | `publish-beta` (live runs only) | Contents: write | push the six beta tags past the tag ruleset |
+| `release-stable.yml` | `check-app` | Contents: write, Workflows: write | prove the key, the installation and the permissions work before the release is sent for approval; the token is not used |
 | `release-stable.yml` | `release` | Contents: write, Workflows: write | fast-forward `main` (its range changes `.github/workflows/*`) and push tags |
 | `go-upgrade.yml` | `open-pr` | Contents, Pull requests, Workflows: write | push `auto/*` (a toolchain bump rewrites workflow `go-version` lines), open the PR and enable auto-merge; a PR opened with an App token starts `ci.yml` |
 
@@ -176,6 +177,8 @@ Dry runs and every other job use `github.token` only and never touch the App.
    ```
    (or in the repository: Settings, Secrets and variables, Actions: variable `WEFT_APP_CLIENT_ID`,
    secret `WEFT_APP_PRIVATE_KEY` with the whole PEM including the `BEGIN` and `END` lines).
+   The App's page also shows a `SHA256:` fingerprint next to each key and a client secret; neither is
+   the private key.
 6. **Let the App bypass the rulesets** (the App must be installed first):
    ```bash
    WEFT_APP_ID=<App ID> bash scripts/apply-rulesets.sh

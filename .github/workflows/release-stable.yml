@@ -7,7 +7,9 @@
 # release.yml explicitly, because GitHub skips push events when more than
 # three tags are pushed at once.
 #
-# Runs in the 'release' environment with a required reviewer.
+# The release job runs in the 'release' environment with a required reviewer.
+# The check-app job runs first, without that review, so a wrong App key stops
+# the run before anyone is asked to approve it.
 name: Release Stable
 
 on:
@@ -23,8 +25,43 @@ permissions:
   actions: write
 
 jobs:
+  # Mints the same token the release job needs and throws it away (the action
+  # revokes it when the job ends). A malformed private key, an App that is not
+  # installed here or a missing permission then fails in seconds instead of
+  # after the gate.
+  check-app:
+    name: Check the GitHub App credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require a private key in PEM form
+        env:
+          APP_CLIENT_ID: ${{ vars.WEFT_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_CLIENT_ID:-}" ] || [ -z "${APP_PRIVATE_KEY:-}" ]; then
+            echo "::error::A release needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (see docs/CI_CD_AND_HOOKS.md, GitHub App)"
+            exit 1
+          fi
+          # Only the verdict is printed, never the value or a part of it.
+          if ! openssl pkey -noout <<< "$APP_PRIVATE_KEY" 2>/dev/null; then
+            echo "::error::WEFT_APP_PRIVATE_KEY is not a private key. It must hold the whole .pem file GitHub downloads, with its BEGIN and END lines, not the key's SHA256 fingerprint or the App's client secret (see docs/CI_CD_AND_HOOKS.md, GitHub App)"
+            exit 1
+          fi
+
+      - name: Create a GitHub App token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WEFT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
   release:
     name: Release Stable
+    needs: check-app
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
