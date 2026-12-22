@@ -16,17 +16,15 @@ const ErrCodeRateLimited = "rate_limited"
 // (GetIP when key is nil), and answers it with WriteDecision when it is
 // not allowed: 429 with Retry-After when limited, 503 with Retry-After
 // when the limiter cannot run. An empty key is never limited, so key can
-// return "" to exempt a request. A nil l lets every request through
-// (rate limiting is off), which is different from a limiter without a
-// store: that one fails closed with 503.
+// return "" to exempt a request. A nil l fails closed with 503, like a
+// limiter without a store: a limiter that was never built must not turn
+// limiting off unnoticed. To run without a limit, leave this middleware
+// out.
 func RateLimit(l *ratelimit.RateLimiter, key func(*http.Request) string) Middleware {
 	if key == nil {
 		key = GetIP
 	}
 	return func(next http.Handler) http.Handler {
-		if l == nil {
-			return next
-		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if WriteDecision(w, r, l.Decide(key(r))) {
 				return

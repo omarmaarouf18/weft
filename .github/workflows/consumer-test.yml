@@ -9,7 +9,7 @@
 #                      will be released) and after them (the tags, from the
 #                      public module proxy), so a failure blocks the release
 #
-# Release tags are pushed six at a time and GitHub sends no push events for
+# Release tags are pushed all at once and GitHub sends no push events for
 # that, so there is no tag trigger: the release workflow runs the tag-mode
 # check itself, and a release candidate is checked by running this workflow by
 # hand with its version (or by the nightly run, which picks the newest tag).

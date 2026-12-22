@@ -84,7 +84,7 @@ If a doc and the code disagree, **stop and ask** rather than guessing which one 
 
 ```
 kit/            the framework module (see README package table)
-drivers/        one module per backend: redis, mongo
+drivers/        one module per backend: redis, mongo, otlp, grpc
 services/       gateway, auth, notification (one module, package main each)
 examples/       orders: complete reference service
 ports/          existing services rebuilt on weft (saas-chat, saas-notification, saas-gateway, saas-auth, saas-user), with reports in docs/ports/

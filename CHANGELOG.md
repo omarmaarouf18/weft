@@ -169,7 +169,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   logged (#135).
 - `ports/saas-gateway`, `ports/saas-auth`, `ports/saas-user` and `ports/saas-notification`: saas-core's
   other services on weft, each with an image `ghcr.io/omarmaarouf18/weft-saas-<service>` and a port report
-  in [docs/ports](docs/ports). `bench/saas-core` runs the same traffic against the original services
+  in [docs/ports](docs/ports). With the optional `LEGACY_INTERNAL_TOKEN`, `ports/saas-notification`
+  can call the original auth-service while that one is not ported yet. `bench/saas-core` runs the same traffic against the original services
   and the ports and compares them (#39).
 - `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
   `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
@@ -177,7 +178,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   (#140, #141, #142).
 - `ratelimit.RateLimiter.Decide` answers `Allow`, `Limited` or `Unavailable`, and `httpx.RateLimit` /
   `httpx.WriteDecision` turn that into 429 `rate_limited` or 503, both with `Retry-After` (#133). A nil
-  limiter passed to `httpx.RateLimit` turns limiting off.
+  limiter passed to `httpx.RateLimit` fails closed with 503; leave the middleware out to run without
+  a limit.
 - `ratelimit.NewLockout(store, prefix, Policy)` with `Locked`, `RecordFailure` and `Reset` locks a key
   after failures under any `Policy`, per client or as one global ceiling over all clients. It fails
   closed like the other limiters. `Window` restarts on each failure, and a global ceiling lets anyone
