@@ -11,8 +11,8 @@ services:
       dockerfile: Dockerfile
       args:
         PKG: ports/saas-chat
+        GOTAGS: nogrpc
     image: weft-saas-chat:staging
-    container_name: staging-weft-chat-service
     volumes: !override
       # /certs, not /app/certs: in the weft image /app is the binary itself.
       - ../certs/ca.crt:/certs/ca.crt:ro
@@ -29,7 +29,7 @@ services:
       # Ed25519 only (ADR 0010): the port verifies with the public half of
       # the auth-service's JWT_SIGNING_KEYS, in the format kid:base64(pub).
       # saas-core's staging_up.sh writes both into .env.staging.
-      JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?saas-core must issue Ed25519 tokens: set JWT_PUBLIC_KEYS}
+      JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?saas-core must issue Ed25519 tokens, set JWT_PUBLIC_KEYS}
       # The kit refuses to start while the removed shared secrets are set, and
       # the base file passes them to the old service. Blank them here: callers
       # are identified by their mTLS certificates instead.
