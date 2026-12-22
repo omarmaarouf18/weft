@@ -3,14 +3,6 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
-## Unreleased
-
-### Added
-- `kit/pubsub`: `SubscribeSkipOwn` and the optional `OwnSkipper` interface leave out this instance's
-  own messages without changing the payload (#131). `Memory.NewInstance` stands for another instance
-  on the same in-process broker. `pubsubtest.RunSkipOwn` is its conformance suite.
-- `drivers/redis`: `PubSub` implements `pubsub.OwnSkipper`.
-
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
