@@ -36,12 +36,15 @@ type RateLimiter struct {
 	prefix string
 }
 
-// NewRateLimiter limits each key to limit events per window. prefix keeps
+// NewRateLimiter limits each key to limit events per window. The window
+// starts at a key's first event and the count restarts when it ends, so a
+// client that stays below the limit is never locked, however long it goes
+// on; around the end of a window up to twice limit can pass. prefix keeps
 // different limiters apart in a shared store. A nil store fails closed.
 func NewRateLimiter(store Store, limit int, window time.Duration, prefix string) *RateLimiter {
 	return &RateLimiter{
 		store:  store,
-		policy: Policy{Limit: limit, Window: window, Lockout: 30 * time.Second, MaxLockout: 5 * time.Minute},
+		policy: Policy{Limit: limit, Window: window, Lockout: 30 * time.Second, MaxLockout: 5 * time.Minute, FixedWindow: true},
 		prefix: prefix,
 	}
 }

@@ -27,6 +27,7 @@ const tolerance = time.Second
 var (
 	rate    = ratelimit.Policy{Limit: 3, Window: time.Minute, Lockout: 30 * time.Second, MaxLockout: 5 * time.Minute}
 	failure = ratelimit.Policy{Limit: 4, Window: 24 * time.Hour, Lockout: 30 * time.Second, MaxLockout: 5 * time.Minute, KeepCount: true}
+	perWin  = ratelimit.Policy{Limit: 3, Window: time.Minute, Lockout: 30 * time.Second, MaxLockout: 5 * time.Minute, FixedWindow: true}
 	fixed   = ratelimit.Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute, MaxLockout: 5 * time.Minute}
 )
 
@@ -83,6 +84,46 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		if r := allow(t, h, "k", rate); r.Locked {
 			t.Fatal("a stale counter was still counted")
 		}
+	})
+
+	t.Run("without FixedWindow events less than a window apart add up", func(t *testing.T) {
+		h := newHarness(t)
+		for i := 1; i <= rate.Limit; i++ {
+			if r := record(t, h, "k", rate); r.Locked {
+				t.Fatalf("event %d locked, limit is %d", i, rate.Limit)
+			}
+			h.Advance(40 * time.Second)
+		}
+		near(t, record(t, h, "k", rate), true, 30*time.Second)
+	})
+
+	t.Run("FixedWindow ends a window after the first event", func(t *testing.T) {
+		h := newHarness(t)
+		// One event every 25 s is below 3 per minute: it never locks.
+		for i := 1; i <= 5*perWin.Limit; i++ {
+			if r := allow(t, h, "steady", perWin); r.Locked {
+				t.Fatalf("event %d of a steady client below the limit was locked", i)
+			}
+			h.Advance(25 * time.Second)
+		}
+	})
+
+	t.Run("FixedWindow still locks above the limit in one window", func(t *testing.T) {
+		h := newHarness(t)
+		for i := 1; i <= perWin.Limit; i++ {
+			if r := allow(t, h, "k", perWin); r.Locked {
+				t.Fatalf("event %d locked, limit is %d", i, perWin.Limit)
+			}
+			h.Advance(15 * time.Second)
+		}
+		near(t, allow(t, h, "k", perWin), true, 30*time.Second)
+		h.Advance(31 * time.Second)
+		for i := 1; i <= perWin.Limit; i++ {
+			if r := allow(t, h, "k", perWin); r.Locked {
+				t.Fatalf("event %d after the lockout was refused: the counter must restart", i)
+			}
+		}
+		near(t, allow(t, h, "k", perWin), true, 30*time.Second)
 	})
 
 	t.Run("escalating failures double up to the cap", func(t *testing.T) {

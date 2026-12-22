@@ -11,17 +11,24 @@ import (
 // package is a Policy; a Store only needs to apply it atomically.
 //
 // A key's counter grows by one per event and disappears Window after the
-// last event. When it exceeds Limit the key is locked out for
+// last event, or after the first one with FixedWindow. When it exceeds Limit the key is locked out for
 // Lockout·2^(count−Limit−1), at most MaxLockout. Unless KeepCount is set the
 // counter then restarts, so a client that waits out the lockout gets a fresh
 // budget; with KeepCount every further event while over the limit locks for
 // longer (brute-force protection).
 type Policy struct {
 	Limit      int           // events allowed before a lockout (>= 0)
-	Window     time.Duration // counter lifetime after the last event (> 0)
+	Window     time.Duration // counter lifetime after the last (FixedWindow: first) event (> 0)
 	Lockout    time.Duration // first lockout (> 0)
 	MaxLockout time.Duration // cap for the doubling; <= Lockout means fixed
 	KeepCount  bool          // keep counting after a lockout (escalate)
+
+	// FixedWindow ends the count Window after its first event instead of
+	// after its last one, which makes the Policy "Limit events per Window".
+	// Without it a steady client below that rate still locks in the end,
+	// because every event keeps the count alive: right for failures, wrong
+	// for ordinary requests. NewRateLimiter sets it.
+	FixedWindow bool
 }
 
 // LockoutFor is the lockout that count events produce under p, or 0 when
@@ -128,7 +135,9 @@ func (m *MemoryStore) event(key string, p Policy, gate bool) Result {
 		k.count = 0
 	}
 	k.count++
-	k.countUntil = now.Add(p.Window)
+	if k.count == 1 || !p.FixedWindow {
+		k.countUntil = now.Add(p.Window)
+	}
 	if d := p.LockoutFor(k.count); d > 0 {
 		if !p.KeepCount {
 			k.count, k.countUntil = 0, time.Time{}
