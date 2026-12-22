@@ -53,3 +53,21 @@ func TestMemoryConformance(t *testing.T) {
 		return kvtest.Harness{Store: kv.NewMemory(kv.MemoryOptions{Now: c.Now}), Advance: c.Advance}
 	})
 }
+
+func TestSetNXUnsupported(t *testing.T) {
+	s := onlyStore{kv.NewMemory(kv.MemoryOptions{})}
+	ok, err := kv.SetNX(context.Background(), s, "k", []byte("v"), 0)
+	if ok || !errors.Is(err, kv.ErrNoSetNX) || !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("SetNX = %v, %v; want false, ErrNoSetNX", ok, err)
+	}
+	if _, found, _ := s.Get(context.Background(), "k"); found {
+		t.Fatal("an unsupported SetNX wrote the key")
+	}
+}
+
+func TestMemorySetNXerConformance(t *testing.T) {
+	kvtest.RunSetNX(t, func(t *testing.T) kvtest.Harness {
+		c := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+		return kvtest.Harness{Store: kv.NewMemory(kv.MemoryOptions{Now: c.Now}), Advance: c.Advance}
+	})
+}

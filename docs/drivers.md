@@ -76,7 +76,10 @@ remain optional unless a caller or service explicitly checks for them.
 
 Optional interfaces that exist today: `service.Provider` on a driver (what it will provide, known
 before it connects) and `kv.BatchGetter` on a `kv.Store` (read several keys in one request; use
-`kv.GetMany`, which falls back to one `Get` per key; the suite is `kvtest.RunGetMany`).
+`kv.GetMany`, which falls back to one `Get` per key; the suite is `kvtest.RunGetMany`), and
+`kv.SetNXer` on a `kv.Store` (store a key only if it is absent, atomically, for idempotency keys and
+in-flight locks; use `kv.SetNX`, which returns `kv.ErrNoSetNX` for a store without it; the suite is
+`kvtest.RunSetNX`).
 
 Conformance checks for a new optional interface come as a separate helper (for example a
 `bustest.RunDeadLetterReplay` next to `bustest.Run`) that skips when the driver does not implement the

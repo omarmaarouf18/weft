@@ -153,6 +153,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   notification service's routes, errors and WebSocket frames, and [docs/gateway.md](docs/gateway.md): the 13
   numbered guarantees of the gateway. Tests run every documented route, status code, frame and guarantee against
   the real handlers and fail when the page and the code differ. No behaviour changed.
+- `kv.SetNXer` (`SetNX`), an optional interface of `kv.Store` (ADR 0009): store a key only if it is
+  absent, atomically (idempotency keys, in-flight locks). `kv.Memory` and the Redis driver's `KV`
+  (`SET NX PX`) implement it; the helper `kv.SetNX` returns `kv.ErrNoSetNX` for a store without it,
+  and the opt-in suite is `kvtest.RunSetNX` (#149).
 - `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
 - `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
 - `ports/saas-chat`: saas-core's chat service on weft, with a port report in
