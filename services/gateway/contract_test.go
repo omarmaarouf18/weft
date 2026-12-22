@@ -204,6 +204,12 @@ func TestGatewayGuarantees(t *testing.T) {
 		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "203.0.113.7" {
 			t.Errorf("a trusted proxy's first entry must be used alone; upstream saw %q", got)
 		}
+		// A CIDR range trusts every proxy address inside it (#144).
+		ranged := newRig(t, map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8, 127.0.0.0/8"}, orders, nil)
+		send(t, "GET", ranged.url+"/orders/1", "X-Forwarded-For", "203.0.113.8")
+		if got := ranged.last().hdr.Get("X-Forwarded-For"); got != "203.0.113.8" {
+			t.Errorf("a proxy inside a trusted CIDR range must be believed; upstream saw %q", got)
+		}
 		send(t, "GET", trusted.url+"/orders/1", "X-Forwarded-For", "not-an-ip")
 		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "127.0.0.1" {
 			t.Errorf("an invalid first entry falls back to the peer; upstream saw %q", got)

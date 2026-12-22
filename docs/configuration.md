@@ -115,7 +115,7 @@ Each driver reads its own variables; they apply only to services that use the dr
 | `API_PREFIX` | | Public prefix removed before routing (for example `/api/v1`) |
 | `CORS_ORIGINS` | | Allowed browser origins |
 | `RATE_LIMIT_PER_MIN` | `300` | Requests per IP per minute (`0` disables) |
-| `TRUSTED_PROXIES` | | Proxies whose `X-Forwarded-For` is believed |
+| `TRUSTED_PROXIES` | | IPs or CIDR ranges (`10.0.0.0/8,172.16.0.0/12`) of proxies whose `X-Forwarded-For` is believed; an invalid entry fails startup |
 
 ### auth
 
