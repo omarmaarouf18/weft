@@ -32,7 +32,7 @@ func (u *UserService) AdminListSubscriptions(w http.ResponseWriter, r *http.Requ
 
 	page := int64(1)
 	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 {
+		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
 			page = p
 		}
 	}
@@ -77,7 +77,7 @@ func (u *UserService) AdminSubscriptionQueue(w http.ResponseWriter, r *http.Requ
 	ctx := r.Context()
 	page := int64(1)
 	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 {
+		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
 			page = p
 		}
 	}
