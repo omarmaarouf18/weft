@@ -22,6 +22,7 @@
 | [Events](events.md) | Every topic and channel weft publishes or consumes: payloads, delivery, the additive-only rule |
 | [Upgrading from v0.1.0](UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](adr/README.md) | Why things are the way they are |
+| [Ports](ports/saas-chat.md) | An existing service (saas-chat) rebuilt on weft: what changed, what it measured |
 | [Brand](brand/WEFT_BRAND.md) | The logo, its construction, colours and the asset files |
 | Package documentation | `go doc github.com/omarmaarouf18/weft/kit/<package>` |
 | [Dependencies](DEPENDENCIES.md) | Every direct dependency: why, version policy, maintenance |
@@ -31,3 +32,8 @@
 | [Contributing](../CONTRIBUTING.md) | Setup and the commit path |
 | [Workflow](WORKFLOW.md) | Branches, the gate, releases |
 | [CI/CD and hooks](CI_CD_AND_HOOKS.md) | Stages, workflows, hooks |
+
+| Records | Point-in-time; not kept up to date with the code |
+|---|---|
+| [API audit](api-audit/core.md) ([auth and HTTP](api-audit/auth-http.md), [the rest](api-audit/rest.md)) | The v1 freeze review of every exported symbol and route (#7, #8, #9); some packages it names were later removed or made internal |
+| [Worklogs](worklog/README.md) | One file per agent task, kept as written |

@@ -12,7 +12,7 @@
 │ kit (the framework)                 │  │ ready services            │
 │  service · config · auth · bus · kv │  │  gateway · auth ·         │
 │  pubsub · ratelimit · svcclient ·   │◀─┤  notification             │
-│  grpcx · ws · obs · httpx · tlsx …  │  │  (configured, not copied) │
+│  ws · obs · httpx · tlsx …          │  │  (configured, not copied) │
 └──────────▲──────────────────────────┘  └───────────────────────────┘
            │ implement the kit's interfaces
 ┌──────────┴──────────────────────────┐
@@ -64,7 +64,7 @@ driver) without connecting, and exits, `-healthcheck` probes the local `/healthz
 
 | Need | Use | Delivery |
 |---|---|---|
-| Ask another service and wait | `svcclient` (HTTP/JSON) or `grpcx` | Synchronous; retried only when safe |
+| Ask another service and wait | `svcclient` (HTTP/JSON) or `drivers/grpc` | Synchronous; retried only when safe |
 | Tell other services something happened | `bus` | At least once per consumer group; dead letters after N attempts |
 | Notify every instance right now | `pubsub` | At most once; nothing stored |
 | Push to connected users | `ws` hub or the notification service | Best effort, real time, across instances |
@@ -72,8 +72,8 @@ driver) without connecting, and exits, `-healthcheck` probes the local `/healthz
 Bus handlers must be idempotent: a message can arrive twice after a crash or a retry. Use
 `Message.ID` or a business key to deduplicate.
 
-Request ids and W3C trace context flow through all of them, so one request can be followed across
-services in the logs and in a tracing backend.
+Request ids flow through all of them, so one request can be followed across services in the logs. With
+the `otlp` driver, W3C trace context flows too and the request shows up in a tracing backend.
 
 ## Observability
 

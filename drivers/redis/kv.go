@@ -9,7 +9,8 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// KV is a kv.Store on Redis strings (GET, SET with PX, DEL).
+// KV is a kv.Store on Redis strings (GET, SET with PX, DEL). It also
+// implements kv.SetNXer.
 type KV struct {
 	rdb    *goredis.Client
 	prefix string
@@ -100,6 +101,23 @@ func (s *KV) Replace(ctx context.Context, key string, value []byte) (bool, error
 		return false, kv.ErrEmptyKey
 	}
 	err := s.rdb.SetArgs(ctx, s.prefix+key, value, goredis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
+	if errors.Is(err, goredis.Nil) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+var _ kv.SetNXer = (*KV)(nil)
+
+// SetNX implements kv.SetNXer (SET ... NX PX).
+func (s *KV) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	if key == "" {
+		return false, kv.ErrEmptyKey
+	}
+	if ttl < 0 {
+		ttl = 0 // no expiry
+	}
+	err := s.rdb.SetArgs(ctx, s.prefix+key, value, goredis.SetArgs{Mode: "NX", TTL: ttl}).Err()
 	if errors.Is(err, goredis.Nil) {
 		return false, nil
 	}

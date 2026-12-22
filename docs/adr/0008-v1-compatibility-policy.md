@@ -1,6 +1,7 @@
 # 0008: The v1 compatibility policy
 
-- Status: accepted (two parts are placeholders until #12 and #27 are decided)
+- Status: accepted (#12 is decided in [ADR 0010](0010-remove-legacy-auth-modes.md); one part of #27,
+  when the Go floor may be raised, is still open in [COMPATIBILITY](../COMPATIBILITY.md) section 3)
 - Date: 2026-12-07
 
 ## Context
@@ -35,10 +36,13 @@ compile error.
    generated code, dev-only behaviour (`APP_ENV=local|test`), message texts, performance, images'
    base layers, transitive dependencies and pre-releases.
 
-Two items stay open on purpose and are marked in the policy: the fate of the legacy auth modes
+Two items stayed open on purpose and are marked in the policy: the fate of the legacy auth modes
 (#12) and the Go version floor (#27). Both MUST be decided before v1.0.0, because removing a
 legacy mode afterwards is a breaking change, and the Go floor afterwards is governed by whatever #27
-decides.
+decides. #12 is decided: the legacy modes are removed ([ADR 0010](0010-remove-legacy-auth-modes.md)).
+For #27 the floor itself is decided and tested in CI (`go 1.26.0`, "Go floor" job); whether a raise
+of the floor may ship in a minor release is still marked PENDING OWNER DECISION in
+[COMPATIBILITY](../COMPATIBILITY.md) section 3.
 
 ## Consequences
 - AGENTS.md rule 15, CONTRIBUTING.md and WORKFLOW.md point at the policy; "breaking in a minor" is

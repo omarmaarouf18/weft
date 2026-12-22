@@ -35,10 +35,14 @@ func Connect(ctx context.Context, o ConnectOptions) (*goredis.Client, error) {
 			}
 		}
 		rdb = goredis.NewFailoverClient(&goredis.FailoverOptions{
-			MasterName:       master,
-			SentinelAddrs:    o.SentinelAddrs,
-			Password:         password,
-			SentinelPassword: o.SentinelPassword,
+			MasterName:              master,
+			SentinelAddrs:           o.SentinelAddrs,
+			Password:                password,
+			SentinelPassword:        o.SentinelPassword,
+			ReadBufferSize:          connBufferSize,
+			WriteBufferSize:         connBufferSize,
+			PipelineReadBufferSize:  pipelineBufferSize,
+			PipelineWriteBufferSize: pipelineBufferSize,
 		})
 	} else {
 		if o.URI == "" {
@@ -48,6 +52,7 @@ func Connect(ctx context.Context, o ConnectOptions) (*goredis.Client, error) {
 		if err != nil {
 			opts = &goredis.Options{Addr: o.URI}
 		}
+		sizeBuffers(opts)
 		rdb = goredis.NewClient(opts)
 	}
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -60,6 +65,34 @@ func Connect(ctx context.Context, o ConnectOptions) (*goredis.Client, error) {
 		return nil, fmt.Errorf("redis: ping: %w", err)
 	}
 	return rdb, nil
+}
+
+// Per-connection buffer sizes. go-redis defaults to 32 KiB read + 32 KiB
+// write per pooled connection and 128 KiB + 128 KiB per pipeline connection,
+// sized for large values and big pipelines. The kit sends small commands
+// (rate-limit counters, kv entries, bus messages and acks), and a reply larger
+// than the buffer is still read in full, only with more read calls. With up
+// to 10 x GOMAXPROCS pooled connections, the defaults cost up to 64 KiB per
+// concurrent Redis call; these cost 8 KiB.
+const (
+	connBufferSize     = 4 << 10
+	pipelineBufferSize = 16 << 10
+)
+
+// sizeBuffers applies the kit's buffer sizes where the URI left the defaults.
+func sizeBuffers(o *goredis.Options) {
+	if o.ReadBufferSize == 0 {
+		o.ReadBufferSize = connBufferSize
+	}
+	if o.WriteBufferSize == 0 {
+		o.WriteBufferSize = connBufferSize
+	}
+	if o.PipelineReadBufferSize == 0 {
+		o.PipelineReadBufferSize = pipelineBufferSize
+	}
+	if o.PipelineWriteBufferSize == 0 {
+		o.PipelineWriteBufferSize = pipelineBufferSize
+	}
 }
 
 func splitList(s string) []string {
