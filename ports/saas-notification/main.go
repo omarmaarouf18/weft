@@ -27,6 +27,7 @@
 //
 //	JWT_PUBLIC_KEYS or JWT_JWKS_URL   Ed25519 public keys for access-token verification
 //	AUTH_SERVICE_URL                  auth-service base URL
+//	LEGACY_INTERNAL_TOKEN             optional: sent to auth-service as X-Internal-Token while it is still the original service
 //	ALLOWED_ORIGIN                    browser origins allowed on the stream (comma-separated, default http://localhost:3000)
 //	FCM_SERVICE_ACCOUNT_JSON, FCM_CREDENTIALS_JSON or FCM_SERVICE_ACCOUNT_JSON_B64   push key (push is off without one)
 //	FCM_PROJECT_ID, FCM_ENDPOINT_URL (internal relay), FCM_API_BASE_URL
@@ -80,6 +81,7 @@ func wire(s *service.Service, st store.Store) error {
 	env := s.Env
 	origins := env.List("ALLOWED_ORIGIN", "http://localhost:3000")
 	fs := loadFCM(func(k string) string { return env.String(k, "") })
+	legacy := env.OptionalSecret("LEGACY_INTERNAL_TOKEN")
 	if err := env.Err(); err != nil {
 		return err
 	}
@@ -87,7 +89,7 @@ func wire(s *service.Service, st store.Store) error {
 	if err != nil {
 		return err
 	}
-	authSvc, err := s.Client("auth-service")
+	authSvc, err := s.Client("auth-service", legacyToken(legacy))
 	if err != nil {
 		return err
 	}
