@@ -116,6 +116,22 @@ func SecurityHeaders() Middleware {
 	}
 }
 
+// MaxBytesBy bounds request bodies with http.MaxBytesReader; limit decides the
+// limit from the request path. A limit <= 0 falls back to 1 MiB. Use it when
+// the rule is not a path prefix (see MaxBytes).
+func MaxBytesBy(limit func(path string) int64) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := limit(r.URL.Path)
+			if n <= 0 {
+				n = 1 << 20
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, n)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // MaxBytes bounds request bodies with http.MaxBytesReader. Requests whose
 // path starts with one of the large-body prefixes get largeLimit instead
 // (uploads, documents, attachments). Limits <= 0 fall back to 1 MiB and

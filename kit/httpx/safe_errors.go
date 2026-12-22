@@ -13,6 +13,7 @@ import (
 // internals.
 const (
 	ErrCodeInvalidJSON  = "invalid_json"
+	ErrCodeBodyTooLarge = "body_too_large"
 	ErrCodeInvalidToken = "invalid_token"
 	ErrCodeUnauthorized = "unauthorized"
 	ErrCodeConflict     = "conflict"

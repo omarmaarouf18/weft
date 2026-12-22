@@ -234,6 +234,7 @@ package main
 import (
 	"net/http"
 
+	"$REPO/drivers/grpc"
 	"$REPO/drivers/mongo"
 	"$REPO/drivers/otlp"
 	"$REPO/drivers/redis"
@@ -249,7 +250,7 @@ func Routes(s *service.Service) error {
 }
 
 func main() {
-	service.Main("hello", Routes, service.With(redis.New(), mongo.New(), otlp.New()))
+	service.Main("hello", Routes, service.With(redis.New(), mongo.New(), otlp.New(), grpc.New()))
 }
 EOF
 cat >main_test.go <<EOF
@@ -260,6 +261,7 @@ import (
 	"net/http"
 	"testing"
 
+	"$REPO/drivers/grpc"
 	"$REPO/drivers/mongo"
 	"$REPO/drivers/otlp"
 	"$REPO/drivers/redis"
@@ -272,7 +274,7 @@ func TestHelloServes(t *testing.T) {
 	s, err := service.New("hello",
 		service.WithGetenv(func(k string) string { return env[k] }),
 		service.WithRegistry(obs.NewRegistry()),
-		service.With(redis.New(), mongo.New(), otlp.New()))
+		service.With(redis.New(), mongo.New(), otlp.New(), grpc.New()))
 	if err != nil {
 		t.Fatal(err)
 	}
