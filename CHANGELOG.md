@@ -3,15 +3,6 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
-## Unreleased
-
-### kit
-- `testutil`: the fakes every port rewrote (#150). `FaultKV` is an in-memory `kv.Store` that fails per
-  operation and key (`FailOn`, `FailWhen`), empties with `Flush` and reports `TTL`; `Limits` is a
-  `ratelimit.Store` with `Flush` and `Calls`; `Tokens.Claims` and `Tokens.IssueClaims` sign any
-  claims (expired, wrong role) so a test can prove the verifier refuses them; `PeerState(name)` plays
-  a verified peer certificate. A test keeps `testutil` out of every non-test file.
-
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
