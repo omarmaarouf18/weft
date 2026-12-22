@@ -1,10 +1,13 @@
 // Package ratelimit protects endpoints from floods and brute force. Two
-// limiters cover the usual cases, each a fixed Policy over a Store:
+// limiters cover the usual cases, each a fixed Policy over a Store, and
+// Lockout takes any Policy:
 //
 //   - RateLimiter: N requests per window, then a doubling lockout (30 s up
 //     to 5 min) after which the budget restarts.
 //   - AuthRateLimiter: failed logins or OTPs; from the 5th failure every
 //     further failure locks longer (30 s doubling to 5 min).
+//   - Lockout: failures under a caller's Policy, per client or as one
+//     global ceiling over all clients (NewLockout).
 //
 // Every limiter fails closed: without a Store, or when the Store errors,
 // the request is denied. The core provides MemoryStore (one process);

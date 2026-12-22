@@ -142,12 +142,38 @@ Provides all four capabilities over one connection.
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
 | Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
 | Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
+| Buffers | 4 KiB read and write per pooled connection, 16 KiB per pipeline connection (go-redis defaults to 32 KiB and 128 KiB); a larger reply is still read in full. Override in the URI: `?read_buffer_size=32768&write_buffer_size=32768` |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
+
+### `drivers/grpc`
+
+A gRPC server and gRPC clients with the kit's rules: mutual TLS and certificate identity outside dev,
+request ids and trace context, panic recovery, metrics and the standard health service. It is its own
+module, so a service that does not use gRPC links neither gRPC nor protobuf (about 11.6 MiB). It provides
+no capability; it implements `service.Listener`, so its listener opens in `Start` and drains in `Shutdown`.
+
+```go
+g := grpc.New()
+service.Main("orders", func(s *service.Service) error {
+	pb.RegisterOrdersServer(g.Server(), impl) // the listener opens only if Server was called
+	conn, err := g.Dial("user-service")       // reads USER_SERVICE_GRPC
+	...
+}, service.With(g))
+```
+
+| | |
+|---|---|
+| Environment | `GRPC_PORT` (default 9090), `<NAME>_GRPC` for each `Dial` target |
+| Packages | `drivers/grpc` (the driver), `drivers/grpc/grpcx` (server and client builders, interceptors) |
 
 ### `drivers/otlp`
 
-Exports the traces the kit creates (HTTP, gRPC, service calls, bus) over OTLP/HTTP with JSON encoding.
-It provides no capability; it installs the OpenTelemetry TracerProvider and flushes it at shutdown.
+Turns tracing on and exports it over OTLP/HTTP with JSON encoding. Tracing is opt-in: the kit links no
+tracing library, and `otlp.New()` installs the hooks (`obs.UseTracing`) that add server spans to HTTP
+handlers, client spans to `obs.Transport` and service clients, and W3C trace context to bus headers. It
+provides no capability; it installs the OpenTelemetry TracerProvider and flushes it at shutdown. A
+service without it pays nothing for tracing (about 1.9 MiB less binary and 34 fewer allocations per
+request) and does not forward `traceparent`; gRPC builds keep their own OpenTelemetry interceptors.
 
 | | |
 |---|---|
@@ -201,7 +227,7 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 
 **2. Implement the capability interfaces it offers.** A bus implemented outside the `bus` package uses
 its small driver API: `bus.PublishSettings` and `bus.SubscribeSettings` decode the options (with
-defaults), `bus.InjectTrace` and `bus.ExtractTrace` carry the trace through message headers, and
+defaults), `bus.InjectTrace` and `bus.ExtractTrace` carry the trace through message headers when a tracing driver is installed (they do nothing otherwise, and `InjectTrace` may return nil), and
 `bus.ValidateName` applies the topic and group naming rule every backend shares.
 
 **3. Run the conformance suites** from the driver's tests. They pin the semantics the kit and services

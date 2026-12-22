@@ -101,3 +101,48 @@ func TestResponseOverTheCapReturnsErrResponseTooLarge(t *testing.T) {
 		t.Fatalf("read over the cap: err = %v, want ErrResponseTooLarge", err)
 	}
 }
+
+// TestNegativeMaxRetriesMeansOneAttempt is the regression test for #148: a
+// negative MaxRetries used to reach the retry loop as zero attempts, so a GET
+// returned a nil response with a nil error. It must make exactly one attempt
+// and report the failure.
+func TestNegativeMaxRetriesMeansOneAttempt(t *testing.T) {
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gets.Add(1)
+		if r.URL.Path == "/ok" {
+			_, _ = w.Write([]byte(`{"ok":"yes"}`))
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+
+	c, err := New(Options{Name: "no-retry", BaseURL: srv.URL, MaxRetries: -1, AttemptTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	if err := c.Get(ctx, "/down", nil); StatusOf(err) != 503 {
+		t.Fatalf("GET 503 with retries off: err = %v, want StatusError 503", err)
+	}
+	if n := gets.Load(); n != 1 {
+		t.Fatalf("GET attempted %d times, want 1 with MaxRetries < 0", n)
+	}
+
+	req, err := c.NewRequest(ctx, http.MethodHead, "/ok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Send(req)
+	if err != nil || resp == nil {
+		t.Fatalf("HEAD with retries off: resp = %v, err = %v; never (nil, nil)", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	var out map[string]string
+	if err := c.Get(ctx, "/ok", &out); err != nil || out["ok"] != "yes" {
+		t.Fatalf("GET /ok with retries off: out = %v, err = %v", out, err)
+	}
+}

@@ -91,7 +91,7 @@ The repository is one Go workspace of several modules, but only some of them are
 |---|---|---|---|
 | `kit` | `kit/vX.Y.Z` | third-party modules only | the framework consumers import |
 | `drivers/redis`, `drivers/mongo`, `drivers/otlp` | `drivers/<name>/vX.Y.Z` | `kit` at the lowest version it works with | one module per backend (ADR 0005) |
-| `services`, `examples/orders`, `ports/saas-chat` | never | `kit` at the highest version a driver requires (`v0.0.0` before the first release), drivers at `v0.0.0`, plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules. `make kit-version` raises their kit requirement so `go mod tidy` stays clean |
+| `services`, `examples/orders`, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth`, `ports/saas-user` | never | `kit` at the highest version a driver requires (`v0.0.0` before the first release), drivers at `v0.0.0`, plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules. `make kit-version` raises their kit requirement so `go mod tidy` stays clean |
 | `tools/weft` | `tools/weft/vX.Y.Z` | nothing | the CLI: `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`. A weft built from tag vX.Y.Z generates services that require kit and the drivers at vX.Y.Z, so the three are always tagged together (`scripts/modules.sh --tagged`). It must never get a `replace` directive, because `go install pkg@version` refuses a module that has one |
 
 Rules, enforced by `scripts/release.sh` and `scripts/kit-version.sh`:

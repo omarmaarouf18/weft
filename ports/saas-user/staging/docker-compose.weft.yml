@@ -1,0 +1,62 @@
+# Overlay for saas-core's staging stack: swaps the original user-service for
+# the weft port (ports/saas-user) and keeps everything else real (gateway,
+# auth, chat, notification, console, Mongo, Redis, Caddy, mTLS). Combine it
+# with the other port overlays to run several ports at once:
+#
+#   OVERLAYS="$WEFT_DIR/ports/saas-user/staging/docker-compose.weft.yml $WEFT_DIR/ports/saas-auth/staging/docker-compose.weft.yml"
+#
+# WEFT_DIR is the weft checkout to build from (absolute path).
+# Needs Docker Compose >= 2.24.4 for the !override tags.
+#
+# Tokens: the port verifies Ed25519 only, with JWT_PUBLIC_KEYS (which the base
+# file passes) or, once auth-service runs on weft, JWT_JWKS_URL pointing at
+# https://auth-service:<port>/internal/jwks.
+services:
+  user-service:
+    build: !override
+      context: ${WEFT_DIR:?set WEFT_DIR to the weft checkout}
+      dockerfile: Dockerfile
+      args:
+        PKG: ports/saas-user
+    image: weft-saas-user:staging
+    volumes: !override
+      # /certs, not /app/certs: in the weft image /app is the binary itself.
+      - ../certs/ca.crt:/certs/ca.crt:ro
+      - ../certs/user-service.crt:/certs/user-service.crt:ro
+      - ../certs/user-service.key:/certs/user-service.key:ro
+      # The stored photos keep their (encrypted) format, so the volume is
+      # shared with the original service.
+      - staging_service_photos_data:/data/service_photos
+    environment:
+      # The original read USER_MONGO_DATABASE; the kit reads MONGO_DATABASE.
+      # Same database, so services, jobs, wallets and the ledger stay.
+      MONGO_DATABASE: ${USER_MONGO_DATABASE:-user_db}
+      STORAGE_BASE_DIR: /data/service_photos
+      # The kit refuses to start while the removed shared secrets are set, and
+      # the base file passes them to the old service. Blank them here: callers
+      # are identified by their mTLS certificates instead.
+      GATEWAY_SECRET: ""
+      INTERNAL_SERVICE_TOKEN: ""
+      JWT_SECRET: ""
+      JWT_ACCEPT_HS256: ""
+      # The original signed photo links with JWT_SECRET. Passing the same value
+      # keeps the links that were already handed out valid; give it a value of
+      # its own to invalidate them.
+      PHOTO_SIGNING_SECRET: ${PHOTO_SIGNING_SECRET:-${JWT_SECRET}}
+      # Migration shim, needed only while auth-service, chat-service or
+      # notification-service are still the original services: they check
+      # X-Internal-Token on the calls user makes to them. Remove it once they
+      # run on weft.
+      LEGACY_INTERNAL_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      # saas-core's gateway certificate is named api-gateway, not the kit's
+      # default "gateway": only that certificate is believed about the
+      # client address, and it can never reach the internal routes.
+      GATEWAY_IDENTITY: api-gateway
+      TLS_CERT_PATH: /certs/user-service.crt
+      TLS_KEY_PATH: /certs/user-service.key
+      TLS_CA_PATH: /certs/ca.crt
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
