@@ -29,12 +29,12 @@ Reviewed against the module graph on 2026-12-07 (release dates come from the Go 
 |---|---|---|---|---|---|
 | `github.com/golang-jwt/jwt/v5` | v5.4.0 | `kit/auth/jwt` | Signing and verifying Ed25519 tokens: header and claim parsing, algorithm allow list, time validation | Writing JWT parsing ourselves is a security risk and the standard library has none. MIT. The kit pins the accepted algorithms (`WithValidMethods`) and key handling stays in `kit/auth/jwt` | Community-maintained `golang-jwt` organisation; v5.4.0 released 2026-11-30, latest |
 | `github.com/gorilla/websocket` | v1.5.4-0.20240701034025-d67f41855da4 (untagged, see Exception) | `kit/ws` (server side only); tests in `services/notification`, `ports/saas-chat` | WebSocket upgrade, framing, ping/pong | The standard library has no WebSocket. BSD-2-Clause. The type does not appear in the kit's exported API, so it can be replaced after 1.0 without a breaking change | Latest tag v1.5.3 released 2024-06-14; the default branch last changed 2025-03-19. Mature, but slow-moving and untagged for two and a half years |
-| `github.com/sony/gobreaker/v2` | v2.4.0 | `kit/internal/resilience` (behind `kit/svcclient`) | Circuit breaker around outbound HTTP calls | A correct breaker with half-open handling is small but easy to get wrong, and the v2 generic API fits `*http.Response`. MIT. Tiny (no transitive dependencies) | v2.4.0 released 2026-01-01, latest |
+| `github.com/sony/gobreaker/v2` | v2.4.0 | `kit/resilience` (behind `kit/svcclient`, and the gateway port's proxy transport) | Circuit breaker around outbound HTTP calls | A correct breaker with half-open handling is small but easy to get wrong, and the v2 generic API fits `*http.Response`. MIT. Tiny (no transitive dependencies) | v2.4.0 released 2026-01-01, latest |
 | `go.opentelemetry.io/otel` | v1.47.0 | `kit/obs`, `kit/bus`, `kit/grpcx` | Trace context propagation and tracer lookup (the API only; the SDK is the deployment's choice, see `drivers/otlp`) | The API package is the vendor-neutral standard. Apache-2.0. Stable 1.x API with its own compatibility promise | Active CNCF project; v1.48.0 released 2026-12-03, dependabot will propose it |
 | `go.opentelemetry.io/otel/trace` | v1.47.0 | `kit/grpcx` | Span creation in gRPC interceptors | Same module family and policy as `otel` | As above |
 | `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` | v0.72.0 | `kit/obs` | Server handler and client transport instrumentation (spans, propagation) | Reimplementing correct HTTP tracing is not worth it. Apache-2.0. Confined to `kit/obs`, not in the exported API, so a major or `v0` break can be absorbed inside one package | v0.x by design (the contrib module is not yet 1.0); v0.73.0 released 2026-12-05 |
 | `google.golang.org/grpc` | v1.85.0 | `kit/grpcx`, `kit/service` | gRPC server and client, health service | The standard for service-to-service RPC with mTLS and the one the ecosystem (OTLP, protobuf codegen) assumes. Apache-2.0. Stable 1.x with a published compatibility policy | Active; v1.85.0 released 2026-10-27, latest |
-| `github.com/redis/go-redis/v9` | v9.24.1 | `drivers/redis` | Redis client for the bus (streams), kv, pub/sub and rate limits | The official, widely used client with cluster, TLS and streams support. BSD-2-Clause. Only the redis driver imports it, so the kit stays free of it (ADR 0005) | v9.24.1 released 2026-11-27, latest |
+| `github.com/redis/go-redis/v9` | v9.22.0 | `drivers/redis` | Redis client for the bus (streams), kv, pub/sub and rate limits | The official, widely used client with cluster, TLS and streams support. BSD-2-Clause. Only the redis driver imports it, so the kit stays free of it (ADR 0005) | Pinned to v9.22.0, two minors behind v9.24.1 (2026-11-27), on purpose: the kit uses streams, kv, pub/sub and counters only, and on the gateway port the binary grows from 14.3 MiB (v9.22.0) to 14.7 MiB (v9.23.0) and 16.1 MiB (v9.24.0) with the newer client's extra features, which count against the 32 to 56 MiB container limits. The driver's tests pass on v9.22.0; v9.21.0 hangs `TestPubSubConformance`, so do not go lower. `.github/dependabot.yml` skips minor bumps |
 | `github.com/alicebob/miniredis/v2` | v2.41.0 | `drivers/redis` tests only | In-process Redis for unit tests | Lets the conformance suites run without Docker. MIT. Test-only, never in a consumer's build | v2.41.0 released 2026-11-25, latest |
 | `go.mongodb.org/mongo-driver/v2` | v2.10.1 | `drivers/mongo` (and the services, example and port that use MongoDB directly) | MongoDB client for the Mongo driver | The official driver. Apache-2.0. Only the mongo driver imports it among library modules | v2.10.1 released 2026-11-19, latest |
 | `go.opentelemetry.io/otel`, `.../otel/trace`, `.../otel/sdk` | v1.47.0 | `drivers/otlp` | Span data and SDK interfaces for the OTLP exporter | The driver implements an exporter on top of the SDK so the kit stays free of the SDK. Apache-2.0 | As above |
@@ -45,8 +45,11 @@ Notes:
   Consumers that use only `kit` do not receive go-redis, the Mongo driver or the OTel SDK
   (ADR 0005).
 - `tools/weft` has no third-party dependencies.
-- Applications in this repo (`services`, `examples/orders`, `ports/saas-chat`) also depend directly on
-  `mongo-driver/v2` and, for tests or the notification hub, `gorilla/websocket`. They are not
+- Applications in this repo (`services`, `examples/orders`, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth`, `ports/saas-user`) also depend directly on
+  `mongo-driver/v2` and, for tests or the notification hub, `gorilla/websocket`. `ports/saas-auth` also
+  imports `golang-jwt/jwt/v5` and `golang.org/x/crypto/bcrypt` in its tests only (to forge expired
+  tokens and to seed password hashes), and `ports/saas-user` imports `golang-jwt/jwt/v5` in its tests only (to
+  sign expired tokens); all are already pinned above. They are not
   imported by consumers, so they are not part of the v1 API, but they share the pins above.
 
 ## Exception: gorilla/websocket pseudo-version
@@ -111,7 +114,7 @@ weft: `google.golang.org/genproto/googleapis/rpc` (grpc), and, for the Mongo dri
 ## How dependencies are maintained
 
 - **Dependabot** (`.github/dependabot.yml`) opens weekly grouped minor and patch PRs against `dev`
-  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers and `ports/saas-chat`.
+  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth` and `ports/saas-user`.
   (The drivers and the port were missing before this review, so the modules consumers import beside
   the kit received no automatic bumps or security PRs.)
 - **govulncheck** runs on every module in the gate (`make check`) and in CI; only findings reachable

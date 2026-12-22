@@ -41,7 +41,6 @@ import (
 	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/bus"
 	"github.com/omarmaarouf18/weft/kit/config"
-	"github.com/omarmaarouf18/weft/kit/grpcx"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/kv"
 	"github.com/omarmaarouf18/weft/kit/logx"
@@ -50,7 +49,6 @@ import (
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
 	"github.com/omarmaarouf18/weft/kit/tlsx"
-	"google.golang.org/grpc"
 )
 
 // Service is a running microservice and the dependencies the kit wired.
@@ -84,12 +82,11 @@ type Service struct {
 
 	mux        *http.ServeMux
 	middleware []httpx.Middleware
-	grpcSrv    *grpcx.Server
 	httpSrv    *http.Server
 	httpLn     net.Listener
 	adminSrv   *http.Server
 	adminLn    net.Listener
-	grpcLn     net.Listener
+	grpc       grpcState // gRPC server and listener; empty when built with -tags nogrpc
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closers    []func(context.Context) error
@@ -105,6 +102,9 @@ type options struct {
 	registry  *obs.Registry
 	largeBody []string
 	public    bool
+	internal  string // PublicListener: the name whose callers get the mesh certificate
+	bodyLimit func(path string) int64
+	checks    []func(*config.Env, Config)
 	behindGW  bool
 	noBus     bool
 	drivers   []Driver
@@ -125,6 +125,35 @@ func WithRegistry(r *obs.Registry) Option { return func(o *options) { o.registry
 // behind a TLS-terminating proxy (Caddy, a load balancer). Outbound calls
 // keep the normal mTLS policy.
 func PublicListener() Option { return func(o *options) { o.public = true } }
+
+// WithInternalIdentity gives a PublicListener a second identity. Callers that
+// dial name (SNI; for the API gateway "api-gateway", the name the reviewer
+// console and auth-service use) are served the mesh certificate, TLS_CERT_PATH,
+// and may present a client certificate that chains to TLS_CA_PATH, so
+// ServicesOnly works on the public listener; everyone else, the edge proxy
+// included, gets the PUBLIC_TLS_* certificate and presents nothing. Client
+// certificates stay optional. Outside dev PUBLIC_TLS_CERT_PATH and
+// PUBLIC_TLS_KEY_PATH are then required: the edge proxy calls over https.
+// Without PublicListener it has no effect.
+func WithInternalIdentity(name string) Option { return func(o *options) { o.internal = name } }
+
+// WithBodyLimit decides the request body limit from the request path, for a
+// rule that is not a prefix (for example "10 MiB when the path contains
+// /upload"). It replaces the default limit and WithLargeBodies; return a
+// value <= 0 for the default 1 MiB.
+func WithBodyLimit(limit func(path string) int64) Option {
+	return func(o *options) { o.bodyLimit = limit }
+}
+
+// WithConfigCheck adds a check of the service's own configuration to the ones
+// New and -check-env run (the shared configuration, the TLS files, the
+// drivers). fn reads variables from env and reports a problem with
+// env.Check; it must not connect to anything. Run the same function from
+// setup, or read the same variables there, so what -check-env accepts is what
+// start-up accepts.
+func WithConfigCheck(fn func(env *config.Env, cfg Config)) Option {
+	return func(o *options) { o.checks = append(o.checks, fn) }
+}
 
 // BehindGateway declares that public traffic reaches this service only
 // through the API gateway: every route except /internal/ (guarded with
@@ -243,6 +272,9 @@ func prepare(name string, o options) (*config.Env, Config, *tls.Config, *tls.Con
 		pub := tlsx.Files{Cert: env.String("PUBLIC_TLS_CERT_PATH", ""), Key: env.String("PUBLIC_TLS_KEY_PATH", "")}
 		serverTLS, err = tlsx.ServerConfig(pub, true)
 		env.Check(err)
+		if o.internal != "" && err == nil {
+			serverTLS = twoIdentities(env, cfg, serverTLS, o.internal)
+		}
 	} else {
 		serverTLS, err = tlsx.ServerConfig(cfg.TLS, cfg.Dev)
 		env.Check(err)
@@ -260,10 +292,38 @@ func prepare(name string, o options) (*config.Env, Config, *tls.Config, *tls.Con
 	if !cfg.Dev && !o.noBus && !busMayBeProvided(o.drivers) {
 		env.Check(errNoBusDriver)
 	}
+	for _, check := range o.checks {
+		check(env, cfg)
+	}
 	if err := env.Err(); err != nil {
 		return nil, Config{}, nil, nil, err
 	}
 	return env, cfg, serverTLS, clientTLS, nil
+}
+
+// twoIdentities adds the mesh certificate to a public listener (see
+// WithInternalIdentity). Problems go to env.
+func twoIdentities(env *config.Env, cfg Config, external *tls.Config, name string) *tls.Config {
+	if external == nil {
+		if !cfg.Dev {
+			env.Check(errors.New("config: PUBLIC_TLS_CERT_PATH and PUBLIC_TLS_KEY_PATH are required (the external certificate the edge proxy verifies)"))
+		}
+		return nil
+	}
+	internal, err := tlsx.ServerConfig(cfg.TLS, cfg.Dev)
+	if err != nil {
+		env.Check(err)
+		return external
+	}
+	if internal == nil { // dev without the mesh pair: the external certificate for everyone
+		return external
+	}
+	both, err := tlsx.TwoIdentities(external, internal, name)
+	if err != nil {
+		env.Check(err)
+		return external
+	}
+	return both
 }
 
 // Context is cancelled when the service starts shutting down.
@@ -278,19 +338,6 @@ func (s *Service) HandleFunc(pattern string, f http.HandlerFunc) { s.mux.HandleF
 // Use appends middleware that wraps every route (after the kit's own).
 func (s *Service) Use(mw ...httpx.Middleware) { s.middleware = append(s.middleware, mw...) }
 
-// GRPC returns the gRPC server, creating it on first use. Register services
-// on it before Run; the listener starts only if this was called.
-func (s *Service) GRPC() *grpcx.Server {
-	if s.grpcSrv == nil {
-		s.grpcSrv = grpcx.NewServer(grpcx.ServerOptions{
-			Service: s.Name, TLS: s.ServerTLS,
-			RequireCertificate: !s.Config.Dev, DenyServices: []string{s.Config.GatewayIdentity},
-			Logger: s.Log, Registry: s.Metrics,
-		})
-	}
-	return s.grpcSrv
-}
-
 // Client returns an HTTP client for another service whose base URL is in
 // <NAME>_URL (for example "user-service" reads USER_SERVICE_URL).
 func (s *Service) Client(target string, opts ...func(*svcclient.Options)) (*svcclient.Client, error) {
@@ -304,22 +351,6 @@ func (s *Service) Client(target string, opts ...func(*svcclient.Options)) (*svcc
 		fn(&o)
 	}
 	return svcclient.New(o)
-}
-
-// Dial returns a gRPC connection to another service whose address is in
-// <NAME>_GRPC (for example "user-service" reads USER_SERVICE_GRPC).
-func (s *Service) Dial(target string) (*grpc.ClientConn, error) {
-	v := EnvName(target) + "_GRPC"
-	addr := s.Env.String(v, "")
-	if addr == "" {
-		return nil, fmt.Errorf("service: %s is not set", v)
-	}
-	conn, err := grpcx.Dial(addr, grpcx.ClientOptions{TLS: s.ClientTLS})
-	if err != nil {
-		return nil, err
-	}
-	s.OnShutdown(func(context.Context) error { return conn.Close() })
-	return conn, nil
 }
 
 // Subscribe consumes topic with this service's name as the consumer group,
@@ -359,8 +390,16 @@ func (s *Service) Handler() http.Handler {
 		httpx.SecurityHeaders(),
 		s.httpMetric.Middleware(s.Name),
 		httpx.Recover(s.Log),
-		httpx.MaxBytes(1<<20, 10<<20, s.opts.largeBody...),
+		s.bodyLimit(),
 	)
+}
+
+// bodyLimit is the request body limit middleware of this service.
+func (s *Service) bodyLimit() httpx.Middleware {
+	if s.opts.bodyLimit != nil {
+		return httpx.MaxBytesBy(s.opts.bodyLimit)
+	}
+	return httpx.MaxBytes(1<<20, 10<<20, s.opts.largeBody...)
 }
 
 // AdminHandler serves /healthz, /readyz and /metrics for an internet-facing
@@ -449,21 +488,9 @@ func (s *Service) Start() error {
 		s.Log.Info("admin listening (probes, metrics)", slog.String("addr", al.Addr().String()))
 	}
 
-	if s.grpcSrv != nil {
-		gl, err := net.Listen("tcp", s.Config.GRPCAddr)
-		if err != nil {
-			_ = s.httpSrv.Close()
-			return fmt.Errorf("service: listen %s: %w", s.Config.GRPCAddr, err)
-		}
-		s.grpcLn = gl
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			if err := s.grpcSrv.Serve(gl); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-				s.serveErr <- fmt.Errorf("grpc: %w", err)
-			}
-		}()
-		s.Log.Info("grpc listening", slog.String("addr", gl.Addr().String()))
+	if err := s.startGRPC(); err != nil {
+		_ = s.httpSrv.Close()
+		return err
 	}
 	return nil
 }
@@ -482,14 +509,6 @@ func (s *Service) AdminAddr() string {
 		return ""
 	}
 	return s.adminLn.Addr().String()
-}
-
-// GRPCAddr is the bound gRPC address, or "".
-func (s *Service) GRPCAddr() string {
-	if s.grpcLn == nil {
-		return ""
-	}
-	return s.grpcLn.Addr().String()
 }
 
 // Shutdown drains and stops the service: readiness fails, the drain delay
@@ -514,16 +533,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if s.grpcSrv != nil {
-		s.grpcSrv.Health.Shutdown()
-		done := make(chan struct{})
-		go func() { s.grpcSrv.GracefulStop(); close(done) }()
-		select {
-		case <-done:
-		case <-ctx.Done():
-			s.grpcSrv.Stop()
-		}
-	}
+	s.stopGRPC(ctx)
 	s.cancel()
 	if s.Bus != nil {
 		if err := s.Bus.Close(); err != nil {

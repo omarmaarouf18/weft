@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
-	"github.com/omarmaarouf18/weft/kit/internal/resilience"
 	"github.com/omarmaarouf18/weft/kit/obs"
+	"github.com/omarmaarouf18/weft/kit/resilience"
 )
 
 // Options configures a Client.
@@ -60,7 +60,7 @@ type Options struct {
 type Client struct {
 	name string
 	base *url.URL
-	rc   *resilience.ResilienceClient
+	rc   *resilience.Client
 	max  int64
 }
 
@@ -206,8 +206,9 @@ func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Re
 func (c *Client) Send(req *http.Request) (*http.Response, error) {
 	resp, err := c.rc.Do(req)
 	if err != nil {
-		if resp != nil {
-			return nil, &StatusError{Service: c.name, Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode}
+		var up *resilience.UpstreamStatusError
+		if errors.As(err, &up) {
+			return nil, &StatusError{Service: c.name, Method: req.Method, Path: req.URL.Path, Status: up.Status}
 		}
 		return nil, fmt.Errorf("svcclient: %s %s %s: %w", c.name, req.Method, req.URL.Path, err)
 	}

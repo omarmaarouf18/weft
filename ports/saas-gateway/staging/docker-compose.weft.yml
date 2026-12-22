@@ -1,0 +1,63 @@
+# Overlay for saas-core's staging stack: swaps the original api-gateway for the
+# weft port (ports/saas-gateway) and keeps everything else real (auth, user,
+# chat, notification, console, Mongo, Redis, Caddy, mTLS). Combine it with the
+# other port overlays to run several ports at once:
+#
+#   OVERLAYS="$WEFT_DIR/ports/saas-gateway/staging/docker-compose.weft.yml $WEFT_DIR/ports/saas-notification/staging/docker-compose.weft.yml"
+#
+# WEFT_DIR is the weft checkout to build from (absolute path).
+# Needs Docker Compose >= 2.24.4 for the !override tags.
+services:
+  api-gateway:
+    build: !override
+      context: ${WEFT_DIR:?set WEFT_DIR to the weft checkout}
+      dockerfile: Dockerfile
+      args:
+        PKG: ports/saas-gateway
+        GOTAGS: nogrpc
+    image: weft-saas-gateway:staging
+    volumes: !override
+      # /certs, not /app/certs: in the weft image /app is the binary itself.
+      - ../certs/ca.crt:/certs/ca.crt:ro
+      - ../certs/api-gateway.crt:/certs/api-gateway.crt:ro
+      - ../certs/api-gateway.key:/certs/api-gateway.key:ro
+      - ../certs/api-gateway-external.crt:/certs/api-gateway-external.crt:ro
+      - ../certs/api-gateway-external.key:/certs/api-gateway-external.key:ro
+    environment:
+      # The original read GATEWAY_MONGO_DATABASE (default gateway_db); the kit
+      # reads MONGO_DATABASE. Same database, so the version policy and the
+      # admin audit records stay.
+      MONGO_DATABASE: ${GATEWAY_MONGO_DATABASE:-gateway_db}
+      # The kit refuses to start while the removed shared secrets are set, and
+      # the base file passes them to the old gateway. Blank them here: callers
+      # are identified by their mTLS certificates instead.
+      GATEWAY_SECRET: ""
+      INTERNAL_SERVICE_TOKEN: ""
+      JWT_SECRET: ""
+      # Migration shims, needed only while a backend is still the original
+      # service: it still checks X-Gateway-Secret on every request, and
+      # auth-service still checks X-Internal-Token on reviewer verification.
+      # Remove them once auth, user and chat run on weft.
+      LEGACY_GATEWAY_SECRET: ${GATEWAY_SECRET}
+      LEGACY_INTERNAL_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      # saas-core's gateway certificate is named api-gateway, not the kit's
+      # default "gateway". ServicesOnly refuses it on the internal routes
+      # whatever the allow list says.
+      GATEWAY_IDENTITY: api-gateway
+      # Mutual TLS toward the services, and the internal certificate served to
+      # callers that dial api-gateway (the console, auth-service).
+      TLS_CERT_PATH: /certs/api-gateway.crt
+      TLS_KEY_PATH: /certs/api-gateway.key
+      TLS_CA_PATH: /certs/ca.crt
+      # The external certificate Caddy verifies (it skips verification in staging).
+      PUBLIC_TLS_CERT_PATH: /certs/api-gateway-external.crt
+      PUBLIC_TLS_KEY_PATH: /certs/api-gateway-external.key
+      # Exact origins only: the kit does not read "*" outside dev. The web
+      # client, the e2e suite's allowed origin and the reviewer console
+      # through Caddy. Override with WEFT_GATEWAY_ORIGINS.
+      ALLOWED_ORIGIN: ${WEFT_GATEWAY_ORIGINS:-http://localhost:3000,http://localhost:8080,http://localhost:8091,http://kyc.localhost:8088}
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

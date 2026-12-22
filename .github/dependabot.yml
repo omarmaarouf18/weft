@@ -2,10 +2,16 @@ version: 2
 updates:
   # dev is the integration branch; main only fast-forwards to a green dev.
   - package-ecosystem: gomod
-    directories: ["/kit", "/drivers/redis", "/drivers/mongo", "/drivers/otlp", "/services", "/examples/orders", "/ports/saas-chat", "/tools/weft"]
+    directories: ["/kit", "/drivers/redis", "/drivers/mongo", "/drivers/otlp", "/services", "/examples/orders", "/ports/saas-chat", "/ports/saas-notification", "/ports/saas-gateway", "/ports/saas-auth", "/ports/saas-user", "/tools/weft"]
     target-branch: dev
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
+    # go-redis stays on 9.22: measured on the gateway port, 9.23 adds 0.3 MiB and 9.24 another 1.4 MiB
+    # to the binary for client features the kit never calls, and services run under 32 to 56 MiB
+    # limits. Patch releases still come. See docs/DEPENDENCIES.md.
+    ignore:
+      - dependency-name: "github.com/redis/go-redis/v9"
+        update-types: ["version-update:semver-minor"]
     groups:
       go-minor-and-patch:
         update-types: [minor, patch]
