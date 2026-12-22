@@ -38,7 +38,7 @@ func main() {
 ```
 
 From the environment, weft wires structured logs, request ids, panic recovery, body limits,
-`/healthz` `/readyz` `/metrics`, trace propagation over HTTP, gRPC and the bus, mTLS on every
+`/healthz` `/readyz` `/metrics`, opt-in tracing over HTTP, gRPC and the bus (`drivers/otlp`), mTLS on every
 listener and outbound call outside dev, a gRPC server when you register one, and graceful shutdown.
 The drivers connect, report readiness and close in order.
 
@@ -87,7 +87,7 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `auth/jwt` | Ed25519 access tokens with key ids, JWKS, rotation; sessions, tenants; revocation by token, session or user |
 | `auth` | Middleware: caller identity from certificates (`ServicesOnly`, `FromGateway`), end-user JWT with roles |
 | `svcclient` | Service-to-service HTTP: mTLS, request id and trace, retries, circuit breaker |
-| `grpcx` | gRPC server and client: mTLS and certificate identity, tracing, metrics, recovery, health, retries |
+| `drivers/grpc` | gRPC server and client (own module, opt-in with `service.With`): mTLS and certificate identity, tracing, metrics, recovery, health, retries |
 | `ws` | WebSocket hub: rooms, per-user delivery, cross-instance fan-out, disconnect on revocation |
 | `obs` | Prometheus metrics (HTTP, gRPC, bus), OpenTelemetry propagation, liveness and readiness |
 | `httpx` | Middleware, safe errors, request ids, security-event auditor |

@@ -218,6 +218,6 @@ Default decision for this package: **keep**. Test helpers for service authors; a
 
 | Package | Decision | Reason |
 |---|---|---|
-| `kit/resilience` | moved to `kit/internal/resilience` | Only `svcclient` used it. It leaked `gobreaker` types (`RegisterBreaker`), kept a package-level breaker registry that nothing read, and its names stuttered (`resilience.ResilienceClient`). `svcclient` re-exports `ErrResponseTooLarge`. Owner approved (decision card, 2026-12-13). |
+| `kit/resilience` | moved to `kit/internal/resilience` (2026-12-13), then back to a public **experimental** `kit/resilience` (2026-12-16) | Only `svcclient` used it, so it left the API; a reverse proxy (the API gateway port) needs the same retries and breaker as an `http.RoundTripper`, and `internal/` made the code unreachable for it. The public package fixes what the first move was for: no `gobreaker` types and no package-level registry (each `Client` / `RoundTripper` owns its breaker and reports it with `Stats()`), no stuttering names (`Client`, `RoundTripper`), and a `RoundTripper` that returns no response together with an error. `WithUpstream5xxPassthrough` hands a proxy's client the peer's own 5xx. `svcclient` re-exports `ErrResponseTooLarge`. |
 | `kit/textguard` | removed (#91) | An application-specific word list; removed, not moved. Recoverable from the git history before `be68bf6`. |
 | `kit/secrets` | moved to `kit/internal/secrets` (#91) | Reached through `config.Env.Secret` and `config.Env.OptionalSecret`. |

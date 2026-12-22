@@ -41,6 +41,11 @@ spec:
 Check that your readiness and liveness probes still pass after you apply it: whether the kubelet's own
 traffic is subject to policy depends on your network plugin.
 
+## gRPC is a driver
+
+gRPC and protobuf (about 11.6 MiB of binary) are linked only into a service that uses `drivers/grpc`;
+`kit/service` does not import them. There is no build tag to remember. See [drivers.md](drivers.md#driversgrpc).
+
 ## Probes
 
 - Liveness: `GET /healthz` (or `/app -healthcheck` inside the container).
@@ -114,7 +119,9 @@ letter without replaying it, delete it with `redis-cli XDEL bus:<topic>:dlq <id>
 ## Traces
 
 Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC, service calls and
-bus messages go to the collector, linked across services by the propagated trace context.
+bus messages go to the collector, linked across services by the propagated trace context. Without the
+driver a service creates no spans and does not propagate trace context (request ids still flow), so add
+it to every service on a path you want to trace.
 
 ## Logs
 
@@ -260,7 +267,7 @@ checks the **same** component, client and connection pool serve again with no re
 | Redis down | A consumer loses nothing: messages published by other instances during the outage, and one being handled when Redis died, are delivered after it returns (at least once); `Publish` from the cut-off instance returns an error instead of dropping the message | `drivers/redis` `TestOutageBusConsumerResumesWithoutLoss` |
 | Redis down | The revocation announcement channel (`account:events`) resubscribes | `drivers/redis` `TestOutagePubSubResubscribes` |
 | Token issuer down | Nothing cached: 503, not 401; cached keys keep working, even stale; a token of an unseen key, or a forged one under a known key id, is refused; after a restart with a rotated key set the new key is picked up with no verifier restart | `kit/auth` `TestIssuerOutageFailsClosedAndRecovers` |
-| No verified certificate | 401 outside dev (not an outage; listed because it is a row of the table) | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`, `kit/grpcx` `identity_test.go` |
+| No verified certificate | 401 outside dev (not an outage; listed because it is a row of the table) | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`, `drivers/grpc/grpcx` `identity_test.go` |
 
 The Redis driver tests run on miniredis everywhere and on a real server as well when `TEST_REDIS_URI` is
 set; the gateway test skips without it and the MongoDB test skips without `TEST_MONGO_URI`; the issuer

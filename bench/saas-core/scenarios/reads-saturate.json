@@ -1,0 +1,15 @@
+{
+  "name": "reads-saturate",
+  "_comment": "Closed loop, 64 workers as fast as the stack answers: the throughput ceiling on the same hardware and the same limits.",
+  "concurrency": 64,
+  "duration": "30s",
+  "warmup": "5s",
+  "requests": [
+    {"path": "/api/v1/users/services?lat={lat}&lon={lon}", "role": "user", "weight": 3},
+    {"path": "/api/v1/users/platform/config", "role": "user"},
+    {"path": "/api/v1/users/jobs/mine", "role": "user", "weight": 2},
+    {"path": "/api/v1/users/wallet", "role": "owner", "weight": 2},
+    {"path": "/api/v1/users/subscription", "role": "owner"},
+    {"path": "/api/v1/notifications/history", "role": "user", "weight": 2}
+  ]
+}
