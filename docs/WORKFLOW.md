@@ -57,9 +57,9 @@ reviewer):
 2. **Tag and push**: tags `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z` are created on the
    current `dev` commit, then `main` is fast-forwarded to `dev` and all tags are pushed
    atomically.
-3. **Release workflow**: after `release.sh` pushes the six tags, the workflow dispatches
-   `release.yml` explicitly with the version (GitHub skips push events for more than three
-   tags). It creates the GitHub release from the version's `CHANGELOG.md` section and calls
+3. **Release workflow**: after `release.sh` pushes the tags (one for the repository, one per
+   tagged module), the workflow dispatches `release.yml` explicitly with the version (GitHub
+   skips push events for more than three tags). It creates the GitHub release from the version's `CHANGELOG.md` section and calls
    `images.yml` for `:X.Y.Z`, `:X.Y`, `:latest` (plus provenance attestations). `:latest`
    never points at a prerelease.
 
@@ -90,7 +90,7 @@ The repository is one Go workspace of several modules, but only some of them are
 | Module | Tagged on release | Requires | Notes |
 |---|---|---|---|
 | `kit` | `kit/vX.Y.Z` | third-party modules only | the framework consumers import |
-| `drivers/redis`, `drivers/mongo`, `drivers/otlp` | `drivers/<name>/vX.Y.Z` | `kit` at the lowest version it works with | one module per backend (ADR 0005) |
+| `drivers/redis`, `drivers/mongo`, `drivers/otlp`, `drivers/grpc` | `drivers/<name>/vX.Y.Z` | `kit` at the lowest version it works with | one module per backend (ADR 0005) |
 | `services`, `examples/orders`, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth`, `ports/saas-user` | never | `kit` at the highest version a driver requires (`v0.0.0` before the first release), drivers at `v0.0.0`, plus `replace` | applications, built from this repository (Dockerfile, go.work); not installable and not versioned as modules. `make kit-version` raises their kit requirement so `go mod tidy` stays clean |
 | `tools/weft` | `tools/weft/vX.Y.Z` | nothing | the CLI: `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`. A weft built from tag vX.Y.Z generates services that require kit and the drivers at vX.Y.Z, so the three are always tagged together (`scripts/modules.sh --tagged`). It must never get a `replace` directive, because `go install pkg@version` refuses a module that has one |
 
@@ -155,8 +155,8 @@ outside the repository with `GOWORK=off` and the Go version of `tools/versions.e
    `go build <module>/...`. A driver alone pulls the kit version its `go.mod` names, so this proves
    the driver compiles against its kit floor (rule 4 above). Tag mode also asserts that the kit it
    resolved is exactly the floor in the driver's `go.mod`, and nothing newer.
-2. A minimal service (`service.Main` with the redis, mongo and otlp drivers, one route) in a fresh
-   module that requires every library module: `go build`, `go vet`, `go test -race`, then the binary
+2. A minimal service (`service.Main` with the redis, mongo, otlp and grpc drivers, one route) in a
+   fresh module that requires every library module: `go build`, `go vet`, `go test -race`, then the binary
    runs (`-check-env`, `/healthz`, `/hello`, `-healthcheck`).
 
 ```sh
@@ -184,8 +184,8 @@ Where it runs (`.github/workflows/consumer-test.yml`, `release-stable.yml`):
 | `release-stable.yml`, after the tags are pushed | tag mode, the released version | the workflow stops before the GitHub release and the images are created; the tags stay (never move a tag), so the fix is the next patch |
 | manual: Actions, Consumer test | a `version` (release candidates: run it with the rc tag) or a `ref` | the run fails |
 
-Release tags are pushed six at a time and GitHub then sends no push events, so there is no tag
-trigger. `scripts/release.sh` itself does not run the test: `make release-dry-run` calls it against
+Release tags are pushed all at once, more than three of them, and GitHub then sends no push
+events, so there is no tag trigger. `scripts/release.sh` itself does not run the test: `make release-dry-run` calls it against
 a local bare remote the proxy cannot see. The workflow runs the test around it instead.
 
 ## Releases
@@ -219,13 +219,13 @@ v1.0.0 ships because the evidence below says so, not because a date arrived. The
 decision, with the date, the rc commit and links to each item, is written there as a comment.
 
 **Before the candidate** (all on `dev`, at the commit that will be tagged):
-1. Every issue labelled `P0: blocks v1.0` is closed. Check:
-   `gh issue list --label "P0: blocks v1.0" --state open` prints nothing. An open `P1` is listed with a
-   decision to ship or defer it.
+1. Every issue labelled `P0: blocks v1.0` is closed, except the ones only the candidate or the release
+   can close: the soak (#40), the release-candidate process (#30), the first tagged release (#26) and
+   the tracker (#5). Check: `gh issue list --label "P0: blocks v1.0" --state open` prints no other
+   issue.
 2. CI is green on that commit: Gate (`make check`), API compatibility, Stack smoke test, Go floor.
 3. The clean-room consumer test passes on that commit: `make consumer-test REF=<commit>`.
-4. The owner-only items are done: the repository settings in SECURITY.md's checklist (#42), the
-   decision on an external security review (#47), and the production run of `ports/saas-chat` (#40).
+4. The repository settings in SECURITY.md's checklist (#42) are done.
 5. `CHANGELOG.md` has the final `## v1.0.0` section and `docs/UPGRADING.md` is complete.
 
 **The candidate:** run Release Stable with `v1.0.0-rc.1`. The consumer test of the released tags must
@@ -246,6 +246,10 @@ is named in the decision.
 **No-go** if, at the end of the bake: a P0 bug is open, a security advisory is open, any finding is
 unexplained, or the project had to change its own code to take the candidate. Say which, fix it, and
 cut the next candidate.
+
+**Before the go:** the production run of `ports/saas-chat` on the candidate is recorded (#40), the
+owner has decided on an external security review (#47), and every open `P1` is listed with a decision
+to ship or defer it.
 
 **Go:** the owner records the decision on #5, then runs Release Stable with `v1.0.0`. That is the only
 step that moves `main`.

@@ -20,7 +20,7 @@ driver, runs a ready service, or talks to one.
   - **Minor** (`v1.2.x` to `v1.3.0`): backward-compatible additions and deprecations.
   - **Major** (`v2.0.0`): the only release that may break anything in section 2. A Go major is a new
     module path (`.../kit/v2`), so v1 and v2 can coexist in one build while a project migrates.
-- The library modules, `kit` and `drivers/{redis,mongo,otlp}`, are what consumers import and what
+- The library modules, `kit` and `drivers/{redis,mongo,otlp,grpc}`, are what consumers import and what
   semver covers. They share one version number (`kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`; AGENTS.md rule
   15). The ready services and the images built from them (`ghcr.io/omarmaarouf18/weft-<service>:X.Y.Z`)
   use the same number. How the tags are cut for a multi-module repository (tag names, lockstep
@@ -53,7 +53,7 @@ Two rules apply to every part:
 ### 2.1 Go API of `kit` and the drivers
 
 **Covered:** every exported identifier of every package of `kit` and of `drivers/redis`,
-`drivers/mongo` and `drivers/otlp`: functions, types, methods, fields, constants, variables, struct
+`drivers/mongo`, `drivers/otlp` and `drivers/grpc`: functions, types, methods, fields, constants, variables, struct
 tags that define a wire format, and the documented behaviour of each, including the conformance
 suites (`bustest`, `kvtest`, `pubsubtest`, `ratelimittest`). Types from other modules that appear in
 our signatures or struct fields (for example the `RegisteredClaims` embedded in `jwt.Claims`, or the

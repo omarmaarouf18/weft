@@ -380,7 +380,7 @@ jobs:
           for ref in "${refs[@]}"; do echo "  $ref"; done
 
       # GitHub skips push events when more than three tags are pushed at once
-      # (a release pushes six), so dispatch the release workflow explicitly.
+      # (a release pushes more), so dispatch the release workflow explicitly.
       - name: Trigger the release workflow
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         env:

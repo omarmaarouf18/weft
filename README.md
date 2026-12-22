@@ -54,7 +54,7 @@ A complete example with authentication, persistence and events in both direction
 | Part | What it is | Module |
 |---|---|---|
 | **kit** | The framework: service bootstrap and the building blocks | `github.com/omarmaarouf18/weft/kit` |
-| **drivers** | Infrastructure behind the kit's interfaces | `.../drivers/redis`, `.../drivers/mongo`, `.../drivers/otlp` |
+| **drivers** | Infrastructure behind the kit's interfaces | `.../drivers/redis`, `.../drivers/mongo`, `.../drivers/otlp`, `.../drivers/grpc` |
 | **services** | Ready services, run as they are | binaries / images |
 | **weft CLI** | Generator for new services; keys, secrets, and bus dead letters (`weft dlq`) | `go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z`, or `go run ./tools/weft` here |
 

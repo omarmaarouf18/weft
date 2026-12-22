@@ -57,9 +57,9 @@ func TestRateLimitMiddlewareKeyAndNil(t *testing.T) {
 			t.Fatalf("exempt request %d = %d, want 204", i+1, rec.Code)
 		}
 	}
-	// A nil limiter turns limiting off.
-	if rec := serve(RateLimit(nil, nil)(okHandler()), "198.51.100.1"); rec.Code != http.StatusNoContent {
-		t.Fatalf("nil limiter = %d, want 204", rec.Code)
+	// A nil limiter fails closed, like a limiter without a store.
+	if rec := serve(RateLimit(nil, nil)(okHandler()), "198.51.100.1"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil limiter = %d, want 503", rec.Code)
 	}
 }
 

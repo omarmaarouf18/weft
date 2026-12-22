@@ -114,7 +114,7 @@ weft: `google.golang.org/genproto/googleapis/rpc` (grpc), and, for the Mongo dri
 ## How dependencies are maintained
 
 - **Dependabot** (`.github/dependabot.yml`) opens weekly grouped minor and patch PRs against `dev`
-  for `kit`, `services`, `examples/orders`, `tools/weft`, the three drivers, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth` and `ports/saas-user`.
+  for `kit`, `services`, `examples/orders`, `tools/weft`, the four drivers, `ports/saas-chat`, `ports/saas-notification`, `ports/saas-gateway`, `ports/saas-auth` and `ports/saas-user`.
   (The drivers and the port were missing before this review, so the modules consumers import beside
   the kit received no automatic bumps or security PRs.)
 - **govulncheck** runs on every module in the gate (`make check`) and in CI; only findings reachable
