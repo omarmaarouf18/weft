@@ -90,16 +90,18 @@ func (u *UserService) reserveLocation(ctx context.Context, id string, nowMs int6
 	return locationReserved, lastMs, nil
 }
 
-// commitLocation records the time of an accepted update and releases the
-// reservation. Best effort: the bookkeeping must not outlive the request.
+// commitLocation records the time of an accepted update, then releases the
+// reservation. In that order: released first, another update could reserve and
+// read the previous time before this one is stored, and pass the minimum
+// interval. Best effort: the bookkeeping must not outlive the request.
 func (u *UserService) commitLocation(id string, nowMs int64) {
 	if u.limits == nil || u.kv == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = u.limits.Reset(ctx, "loc:inflight:"+id)
 	_ = u.kv.Set(ctx, "loc:lastupdate:"+id, []byte(strconv.FormatInt(nowMs, 10)), locationLastTTL)
+	_ = u.limits.Reset(ctx, "loc:inflight:"+id)
 }
 
 // releaseLocation drops the reservation of id after a refused update.

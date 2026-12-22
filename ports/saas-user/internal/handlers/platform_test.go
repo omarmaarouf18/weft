@@ -62,6 +62,28 @@ func TestReserveLocation(t *testing.T) {
 		}
 	})
 
+	t.Run("an update arriving while the accepted one is recorded does not pass", func(t *testing.T) {
+		u, f := newBare()
+		if code, _, _ := u.reserveLocation(ctx, "job-1", now); code != locationReserved {
+			t.Fatalf("setup: %d", code)
+		}
+		code := -1
+		f.KV.FailWhen(func(op, key string) error {
+			if key == "loc:lastupdate:job-1" { // commitLocation is about to store the time
+				f.KV.FailWhen(nil)
+				code, _, _ = u.reserveLocation(ctx, "job-1", now+50)
+			}
+			return nil
+		})
+		u.commitLocation("job-1", now)
+		if code != locationInFlight {
+			t.Fatalf("50ms later, during the commit = %d, want in flight", code)
+		}
+		if code, _, _ := u.reserveLocation(ctx, "job-1", now+100); code != locationTooSoon {
+			t.Fatalf("100ms later = %d, want too soon", code)
+		}
+	})
+
 	t.Run("releasing a reservation lets the next update in", func(t *testing.T) {
 		u, _ := newBare()
 		u.reserveLocation(ctx, "job-1", now)
