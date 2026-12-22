@@ -382,7 +382,7 @@ func (u *UserService) AdminGetReconciliationQueue(w http.ResponseWriter, r *http
 
 	page := int64(1)
 	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 {
+		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
 			page = p
 		}
 	}

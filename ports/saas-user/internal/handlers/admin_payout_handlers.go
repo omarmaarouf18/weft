@@ -12,6 +12,12 @@ import (
 	"github.com/omarmaarouf18/weft/ports/saas-user/internal/models"
 )
 
+// maxAdminPage bounds the page number of the admin list routes. A larger value
+// is ignored like any other invalid one (page 1), so (page-1)*limit cannot
+// overflow into a negative skip that MongoDB rejects, and the page fits an int
+// on every platform.
+const maxAdminPage = 100000
+
 // AdminListPayouts lists payout requests across all tenants with optional status filter and pagination.
 // GET /users/admin/payouts & GET /admin/payouts
 func (u *UserService) AdminListPayouts(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +36,7 @@ func (u *UserService) AdminListPayouts(w http.ResponseWriter, r *http.Request) {
 
 	page := int64(1)
 	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 {
+		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
 			page = p
 		}
 	}
