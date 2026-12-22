@@ -41,8 +41,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
+	"github.com/omarmaarouf18/weft/kit/svcclient"
 	gomongo "go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/omarmaarouf18/weft/drivers/mongo"
@@ -54,7 +57,48 @@ import (
 func main() {
 	db := mongo.New(mongo.Required())
 	service.Main("notification-service", func(s *service.Service) error { return setup(s, db.Database()) },
-		service.With(redis.New(redis.Required()), db))
+		append(serviceOptions(),
+			service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))...)
+}
+
+// serviceOptions is how the kit is told what kind of service this is.
+func serviceOptions() []service.Option {
+	return []service.Option{
+		// Notifications fan out over pub/sub; no bus topic is used.
+		service.WithoutBus(),
+		// -check-env validates the service's own variables too.
+		service.WithConfigCheck(checkConfig),
+	}
+}
+
+// settings are the service's own variables. The base URL of auth-service and
+// the token keys are read by the kit (service.Client, TokenVerifier).
+type settings struct {
+	origins []string
+	fcm     fcmSettings
+	legacy  string
+}
+
+// loadSettings reads and checks the service's own variables. It connects to
+// nothing, so -check-env and start-up run the same code. A missing or
+// unusable FCM key is not a problem: it turns push off (see loadFCM).
+func loadSettings(env *config.Env) settings {
+	return settings{
+		origins: env.List("ALLOWED_ORIGIN", "http://localhost:3000"),
+		fcm:     loadFCM(env),
+		legacy:  env.OptionalSecret("LEGACY_INTERNAL_TOKEN"),
+	}
+}
+
+// checkConfig is what -check-env runs besides the kit's own checks: every
+// variable setup needs, the ones the kit reads for it included.
+func checkConfig(env *config.Env, _ service.Config) {
+	loadSettings(env)
+	jwt.VerifierKeysFromEnv(env, jwt.EnvOptions{})
+	if base := env.Required("AUTH_SERVICE_URL"); base != "" {
+		_, err := svcclient.New(svcclient.Options{Name: "auth-service", BaseURL: base})
+		env.Check(err)
+	}
 }
 
 func setup(s *service.Service, db *gomongo.Database) error {
@@ -78,18 +122,16 @@ const (
 )
 
 func wire(s *service.Service, st store.Store) error {
-	env := s.Env
-	origins := env.List("ALLOWED_ORIGIN", "http://localhost:3000")
-	fs := loadFCM(func(k string) string { return env.String(k, "") })
-	legacy := env.OptionalSecret("LEGACY_INTERNAL_TOKEN")
-	if err := env.Err(); err != nil {
+	cfg := loadSettings(s.Env)
+	if err := s.Env.Err(); err != nil {
 		return err
 	}
+	fs := cfg.fcm
 	jwtm, err := s.TokenVerifier()
 	if err != nil {
 		return err
 	}
-	authSvc, err := s.Client("auth-service", legacyToken(legacy))
+	authSvc, err := s.Client("auth-service", legacyToken(cfg.legacy))
 	if err != nil {
 		return err
 	}
@@ -122,7 +164,7 @@ func wire(s *service.Service, st store.Store) error {
 		Stream:    ratelimit.NewRateLimiter(s.Limits, 30, time.Minute, "notification:stream"),
 		AdminSend: ratelimit.NewRateLimiter(s.Limits, 5, time.Hour, "notification:admin:send"),
 	}
-	n := &Notify{store: st, hub: hub, identity: identity, limits: limits, origins: origins, log: s.Log, caps: map[string]int{}}
+	n := &Notify{store: st, hub: hub, identity: identity, limits: limits, origins: cfg.origins, log: s.Log, caps: map[string]int{}}
 	admin := &Admin{Notify: n, auth: authSvc, audit: s.Audit, ctx: s.Context()}
 
 	// Internal and admin routes accept only the saas-core callers named by

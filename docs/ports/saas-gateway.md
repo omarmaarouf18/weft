@@ -106,7 +106,8 @@ The saving is smaller than the chat port's (−49 %) on purpose: a gateway is al
   (`bench/saas-core`) before pinning it with that limit.
 - `-check-env` validates the gateway's own variables too (`ADMIN_API_TOKEN`, the four route URLs,
   `TRUSTED_PROXY_IPS`, `ALLOWED_ORIGIN`, `VERSION_CACHE_TTL`) through `service.WithConfigCheck`, without
-  connecting to anything, so saas-core's CD pre-flight keeps working. It writes `check-env: ok` or one
+  connecting to anything. The kit reads the certificate files too, so saas-core's CD pre-flight,
+  which passes placeholder paths, needs the real ones. It writes `check-env: ok` or one
   `check-env: <problem>` line per problem (the kit's format; the original printed its own text).
 
 ## Stability evidence

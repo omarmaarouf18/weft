@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/storage"
@@ -35,7 +37,8 @@ const (
 // fakes stands in for auth-service, user-service and notification-service.
 type fakes struct {
 	mu            sync.Mutex
-	inactive      map[string]bool
+	inactive      map[string]bool // answered like auth-service does: 200 with is_active false
+	missing       map[string]bool // 404
 	owners        map[string]bool
 	jobs          map[string]map[string]string
 	authDown      atomic.Bool
@@ -53,9 +56,9 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 	case "/auth/user":
 		id := r.URL.Query().Get("id")
 		f.mu.Lock()
-		inactive, owner := f.inactive[id], f.owners[id]
+		inactive, missing, owner := f.inactive[id], f.missing[id], f.owners[id]
 		f.mu.Unlock()
-		if inactive {
+		if missing {
 			w.WriteHeader(404)
 			return
 		}
@@ -63,7 +66,7 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 		if owner {
 			role = "owner"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "username": "name-" + id, "role": role})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "username": "name-" + id, "role": role, "is_active": !inactive})
 	case "/auth/reviewer/verify":
 		f.reviewerCalls.Add(1)
 		if r.Header.Get("X-Reviewer-Token") != reviewerTok {
@@ -109,7 +112,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	f := &fakes{inactive: map[string]bool{}, owners: map[string]bool{}, jobs: map[string]map[string]string{}}
+	f := &fakes{inactive: map[string]bool{}, missing: map[string]bool{}, owners: map[string]bool{}, jobs: map[string]map[string]string{}}
 	authSrv := httptest.NewServer(http.HandlerFunc(f.auth))
 	userSrv := httptest.NewServer(http.HandlerFunc(f.users))
 	notifySrv := httptest.NewServer(http.HandlerFunc(f.notify))
@@ -132,7 +135,7 @@ func newEnv(t *testing.T) *env {
 	}
 	st := newMemStore()
 	st.addAgent("agent-1", agentTok)
-	if err := wire(s, deps{store: st, files: files}); err != nil {
+	if err := wire(s, loadSettings(s.Env, s.Config.Dev), deps{store: st, files: files}); err != nil {
 		t.Fatal(err)
 	}
 	h := s.Handler()
@@ -291,6 +294,13 @@ func TestSocketAuthentication(t *testing.T) {
 	e.f.inactive["ghost"] = true
 	if _, resp, err := e.dial(bearer(e.token("ghost"))); err == nil || resp.StatusCode != 403 {
 		t.Fatalf("inactive user: %v", resp)
+	}
+	if st, body, _ := e.do("GET", "/chat/tickets/mine", nil, "Authorization", "Bearer "+e.token("ghost")); st != 403 && st != 401 {
+		t.Fatalf("inactive user on tickets: %d %v", st, body)
+	}
+	e.f.missing["nobody"] = true
+	if _, resp, err := e.dial(bearer(e.token("nobody"))); err == nil || resp.StatusCode != 403 {
+		t.Fatalf("unknown user: %v", resp)
 	}
 	e.f.authDown.Store(true)
 	if _, resp, err := e.dial(bearer(e.token("someone"))); err == nil || resp.StatusCode != 503 {
@@ -585,6 +595,87 @@ func TestCallerCertificates(t *testing.T) {
 			}
 			if got != http.StatusForbidden {
 				t.Errorf("%s %s from %s: %d, want 403", rt.method, rt.path, caller, got)
+			}
+		}
+	}
+}
+
+// TestCheckEnv: -check-env (service.New up to the first connection) refuses
+// what start-up would refuse.
+func TestCheckEnv(t *testing.T) {
+	k, _ := jwt.GenerateSigningKey("check-env")
+	for _, tt := range []struct {
+		name, unset string
+		set         map[string]string
+		want        string // "" accepts
+	}{
+		{name: "complete"},
+		{name: "signing secret under its old name", unset: "ATTACHMENT_SIGNING_SECRET", set: map[string]string{"DOCUMENT_SIGNING_SECRET": testSecret}},
+		{name: "no signing secret", unset: "ATTACHMENT_SIGNING_SECRET", want: "ATTACHMENT_SIGNING_SECRET"},
+		{name: "no token keys", unset: "JWT_PUBLIC_KEYS", want: "JWT_PUBLIC_KEYS"},
+		{name: "no auth-service", unset: "AUTH_SERVICE_URL", want: "AUTH_SERVICE_URL"},
+		{name: "no user-service", unset: "USER_SERVICE_URL", want: "USER_SERVICE_URL"},
+		{name: "no notification-service", unset: "NOTIFICATION_SERVICE_URL", want: "NOTIFICATION_SERVICE_URL"},
+		{name: "relative user-service URL", set: map[string]string{"USER_SERVICE_URL": "users:3003"}, want: "user-service"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := map[string]string{
+				"APP_ENV": "test", "ATTACHMENT_SIGNING_SECRET": testSecret, "JWT_PUBLIC_KEYS": k.Public().String(),
+				"AUTH_SERVICE_URL": "http://auth:3002", "USER_SERVICE_URL": "http://users:3003", "NOTIFICATION_SERVICE_URL": "http://notify:3004",
+			}
+			for k, v := range tt.set {
+				vars[k] = v
+			}
+			delete(vars, tt.unset)
+			s, err := service.New("chat-service", append(serviceOptions(),
+				service.WithGetenv(func(k string) string { return vars[k] }), service.WithRegistry(obs.NewRegistry()))...)
+			if err == nil {
+				defer s.Shutdown(context.Background())
+				if _, err := s.Publish(context.Background(), "t", 1); !errors.Is(err, service.ErrNoBus) {
+					t.Errorf("publish = %v, want ErrNoBus: the service uses no bus", err)
+				}
+			}
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("New = %v, want an error naming %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestEncryptionKeyRules: outside dev the attachment key must be set, well
+// formed and not the published one; dev accepts all of them. Neither variable
+// reaches an error or a redacted line.
+func TestEncryptionKeyRules(t *testing.T) {
+	good := strings.Repeat("0123456789abcdef", 4)
+	for _, tt := range []struct {
+		name, key string
+		ok        bool
+	}{
+		{"unset", "", false},
+		{"unique key", good, true},
+		{"key ring", "k2:" + good + ",k1:" + strings.Repeat("ab", 32), true},
+		{"published key", devEncryptionKey, false},
+		{"published key in upper case", strings.ToUpper(devEncryptionKey), false},
+		{"published key in a ring", "k2:" + good + ", k1:" + devEncryptionKey, false},
+		{"too short", "0123", false},
+		{"not hex", strings.Repeat("z", 64), false},
+	} {
+		for _, name := range []string{"ATTACHMENT_ENCRYPTION_KEY", "DOCUMENT_ENCRYPTION_KEY"} {
+			load := func(appEnv string) (*config.Env, error) {
+				vars := map[string]string{"APP_ENV": appEnv, "ATTACHMENT_SIGNING_SECRET": testSecret, name: tt.key}
+				env := config.New(func(k string) string { return vars[k] })
+				loadSettings(env, env.Dev())
+				return env, env.Err()
+			}
+			env, err := load("production")
+			if (err == nil) != tt.ok {
+				t.Errorf("%s in %s: %v, want accepted=%v", tt.name, name, err, tt.ok)
+			}
+			if tt.key != "" && (err != nil && strings.Contains(err.Error(), tt.key) || strings.Contains(env.Redact("key="+tt.key), tt.key)) {
+				t.Errorf("%s in %s: the key is printed", tt.name, name)
+			}
+			if _, err := load("test"); err != nil {
+				t.Errorf("%s in %s: refused in dev: %v", tt.name, name, err)
 			}
 		}
 	}

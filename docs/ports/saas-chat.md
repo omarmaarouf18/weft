@@ -39,7 +39,7 @@ revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), sec
 | Change | Why |
 |---|---|
 | JWT-shaped tokens are only ever user tokens | The original asked auth-service whether every user token was a reviewer token: one extra network call per connection and request. Reviewer and agent tokens are opaque 64-hex strings, so the shape decides. |
-| Inactive users are refused everywhere | The original refused them on the socket and history but let them upload and view attachments (its caller resolution accepted a valid JWT when auth-service said "inactive" or was down). |
+| Inactive users are refused everywhere | The original refused them on the socket and history but let them upload and view attachments (its caller resolution accepted a valid JWT when auth-service said "inactive" or was down). auth-service answers 200 with `is_active: false` for a frozen or suspended account; the port reads that field. |
 | Auth or user-service outage answers 503 | The original turned some outages into 403 ("invalid token") when a reviewer lookup failed first, and a missing job into 503. Now: outage → 503, missing job → not allowed. |
 | Foreign tickets answer 404 on upload | Missing and foreign tickets look the same (rule 11 of AGENTS.md). |
 | Attachment keys are UUIDs; name and type live in the signed link | The original built storage keys from the uploaded file name and wrote it unescaped into `Content-Disposition` (header injection). The kit storage requires UUID keys; the name is encoded with `mime.FormatMediaType`. |
@@ -63,6 +63,13 @@ revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), sec
 - The port does not use `BehindGateway`: the reviewer console's backend calls the public chat
   routes (`/chat/ws`, `/chat/history`, `/chat/tickets/...`, `/chat/attachments/view`) directly,
   as it did with the original. Those routes authenticate the user or reviewer token instead.
+- `-check-env` validates the service's own variables too (`service.WithConfigCheck`): it refuses what
+  start-up refuses, without connecting to anything. It needs the variables and the certificate files
+  the container really gets, so run it as `docker compose run --rm --no-deps chat-service -check-env`;
+  saas-core's CD pre-flight passes placeholder certificate paths, which the kit refuses (it reads the files).
+- The published development `DOCUMENT_ENCRYPTION_KEY` (saas-core's `.env.example`) is refused outside
+  dev, in `ATTACHMENT_ENCRYPTION_KEY` too, as the auth and user ports do. Check the deployed key
+  before updating the image: attachments written with that key need re-encrypting under a new one.
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-chat` (`.github/workflows/images.yml`).
   saas-core's production compose pins a tag of it.
 - Database name: set `MONGO_DATABASE` (the original read `MONGO_INITDB_DATABASE`, default

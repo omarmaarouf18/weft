@@ -39,12 +39,15 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
@@ -70,78 +73,130 @@ const devDocumentEncryptionKey = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe
 func main() {
 	db := mongo.New(mongo.Required())
 	service.Main("auth-service", func(s *service.Service) error { return setup(s, db.Database()) },
+		append(serviceOptions(),
+			service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))...)
+}
+
+// serviceOptions is how the kit is told what kind of service this is.
+func serviceOptions() []service.Option {
+	return []service.Option{
 		service.WithoutBus(),
 		// The KYB and KYE uploads carry up to 10 MiB; everything else 1 MiB.
 		service.WithLargeBodies("/auth/kyb/upload", "/auth/kye/upload"),
-		service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))
+		// -check-env validates the service's own variables too.
+		service.WithConfigCheck(func(env *config.Env, cfg service.Config) {
+			loadSettings(env, cfg, slog.New(slog.DiscardHandler))
+		}),
+	}
+}
+
+// settings are the service's own variables.
+type settings struct {
+	docSecret, docKey, otpKey      string
+	baseDir, baseURL               string
+	resendKey, resendFrom          string
+	peerURLs                       map[string]string // service name to base URL
+	internalCallers, reviewCallers []string
+	legacy                         string
+	accessTTL                      time.Duration
+	local                          bool // APP_ENV=local
+	keys                           jwt.Keys
+	signing                        *jwt.SigningKeys
+	cipher                         *otpcrypto.Cipher
+}
+
+// loadSettings reads and checks the service's own variables. It connects to
+// nothing, so -check-env and start-up run the same code. log gets the
+// warnings (a random dev signing key).
+func loadSettings(env *config.Env, cfg service.Config, log *slog.Logger) settings {
+	st := settings{
+		docSecret:  env.Secret("DOCUMENT_SIGNING_SECRET"),
+		docKey:     env.OptionalSecret("DOCUMENT_ENCRYPTION_KEY"),
+		otpKey:     env.OptionalSecret("OTP_AES_KEY"),
+		baseDir:    env.String("STORAGE_BASE_DIR", "./data/documents"),
+		baseURL:    env.String("STORAGE_BASE_URL", "/api/v1"),
+		resendKey:  env.Secret("RESEND_API_KEY"),
+		resendFrom: env.String("RESEND_FROM_EMAIL", ""),
+		peerURLs: map[string]string{
+			"user-service":         env.String("USER_SERVICE_URL", "https://user-service:3003"),
+			"notification-service": env.String("NOTIFICATION_SERVICE_URL", "https://notification-service:3004"),
+			"chat-service":         env.String("CHAT_SERVICE_URL", "https://chat-service:3001"),
+			"api-gateway":          env.String("GATEWAY_INTERNAL_URL", "https://api-gateway:8080"),
+		},
+		internalCallers: env.List("INTERNAL_CALLERS", handlers.CallerUser, handlers.CallerNotification, handlers.CallerChat, handlers.CallerConsole),
+		reviewCallers:   env.List("REVIEWER_CALLERS", handlers.CallerConsole),
+		legacy:          env.OptionalSecret("LEGACY_INTERNAL_TOKEN"),
+		accessTTL:       env.Duration("ACCESS_TTL", 24*time.Hour),
+		// APP_ENV=local answers OTP codes in the response (dev_otp). A
+		// production instance has a CloudWatch log group; the two are never
+		// valid together.
+		local: strings.EqualFold(cfg.AppEnv, "local"),
+	}
+	if st.resendFrom == "" {
+		env.Check(errors.New("config: RESEND_FROM_EMAIL is required"))
+	}
+	env.Check(checkDocumentKey(st.docKey, cfg.Dev))
+	if st.local && env.String("CLOUDWATCH_LOG_GROUP", "") != "" {
+		env.Check(errors.New("config: refusing to start with APP_ENV=local while CLOUDWATCH_LOG_GROUP is set (production telemetry and dev_otp exposure are mutually exclusive)"))
+	}
+	for name, base := range st.peerURLs {
+		_, err := svcclient.New(svcclient.Options{Name: name, BaseURL: base})
+		env.Check(err)
+	}
+	var err error
+	st.cipher, err = otpcrypto.NewCipher(st.otpKey, cfg.AppEnv)
+	env.Check(err)
+	st.keys, st.signing = jwt.SigningKeysFromEnv(env, jwt.EnvOptions{Logger: log})
+	return st
+}
+
+// checkDocumentKey is the rule for DOCUMENT_ENCRYPTION_KEY outside dev: 64 hex
+// characters, and not the published one.
+func checkDocumentKey(key string, dev bool) error {
+	switch {
+	case dev:
+		return nil
+	case key == "":
+		return errors.New("config: DOCUMENT_ENCRYPTION_KEY is required outside dev")
+	case strings.EqualFold(key, devDocumentEncryptionKey):
+		return errors.New("config: refusing to start: DOCUMENT_ENCRYPTION_KEY is the published development key; generate a unique key (openssl rand -hex 32) before deploying outside local/test")
+	}
+	if raw, err := hex.DecodeString(key); err != nil || len(raw) != 32 {
+		return errors.New("config: DOCUMENT_ENCRYPTION_KEY must be 64 hex characters (32 bytes)")
+	}
+	return nil
 }
 
 func setup(s *service.Service, db *gomongo.Database) error {
-	env := s.Env
-	docSecret := env.Secret("DOCUMENT_SIGNING_SECRET")
-	docKey := env.OptionalSecret("DOCUMENT_ENCRYPTION_KEY")
-	otpKey := env.OptionalSecret("OTP_AES_KEY")
-	baseDir := env.String("STORAGE_BASE_DIR", "./data/documents")
-	baseURL := env.String("STORAGE_BASE_URL", "/api/v1")
-	resendKey := env.Secret("RESEND_API_KEY")
-	resendFrom := env.String("RESEND_FROM_EMAIL", "")
-	userURL := env.String("USER_SERVICE_URL", "https://user-service:3003")
-	notificationURL := env.String("NOTIFICATION_SERVICE_URL", "https://notification-service:3004")
-	chatURL := env.String("CHAT_SERVICE_URL", "https://chat-service:3001")
-	gatewayURL := env.String("GATEWAY_INTERNAL_URL", "https://api-gateway:8080")
-	internal := env.List("INTERNAL_CALLERS", handlers.CallerUser, handlers.CallerNotification, handlers.CallerChat, handlers.CallerConsole)
-	reviewers := env.List("REVIEWER_CALLERS", handlers.CallerConsole)
-	legacy := env.OptionalSecret("LEGACY_INTERNAL_TOKEN")
-	accessTTL := env.Duration("ACCESS_TTL", 24*time.Hour)
-	cloudWatch := env.String("CLOUDWATCH_LOG_GROUP", "")
-	if resendFrom == "" {
-		env.Check(errors.New("config: RESEND_FROM_EMAIL is required"))
-	}
-	if docKey == "" && !s.Config.Dev {
-		env.Check(errors.New("config: DOCUMENT_ENCRYPTION_KEY is required outside dev"))
-	}
-	if docKey == devDocumentEncryptionKey && !s.Config.Dev {
-		env.Check(errors.New("config: refusing to start: DOCUMENT_ENCRYPTION_KEY is the published development key; generate a unique key (openssl rand -hex 32) before deploying outside local/test"))
-	}
-	// APP_ENV=local answers OTP codes in the response (dev_otp). A production
-	// instance has a CloudWatch log group; the two are never valid together.
-	local := strings.EqualFold(s.Config.AppEnv, "local")
-	if local && cloudWatch != "" {
-		env.Check(errors.New("config: refusing to start with APP_ENV=local while CLOUDWATCH_LOG_GROUP is set (production telemetry and dev_otp exposure are mutually exclusive)"))
-	}
-	keys, signing := jwt.SigningKeysFromEnv(env, jwt.EnvOptions{Logger: s.Log})
-	if err := env.Err(); err != nil {
+	st := loadSettings(s.Env, s.Config, s.Log)
+	if err := s.Env.Err(); err != nil {
 		return err
 	}
 	if db == nil {
 		return errors.New("auth-service needs MongoDB: set MONGO_URI")
 	}
 
-	tokens, err := jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, AccessTTL: accessTTL, Dev: s.Config.Dev, Logger: s.Log})
+	tokens, err := jwt.New(jwt.Options{Keys: st.keys, Store: s.KV, Events: s.PubSub, AccessTTL: st.accessTTL, Dev: s.Config.Dev, Logger: s.Log})
 	if err != nil {
 		return err
 	}
-	cipher, err := otpcrypto.NewCipher(otpKey, s.Config.AppEnv)
-	if err != nil {
-		return err
-	}
-	if otpKey == "" {
+	if st.otpKey == "" {
 		s.Log.Warn("OTP_AES_KEY not set: using an ephemeral key (codes do not survive a restart)")
 	}
 	ctx, cancel := context.WithTimeout(s.Context(), 15*time.Second)
 	defer cancel()
-	users, err := store.NewMongoDB(ctx, db, cipher)
+	users, err := store.NewMongoDB(ctx, db, st.cipher)
 	if err != nil {
 		return err
 	}
 	users.StartOTPCleanup(s.Context(), time.Minute)
-	docs, err := storage.NewLocalStorage(baseDir, baseURL, docSecret, docKey, s.Config.AppEnv)
+	docs, err := storage.NewLocalStorage(st.baseDir, st.baseURL, st.docSecret, st.docKey, s.Config.AppEnv)
 	if err != nil {
 		return err
 	}
 
 	peers := map[string]*svcclient.Client{}
-	for name, url := range map[string]string{"user-service": userURL, "notification-service": notificationURL, "chat-service": chatURL, "api-gateway": gatewayURL} {
+	for name, url := range st.peerURLs {
 		c, err := svcclient.New(svcclient.Options{Name: name, BaseURL: url, TLS: s.ClientTLS})
 		if err != nil {
 			return err
@@ -150,11 +205,11 @@ func setup(s *service.Service, db *gomongo.Database) error {
 	}
 
 	a := handlers.NewAuth(handlers.Config{
-		Store: users, Dispatcher: otp.NewResendDispatcher(resendKey, resendFrom, s.Log), Storage: docs,
-		Tokens: tokens, Limits: s.Limits, Log: s.Log, Audit: s.Audit, Local: local,
-		GatewayIdentity: s.Config.GatewayIdentity, InternalCallers: internal, ReviewerCallers: reviewers,
+		Store: users, Dispatcher: otp.NewResendDispatcher(st.resendKey, st.resendFrom, s.Log), Storage: docs,
+		Tokens: tokens, Limits: s.Limits, Log: s.Log, Audit: s.Audit, Local: st.local,
+		GatewayIdentity: s.Config.GatewayIdentity, InternalCallers: st.internalCallers, ReviewerCallers: st.reviewCallers,
 		User: peers["user-service"], Notification: peers["notification-service"], Chat: peers["chat-service"], Gateway: peers["api-gateway"],
-		LegacyInternalToken: legacy,
+		LegacyInternalToken: st.legacy,
 	})
 	a.RegisterRoutes(s)
 
@@ -170,8 +225,8 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"service": "auth-service", "version": "0.3.0", "storage": "mongodb"})
 	})
 	// The public token keys, for the services that verify tokens (JWT_JWKS_URL).
-	if signing != nil {
-		s.Handle("GET /internal/jwks", s.ServicesOnly()(signing.JWKSHandler()))
+	if st.signing != nil {
+		s.Handle("GET /internal/jwks", s.ServicesOnly()(st.signing.JWKSHandler()))
 	}
 	return nil
 }

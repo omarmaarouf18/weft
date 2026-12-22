@@ -36,17 +36,22 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/storage"
+	"github.com/omarmaarouf18/weft/kit/svcclient"
 	"github.com/omarmaarouf18/weft/kit/ws"
 	gomongo "go.mongodb.org/mongo-driver/v2/mongo"
 
@@ -57,8 +62,97 @@ import (
 func main() {
 	db := mongo.New(mongo.Required())
 	service.Main("chat-service", func(s *service.Service) error { return setup(s, db.Database()) },
+		append(serviceOptions(),
+			service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))...)
+}
+
+// serviceOptions is how the kit is told what kind of service this is.
+func serviceOptions() []service.Option {
+	return []service.Option{
+		// Events reach the clients over pub/sub; no bus topic is used.
+		service.WithoutBus(),
 		service.WithLargeBodies("/chat/tickets/", "/tickets/"),
-		service.With(redis.New(redis.Required()), db))
+		// -check-env validates the service's own variables too.
+		service.WithConfigCheck(checkConfig),
+	}
+}
+
+// devEncryptionKey is the DOCUMENT_ENCRYPTION_KEY published in saas-core's
+// infrastructure/.env.example. It is a valid AES-256 key, so a deployment that
+// copies the example file passes every other check, but attachments encrypted
+// with it are readable by anyone who reads that repository. Outside dev the
+// service refuses to start with it. The value is never written to a log or an
+// error message.
+const devEncryptionKey = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+
+// settings are the service's own variables. The base URLs of the peers and
+// the token keys are read by the kit (service.Client, TokenVerifier).
+type settings struct {
+	encryptionKey string
+	storageDir    string
+	storageURL    string
+	signingSecret string
+	origins       []string
+}
+
+// loadSettings reads and checks the service's own variables. It connects to
+// nothing, so -check-env and start-up run the same code.
+func loadSettings(env *config.Env, dev bool) settings {
+	st := settings{
+		encryptionKey: env.OptionalBlob("ATTACHMENT_ENCRYPTION_KEY"),
+		storageDir:    env.String("STORAGE_BASE_DIR", "./data/attachments"),
+		storageURL:    env.String("STORAGE_BASE_URL", "/api/v1"),
+		signingSecret: env.OptionalSecret("ATTACHMENT_SIGNING_SECRET"),
+		origins:       env.List("ALLOWED_ORIGIN"),
+	}
+	if st.encryptionKey == "" {
+		st.encryptionKey = env.OptionalBlob("DOCUMENT_ENCRYPTION_KEY")
+	}
+	if !dev {
+		env.Check(checkEncryptionKey(st.encryptionKey))
+	}
+	if st.signingSecret == "" {
+		st.signingSecret = env.OptionalSecret("DOCUMENT_SIGNING_SECRET")
+	}
+	if st.signingSecret == "" {
+		env.Check(errors.New("config: ATTACHMENT_SIGNING_SECRET is required (attachment links are signed with it)"))
+	}
+	return st
+}
+
+// checkEncryptionKey is the rule for the attachment key outside dev: 64 hex
+// characters, or a key ring of them ("id:hex,...", see kit/storage), and none
+// of them the published one. The storage checks the ring's ids when it opens.
+func checkEncryptionKey(spec string) error {
+	if strings.TrimSpace(spec) == "" {
+		return errors.New("config: ATTACHMENT_ENCRYPTION_KEY (or DOCUMENT_ENCRYPTION_KEY) is required outside dev")
+	}
+	for _, item := range strings.Split(spec, ",") {
+		key := strings.TrimSpace(item)
+		if _, k, ok := strings.Cut(key, ":"); ok {
+			key = k
+		}
+		if raw, err := hex.DecodeString(key); err != nil || len(raw) != 32 {
+			return errors.New("config: ATTACHMENT_ENCRYPTION_KEY (or DOCUMENT_ENCRYPTION_KEY) must be 64 hex characters (32 bytes)")
+		}
+		if strings.EqualFold(key, devEncryptionKey) {
+			return errors.New("config: refusing to start: the attachment encryption key is the published development key; generate a unique key (openssl rand -hex 32) before deploying outside local/test")
+		}
+	}
+	return nil
+}
+
+// checkConfig is what -check-env runs besides the kit's own checks: every
+// variable setup needs, the ones the kit reads for it included.
+func checkConfig(env *config.Env, cfg service.Config) {
+	loadSettings(env, cfg.Dev)
+	jwt.VerifierKeysFromEnv(env, jwt.EnvOptions{})
+	for _, peer := range []string{"auth-service", "user-service", "notification-service"} {
+		if base := env.Required(service.EnvName(peer) + "_URL"); base != "" {
+			_, err := svcclient.New(svcclient.Options{Name: peer, BaseURL: base})
+			env.Check(err)
+		}
+	}
 }
 
 // deps lets tests swap the store and storage.
@@ -71,23 +165,25 @@ func setup(s *service.Service, db *gomongo.Database) error {
 	if db == nil {
 		return errors.New("chat-service needs MongoDB: set MONGO_URI (and MONGO_DATABASE)")
 	}
+	cfg := loadSettings(s.Env, s.Config.Dev)
+	if err := s.Env.Err(); err != nil {
+		return err
+	}
 	st, err := NewMongoStore(s.Context(), db)
 	if err != nil {
 		return err
 	}
-	files, err := openStorage(s)
+	files, err := openStorage(s, cfg)
 	if err != nil {
 		return err
 	}
-	return wire(s, deps{store: st, files: files})
+	return wire(s, cfg, deps{store: st, files: files})
 }
 
 // openStorage opens encrypted attachment storage. Outside dev a broken
 // configuration stops startup; in dev the routes answer 503 instead.
-func openStorage(s *service.Service) (storage.Storage, error) {
-	key := s.Env.String("ATTACHMENT_ENCRYPTION_KEY", s.Env.String("DOCUMENT_ENCRYPTION_KEY", ""))
-	dir := s.Env.String("STORAGE_BASE_DIR", "./data/attachments")
-	files, err := storage.NewLocalStorage(dir, key, s.Config.AppEnv)
+func openStorage(s *service.Service, cfg settings) (storage.Storage, error) {
+	files, err := storage.NewLocalStorage(cfg.storageDir, cfg.encryptionKey, s.Config.AppEnv)
 	if err != nil {
 		if !s.Config.Dev {
 			return nil, err
@@ -99,19 +195,7 @@ func openStorage(s *service.Service) (storage.Storage, error) {
 	return files, nil
 }
 
-func wire(s *service.Service, d deps) error {
-	env := s.Env
-	signing := env.OptionalSecret("ATTACHMENT_SIGNING_SECRET")
-	if signing == "" {
-		signing = env.OptionalSecret("DOCUMENT_SIGNING_SECRET")
-	}
-	if signing == "" {
-		env.Check(errors.New("config: ATTACHMENT_SIGNING_SECRET is required (attachment links are signed with it)"))
-	}
-	origins := env.List("ALLOWED_ORIGIN")
-	if err := env.Err(); err != nil {
-		return err
-	}
+func wire(s *service.Service, cfg settings, d deps) error {
 	jwtm, err := s.TokenVerifier()
 	if err != nil {
 		return err
@@ -138,7 +222,7 @@ func wire(s *service.Service, d deps) error {
 	}
 
 	identity := &Identity{jwt: jwtm, store: d.store, auth: authSvc, active: newActiveCache(5*time.Second, 10000)}
-	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins, Subprotocols: []string{consoleSubprotocol},
+	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: cfg.origins, Subprotocols: []string{consoleSubprotocol},
 		ChannelPrefix: "chat:ws:", Logger: s.Log})
 	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
 
@@ -153,8 +237,8 @@ func wire(s *service.Service, d deps) error {
 	chat := &Chat{store: d.store, identity: identity, access: &Access{store: d.store, identity: identity, users: userSvc},
 		hub: hub, audit: s.Audit, log: s.Log, limits: limits, historyMx: 500}
 	tickets := &Tickets{chat: chat, notify: notifySvc}
-	att := &Attachments{chat: chat, files: d.files, signer: newURLSigner(signing),
-		baseURL: env.String("STORAGE_BASE_URL", "/api/v1"), ttl: 24 * time.Hour}
+	att := &Attachments{chat: chat, files: d.files, signer: newURLSigner(cfg.signingSecret),
+		baseURL: cfg.storageURL, ttl: 24 * time.Hour}
 
 	// Admin and internal routes accept only the saas-core callers named by
 	// their verified certificates (first DNS SAN), each route the narrowest

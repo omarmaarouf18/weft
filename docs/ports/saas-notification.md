@@ -66,6 +66,11 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
 
 ## Migration notes
 
+- `-check-env` validates the service's own variables too (`service.WithConfigCheck`): it refuses what
+  start-up refuses, without connecting to anything. An unusable FCM key is not refused: it turns push
+  off. It needs the variables and the certificate files
+  the container really gets, so run it as `docker compose run --rm --no-deps notification-service -check-env`;
+  saas-core's CD pre-flight passes placeholder certificate paths, which the kit refuses (it reads the files).
 - Tokens: auth-service signs with `JWT_SIGNING_KEYS` (Ed25519); the port gets the public halves in
   `JWT_PUBLIC_KEYS`. `JWT_SECRET`, `INTERNAL_SERVICE_TOKEN` and a non-EdDSA `JWT_ALGORITHM` stop the
   port at startup, so blank them for it.
@@ -146,8 +151,8 @@ changed in the kit for this port):
    `MaxBytes` already caps the body, so this is only a convenience (`httpx.DecodeJSON`).
 6. **`config.Env` has no read for a secret that is not a password.** The FCM service-account JSON
    is a secret, but `Secret`/`OptionalSecret` apply the password strength rule, which makes no sense
-   for it. The port reads it with `String`. An `Env.OptionalBlob` that is never logged would state
-   the intent.
+   for it. Added since ([#135](https://github.com/omarmaarouf18/weft/issues/135)): the port reads it
+   with `Env.OptionalBlob`, which registers it for `Env.Redact`.
 7. **Token in the query string.** `httpx.BearerToken` documents the query token as deprecated, but
    `EventSource` cannot set headers, so SSE clients need it. The port reads it only on the stream
    route (the kit's request log omits the query string). A decision for the SSE helper in 1.

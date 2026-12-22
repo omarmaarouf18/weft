@@ -30,10 +30,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	weftconfig "github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
@@ -49,10 +52,22 @@ import (
 func main() {
 	db := mongo.New(mongo.Required())
 	service.Main("user-service", func(s *service.Service) error { return setup(s, db.Database()) },
+		append(serviceOptions(),
+			service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))...)
+}
+
+// serviceOptions is how the kit is told what kind of service this is.
+func serviceOptions() []service.Option {
+	return []service.Option{
 		service.WithoutBus(),
 		// Service photos carry up to 10 MiB; everything else 1 MiB.
 		service.WithLargeBodies("/users/services/photo"),
-		service.With(redis.New(redis.Required(), redis.Provide(redis.CapKV, redis.CapLimits, redis.CapPubSub)), db))
+		// -check-env validates the service's own variables too.
+		service.WithConfigCheck(func(env *weftconfig.Env, cfg service.Config) {
+			loadSettings(env, cfg, slog.New(slog.DiscardHandler))
+			jwt.VerifierKeysFromEnv(env, jwt.EnvOptions{})
+		}),
+	}
 }
 
 // checkBypass refuses the test payment bypass outside local and test.
@@ -63,8 +78,19 @@ func checkBypass(bypass, dev bool) error {
 	return nil
 }
 
-func setup(s *service.Service, db *gomongo.Database) error {
-	env := s.Env
+// settings are the service's own variables. The token keys are read by the
+// kit (TokenVerifier).
+type settings struct {
+	cfg                              *config.Config
+	internalCallers, reviewerCallers []string
+	legacy                           string
+	seed                             bool
+}
+
+// loadSettings reads and checks the service's own variables. It connects to
+// nothing, so -check-env and start-up run the same code. log gets the
+// warnings about settings that are accepted but degrade the service.
+func loadSettings(env *weftconfig.Env, c service.Config, log *slog.Logger) settings {
 	authURL := env.String("AUTH_SERVICE_URL", "https://auth-service:3002")
 	chatURL := env.String("CHAT_SERVICE_URL", "https://chat-service:3001")
 	notificationURL := env.String("NOTIFICATION_SERVICE_URL", "https://notification-service:3004")
@@ -85,16 +111,16 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		switch {
 		case env.String("DIGITAL_PAYMENTS_ENABLED", "") == "":
 			digital = oldVal
-			s.Log.Warn("ELECTRONIC_PAYMENTS_ENABLED is deprecated; use DIGITAL_PAYMENTS_ENABLED")
+			log.Warn("ELECTRONIC_PAYMENTS_ENABLED is deprecated; use DIGITAL_PAYMENTS_ENABLED")
 		case oldVal != digital:
 			env.Check(errors.New("config: DIGITAL_PAYMENTS_ENABLED and the deprecated ELECTRONIC_PAYMENTS_ENABLED disagree; remove ELECTRONIC_PAYMENTS_ENABLED"))
 		}
 	}
 	bypass := env.Bool("ALLOW_TEST_PAYMENT_BYPASS", false)
-	env.Check(checkBypass(bypass, s.Config.Dev))
+	env.Check(checkBypass(bypass, c.Dev))
 
 	docKey := env.OptionalSecret("DOCUMENT_ENCRYPTION_KEY")
-	if !s.Config.Dev {
+	if !c.Dev {
 		switch {
 		case docKey == config.DevDocumentEncryptionKey:
 			env.Check(errors.New("config: refusing to start: DOCUMENT_ENCRYPTION_KEY is the published development key; generate a unique key (openssl rand -hex 32) before deploying outside local/test"))
@@ -104,11 +130,11 @@ func setup(s *service.Service, db *gomongo.Database) error {
 			}
 		}
 	} else if err := config.ValidateDocumentEncryptionKey(docKey); err != nil {
-		s.Log.Warn("service photo upload and read will answer 503 photo_storage_unavailable", "reason", err.Error())
+		log.Warn("service photo upload and read will answer 503 photo_storage_unavailable", "reason", err.Error())
 	}
 	photoSecret := env.Secret("PHOTO_SIGNING_SECRET")
 	cfg := &config.Config{
-		AppEnv:                 s.Config.AppEnv,
+		AppEnv:                 c.AppEnv,
 		AllowTestPaymentBypass: bypass,
 		DigitalPaymentsEnabled: digital,
 		AuthServiceURL:         authURL,
@@ -121,14 +147,24 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		GoogleMapsServerKey:    strings.TrimSpace(env.OptionalSecret("GOOGLE_MAPS_SERVER_KEY")),
 	}
 	seed := env.Bool("SEED_DEMO_DATA", false)
-	if seed && !s.Config.Dev {
-		s.Log.Warn("SEED_DEMO_DATA is set outside dev: demo services and courier locations will be seeded")
+	if seed && !c.Dev {
+		log.Warn("SEED_DEMO_DATA is set outside dev: demo services and courier locations will be seeded")
 	}
+	for name, base := range map[string]string{"auth-service": authURL, "chat-service": chatURL, "notification-service": notificationURL} {
+		_, err := svcclient.New(svcclient.Options{Name: name, BaseURL: base})
+		env.Check(err)
+	}
+	return settings{cfg: cfg, internalCallers: internal, reviewerCallers: reviewers, legacy: legacy, seed: seed}
+}
+
+func setup(s *service.Service, db *gomongo.Database) error {
+	st := loadSettings(s.Env, s.Config, s.Log)
+	cfg := st.cfg
 	tokens, err := s.TokenVerifier()
 	if err != nil {
 		return err
 	}
-	if err := env.Err(); err != nil {
+	if err := s.Env.Err(); err != nil {
 		return err
 	}
 	if db == nil {
@@ -136,7 +172,7 @@ func setup(s *service.Service, db *gomongo.Database) error {
 	}
 
 	peers := map[string]*svcclient.Client{}
-	for name, url := range map[string]string{"auth-service": authURL, "chat-service": chatURL, "notification-service": notificationURL} {
+	for name, url := range map[string]string{"auth-service": cfg.AuthServiceURL, "chat-service": cfg.ChatServiceURL, "notification-service": cfg.NotificationServiceURL} {
 		c, err := svcclient.New(svcclient.Options{Name: name, BaseURL: url, TLS: s.ClientTLS})
 		if err != nil {
 			return err
@@ -146,16 +182,16 @@ func setup(s *service.Service, db *gomongo.Database) error {
 
 	ctx, cancel := context.WithTimeout(s.Context(), 15*time.Second)
 	defer cancel()
-	users, err := store.NewMongoDB(ctx, db, seed)
+	users, err := store.NewMongoDB(ctx, db, st.seed)
 	if err != nil {
 		return err
 	}
 
 	u := handlers.NewUserService(handlers.Deps{
 		Store: users, Config: cfg, KV: s.KV, Limits: s.Limits, Tokens: tokens, Audit: s.Audit, Log: s.Log,
-		GatewayIdentity: s.Config.GatewayIdentity, InternalCallers: internal, ReviewerCallers: reviewers,
+		GatewayIdentity: s.Config.GatewayIdentity, InternalCallers: st.internalCallers, ReviewerCallers: st.reviewerCallers,
 		Auth: peers["auth-service"], Chat: peers["chat-service"], Notification: peers["notification-service"],
-		LegacyInternalToken: legacy,
+		LegacyInternalToken: st.legacy,
 	})
 	s.OnShutdown(func(context.Context) error { u.Close(); return nil })
 	u.RegisterRoutes(s)

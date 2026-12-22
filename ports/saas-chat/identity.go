@@ -107,15 +107,17 @@ type authUser struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	IsActive bool   `json:"is_active"`
 }
 
-// lookupUser asks auth-service for a user. A 404 or an empty record means
-// the user does not exist or is not active.
+// lookupUser asks auth-service for an active user. auth-service answers 200
+// with is_active false for a frozen or suspended account, so the field
+// decides; a record without it is refused.
 func (id *Identity) lookupUser(ctx context.Context, userID string) (*authUser, error) {
 	var u authUser
 	err := id.auth.Get(ctx, "/auth/user?id="+url.QueryEscape(userID), &u)
 	switch st := svcclient.StatusOf(err); {
-	case err == nil && u.ID != "":
+	case err == nil && u.ID != "" && u.IsActive:
 		return &u, nil
 	case err == nil, st == http.StatusNotFound, st == http.StatusForbidden:
 		return nil, errUnauthenticated
