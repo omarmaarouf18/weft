@@ -147,7 +147,7 @@ copy_repo "$REPO_COPY"
 gofloor() { awk '/^go [0-9]/ {print $2; exit}' "$1"; }
 kit_floor_before="$(gofloor "$REPO_COPY/kit/go.mod")"
 declare -A floor_before
-for m in kit drivers/redis drivers/mongo drivers/otlp; do floor_before[$m]="$(gofloor "$REPO_COPY/$m/go.mod")"; done
+for m in kit drivers/redis drivers/mongo drivers/otlp drivers/grpc; do floor_before[$m]="$(gofloor "$REPO_COPY/$m/go.mod")"; done
 
 bash "$REPO_COPY/scripts/go-upgrade.sh" apply "$V_APPLY" >/dev/null
 bash "$REPO_COPY/scripts/check-versions.sh" >/dev/null
@@ -155,7 +155,7 @@ bash "$REPO_COPY/scripts/check-versions.sh" >/dev/null
 for m in "${!floor_before[@]}"; do
 	assert_eq "$(gofloor "$REPO_COPY/$m/go.mod")" "${floor_before[$m]}" "$m go directive preserved"
 done
-for m in kit drivers/redis drivers/mongo drivers/otlp services tools/weft examples/orders ports/saas-chat; do
+for m in kit drivers/redis drivers/mongo drivers/otlp drivers/grpc services tools/weft examples/orders ports/saas-chat ports/saas-notification ports/saas-gateway ports/saas-auth ports/saas-user; do
 	assert_eq "$(awk '/^toolchain / {print $2; exit}' "$REPO_COPY/$m/go.mod")" "go$V_APPLY" "$m toolchain updated"
 done
 assert_eq "$(awk '/^toolchain / {print $2; exit}' "$REPO_COPY/go.work")" "go$V_APPLY" "go.work toolchain updated"

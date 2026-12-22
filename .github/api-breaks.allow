@@ -20,3 +20,7 @@ kit | ./httpx.RateLimiter: removed | owner approved before the v1 freeze (API au
 kit | ./ratelimit.NewReviewerRateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): limiter specific to one application, unused here
 kit | ./ratelimit.ReviewerRateLimiter: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): limiter specific to one application, unused here
 kit | package github.com/omarmaarouf18/weft/kit/resilience: removed | owner approved before the v1 freeze (API audit #7/#8/#9, decision card 2026-12-13): moved to kit/internal/resilience; svcclient re-exports ErrResponseTooLarge
+kit | package github.com/omarmaarouf18/weft/kit/grpcx: removed | moved to drivers/grpc/grpcx so the kit links no gRPC; owner approved 2026-12-19 (decision card: move gRPC to a separate driver)
+kit | ./service.(*Service).GRPC: removed | replaced by (*drivers/grpc.Driver).Server; owner approved 2026-12-19 (decision card: move gRPC to a separate driver)
+kit | ./service.(*Service).Dial: removed | replaced by (*drivers/grpc.Driver).Dial; owner approved 2026-12-19 (decision card: move gRPC to a separate driver)
+kit | ./service.(*Service).GRPCAddr: removed | replaced by (*drivers/grpc.Driver).Addr; owner approved 2026-12-19 (decision card: move gRPC to a separate driver)
