@@ -30,6 +30,24 @@ jobs:
     environment:
       name: release
       url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.version }}
+    # The gate below is the one ci.yml runs, so it needs the same databases:
+    # without them the port tests wait for MongoDB until they time out.
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_MONGO_URI: mongodb://localhost:27017
+      TEST_REDIS_URI: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +113,9 @@ jobs:
           TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           set -euo pipefail
+          # release.sh creates annotated tags, and git refuses those without an identity.
+          git config user.name "weft-ci-bot-omar[bot]"
+          git config user.email "6147185+weft-ci-bot-omar[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           bash scripts/release.sh "$VERSION"
 
@@ -110,9 +131,11 @@ jobs:
 
       # GitHub skips push events when more than three tags are pushed at once
       # (a release pushes more), so dispatch the release workflow explicitly.
+      # --ref: without it GitHub runs release.yml and images.yml as they are on
+      # main, which a release candidate does not move, so its image list is old.
       - name: Trigger the release workflow
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
-        run: gh workflow run release.yml -f tag="$VERSION"
+        run: gh workflow run release.yml --ref "$VERSION" -f tag="$VERSION"
