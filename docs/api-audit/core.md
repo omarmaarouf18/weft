@@ -257,6 +257,7 @@ Default decision for this package: **keep**. The rate-limit capability and its t
 | Symbol | Kind | Decision | Reason |
 |---|---|---|---|
 | `MemoryStoreOptions.Now` | field | keep | as the package default |
+| `Policy.FixedWindow` | field | added | Added before `v1.0.0-rc.1`: `RateLimiter` counts per window, failures keep counting until a pause. |
 | `Policy.KeepCount` | field | keep | as the package default |
 | `Policy.Limit` | field | keep | as the package default |
 | `Policy.Lockout` | field | keep | as the package default |

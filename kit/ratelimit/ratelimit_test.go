@@ -35,6 +35,19 @@ func TestMemoryStoreConformance(t *testing.T) {
 	})
 }
 
+// A client at 6 requests per minute never meets a limit of 300 per minute.
+// Before Policy.FixedWindow it was locked at request 301, 50 minutes in.
+func TestRateLimiterNeverLocksASteadyClientBelowTheLimit(t *testing.T) {
+	s, c := memory()
+	rl := ratelimit.NewRateLimiter(s, 300, time.Minute, "api")
+	for i := 1; i <= 1000; i++ {
+		if limited, ttl := rl.CheckAndRecord("ip"); limited {
+			t.Fatalf("request %d limited for %v", i, ttl)
+		}
+		c.Advance(10 * time.Second)
+	}
+}
+
 func TestRateLimiter(t *testing.T) {
 	s, c := memory()
 	rl := ratelimit.NewRateLimiter(s, 2, time.Minute, "api")
