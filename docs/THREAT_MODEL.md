@@ -49,7 +49,7 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 | | Threat | Control | Test |
 |---|---|---|---|
 | E | A compromised service calls internal routes that are not meant for it, or the gateway calls an internal route | each internal route names the services allowed to call it, read from the caller's certificate; the gateway is never one | `kit/service` `TestServiceIdentityFromCertificates`; `kit/auth` `TestServicesOnlyFailsClosedByDefault` |
-| E | The same over gRPC | the same rule in the gRPC interceptors | `kit/grpcx` `TestCallerIdentityFromCertificates` |
+| E | The same over gRPC | the same rule in the gRPC interceptors | `drivers/grpc/grpcx` `TestCallerIdentityFromCertificates` |
 | S | A compromised service mints tokens | only auth holds private keys; every other service has a verify-only key set (`ErrCannotSign`) | `kit/auth/jwt` `TestEd25519IssueAndVerifyWithKeyID` |
 | S | A service client is pointed at another host through a crafted path | `svcclient` refuses absolute URLs as paths | `kit/svcclient` `TestRejectsAbsolutePaths` |
 | D | A peer answers with an endless body | responses are capped (`ErrResponseTooLarge`) | `kit/svcclient` `TestResponseOverTheCapReturnsErrResponseTooLarge` |

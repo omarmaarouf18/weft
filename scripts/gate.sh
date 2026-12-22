@@ -69,17 +69,13 @@ tidy_check() {
 build_vet() {
 	local pkgs=()
 	for m in "${MODULES[@]}"; do pkgs+=("./$m/..."); done
-	go build "${pkgs[@]}" && go vet "${pkgs[@]}" || return 1
-	# The same code without gRPC (-tags nogrpc): the kit must still build, and every service in
-	# the workspace except those that call GRPC or Dial must build too (none does today).
-	go build -tags nogrpc "${pkgs[@]}" && go vet -tags nogrpc "${pkgs[@]}"
+	go build "${pkgs[@]}" && go vet "${pkgs[@]}"
 }
 
 tests() {
 	local pkgs=()
 	for m in "${MODULES[@]}"; do pkgs+=("./$m/..."); done
-	go test -race -count=1 "${pkgs[@]}" || return 1
-	go test -race -count=1 -tags nogrpc ./kit/service/...
+	go test -race -count=1 "${pkgs[@]}"
 }
 
 # The generator must keep producing a service that compiles and passes its

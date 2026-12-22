@@ -14,8 +14,8 @@ Counted the same way on both sides (`wc -l` over `*.go`, tests apart; generated 
 |---|---|---|---|
 | Production Go lines | 7,750 | 7,599 | −2 % |
 | Test lines | 14,527 | 14,335 | (the original's 36 test files are kept and adapted, plus 2 new ones) |
-| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 14.6 MiB | 26.2 MiB; 15.0 MiB with `GOTAGS=nogrpc` (the image build) | |
-| Packages linked | 398 | 484; 368 with `nogrpc` | |
+| Binary, as the Dockerfile builds it (`-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0`) | 14.6 MiB | 14.8 MiB (gRPC and OpenTelemetry are opt-in drivers, not linked) | |
+| Packages linked | 398 | 335 | |
 
 The saving is small on purpose. An auth service is almost all contract: sign-up and sign-in, OTP
 handling, password reset, e-mail change, KYB/KYE review, account suspension, saved addresses, device
@@ -89,7 +89,7 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
 - Documents: mount the same volume. `STORAGE_BASE_DIR` is where the encrypted files are, `STORAGE_BASE_URL`
   the prefix of the signed links (default `/api/v1`, as before).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-auth`
-  (`.github/workflows/images.yml`, built with `nogrpc`).
+  (`.github/workflows/images.yml`).
 - Memory in production: the port's runtime memory has not been measured (no Docker in the session that
   wrote it); run the benchmark (`bench/saas-core`) before pinning a limit.
 - `-check-env` validates the kit's configuration only (the port's own variables are checked at

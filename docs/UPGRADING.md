@@ -13,6 +13,7 @@ Moves **inside** v1 (`v1.2` to `v1.3`) are `go get` plus a rebuild, as the
 |---|---|---|---|
 | Names | `core-framework`, `corectl`, `core-<service>` images | `weft`, `weft`, `weft-<service>` | No |
 | Redis and MongoDB | built into `kit` | driver modules you pass to `service.With` | No |
+| gRPC and tracing | built into `kit` | `drivers/grpc` and `drivers/otlp`, passed to `service.With` | No |
 | Access tokens | HS256 with a shared `JWT_SECRET` | Ed25519; auth signs, others verify public keys | **Yes** |
 | Service identity | `INTERNAL_SERVICE_TOKEN`, `GATEWAY_SECRET` | mutual-TLS certificate names | **Yes** |
 | Redis | any version | 6.2 or later | Before the deploy |
@@ -137,6 +138,10 @@ starts with no Redis, ignores `REDIS_URI`, and outside dev fails closed (see the
 | `ws.Options{Redis: rdb}` | `ws.Options{PubSub: s.PubSub}`; `ws.NewHubContext` returns the subscription error |
 | `ratelimit.NewRateLimiter(rdb, ...)`, `NewAuthRateLimiter` (`NewReviewerRateLimiter` is removed: it was specific to one application) | the same, with `s.Limits` as the first argument |
 | `ratelimit.ErrNoRedisClient` | `ratelimit.ErrNoStore` |
+| `s.GRPC()`, `s.Dial(target)`, `s.GRPCAddr()` | `g := grpc.New()` from `drivers/grpc`, passed to `service.With(g)`; then `g.Server()`, `g.Dial(target)`, `g.Addr()` |
+| `kit/grpcx` | `drivers/grpc/grpcx` (same API) |
+| `-tags nogrpc` | not needed: a service links gRPC only when it uses `drivers/grpc` |
+| `obs.Setup()` | not needed (a no-op); add `drivers/otlp` to trace |
 
 The Redis **key layouts of everything else are unchanged** (`jwt:denylist:`, `jwt:sid:`,
 `jwt:invalidated_before:`, `auth:refresh:`, `bus:<topic>`, `ws:` channels), so existing sessions,

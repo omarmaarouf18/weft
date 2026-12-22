@@ -15,7 +15,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -49,10 +48,31 @@ type LocalStorage struct {
 	ring    *keyring
 }
 
-var canonicalUUIDRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+// isCanonicalUUID reports whether key is a canonical lowercase UUID
+// (8-4-4-4-12 hex digits). Hand-written instead of a regexp: no compiled
+// pattern on the heap at program start, and no regexp package linked in.
+func isCanonicalUUID(key string) bool {
+	if len(key) != 36 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func validateUUIDKey(key string) error {
-	if !canonicalUUIDRegex.MatchString(key) {
+	if !isCanonicalUUID(key) {
 		return fmt.Errorf("storage: invalid key %q: must be a canonical lowercase UUID", key)
 	}
 	return nil

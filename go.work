@@ -3,16 +3,17 @@ go 1.26.0
 toolchain go1.26.12
 
 use (
+	./drivers/grpc
 	./drivers/mongo
 	./drivers/otlp
 	./drivers/redis
 	./examples/orders
 	./kit
 	./ports/saas-auth
-	./ports/saas-user
 	./ports/saas-chat
 	./ports/saas-gateway
 	./ports/saas-notification
+	./ports/saas-user
 	./services
 	./tools/weft
 )
