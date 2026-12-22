@@ -115,6 +115,14 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   marker by marker as before.
 
 ### Added
+- **One process from an idea to support**: [METHODOLOGY.md](docs/METHODOLOGY.md) says what ends each stage, who
+  decides, and how far each package is proven (Tested, Field-tested, Proven; the gate checks the table).
+  [OUTSIDE_TRIAL.md](docs/OUTSIDE_TRIAL.md) is the guide for somebody who tries weft on their own servers, and
+  [SUPPORT.md](docs/SUPPORT.md) is what happens to a problem they report.
+- **`weft trial`** measures a service before and after it moves to weft, records its memory and restarts in
+  production, and writes a report with a verdict per criterion. It writes local files and sends nothing.
+- [Getting started](docs/getting-started.md#8-move-an-existing-service-onto-weft) shows how to move an existing
+  service, with a database weft has no driver for and the certificates it needs.
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
   (`bustest`, `kvtest`, `pubsubtest`, `ratelimittest`). `service.Driver`, `service.With`,
@@ -240,6 +248,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   needs a reachable store, and the first check or sign-in on a new store waits up to one second once.
 
 ### Fixed
+- The docs said `ADMIN_PORT` has no authentication. Outside dev it asks for a client certificate of the internal
+  CA, and always has; OPERATIONS.md now shows how monitoring reaches it.
 - Dependencies updated for reachable vulnerabilities in grpc, OpenTelemetry and `gorilla/websocket`.
 - Revoked tokens became valid again after the revocation store lost its data (for example a Redis
   flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its

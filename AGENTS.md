@@ -26,6 +26,7 @@ shares, with infrastructure plugged in through drivers.
 | `AI_CONTEXT.md` | **First, every session.** Current state and next task |
 | `docs/ARCHITECTURE.md` | Any change that crosses a package or a service |
 | `docs/SECURITY.md` | Any change to auth, TLS, the gateway, secrets, or error handling |
+| `docs/METHODOLOGY.md` | Which stage your work is in, what ends it, who decides; the level of each package |
 | `docs/WORKFLOW.md` | Branches, commits, the gate, reports |
 | `docs/COMPATIBILITY.md` | Any change to something a consumer depends on (exported API, env vars, HTTP, events, tokens, stored data, metrics) |
 | `docs/CI_CD_AND_HOOKS.md` | Changing scripts, hooks, workflows or tool versions |

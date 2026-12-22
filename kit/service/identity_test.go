@@ -143,3 +143,39 @@ func TestServiceIdentityFromCertificates(t *testing.T) {
 		t.Fatal("a certificate from a foreign CA was accepted")
 	}
 }
+
+// Outside dev the admin listener of an internet-facing service is mutual TLS:
+// OPERATIONS.md tells operators to give their monitoring a certificate.
+func TestAdminListenerAsksForACertificateOutsideDev(t *testing.T) {
+	p := newPKI(t)
+	cert, key := p.issue("edge")
+	s, err := New("edge", WithGetenv(envOf(map[string]string{
+		"APP_ENV": "production", "PORT": "0", "ADMIN_PORT": "0",
+		"TLS_CERT_PATH": cert, "TLS_KEY_PATH": key, "TLS_CA_PATH": p.caPath,
+	})), PublicListener(), WithoutBus(), WithRegistry(obs.NewRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Shutdown(context.Background())
+	admin := "https://" + local(s.AdminAddr())
+	for _, path := range []string{"/readyz", "/metrics"} {
+		resp, err := p.client("monitoring").Get(admin + path)
+		if err != nil {
+			t.Fatalf("%s with a certificate of the internal CA: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s with a certificate of the internal CA: %d", path, resp.StatusCode)
+		}
+		roots := x509.NewCertPool()
+		roots.AddCert(p.ca)
+		anon := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+		if resp, err := anon.Get(admin + path); err == nil {
+			_ = resp.Body.Close()
+			t.Fatalf("%s without a certificate: %d, want a refused handshake", path, resp.StatusCode)
+		}
+	}
+}

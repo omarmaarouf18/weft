@@ -173,6 +173,9 @@ weft new service billing                  # elsewhere, after go install: ./billi
 | [Security](docs/SECURITY.md) | Trust boundaries, tokens, fail-closed rules |
 | [Operations](docs/OPERATIONS.md) | Ports, probes, metrics, production checklist |
 | [Compatibility](docs/COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
+| [Methodology](docs/METHODOLOGY.md) | How far each part is proven, and the process from an idea to support |
+| [Outside trial](docs/OUTSIDE_TRIAL.md) | Try weft on your own servers and measure it |
+| [Support](docs/SUPPORT.md) | Report a problem, and what happens to it |
 | [Upgrading from v0.1.0](docs/UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](docs/adr/) | Architecture decision records |
 | [Dependencies](docs/DEPENDENCIES.md) | Direct dependencies, why each, and the pin rules |

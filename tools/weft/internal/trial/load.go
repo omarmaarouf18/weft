@@ -1,12 +1,14 @@
-package main
+package trial
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,6 +36,8 @@ type Result struct {
 	Connected  int            `json:"connected,omitempty"` // sse
 	GoVersion  string         `json:"loadgen_go"`
 	CPUs       int            `json:"loadgen_cpus"`
+	Platform   string         `json:"loadgen_platform,omitempty"`
+	ScenarioID string         `json:"scenario_id,omitempty"` // same id: same load, so comparable
 }
 
 // Latency holds exact percentiles over successful and failed requests alike.
@@ -62,29 +66,51 @@ func percentiles(us []int64) Latency {
 	}
 }
 
-func newClient(insecure bool) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost = 4096, 4096, 0
-	if insecure {
-		// Staging uses a private CA; the flag is explicit so it is never silent.
-		tr.TLSClientConfig = insecureTLS()
+// requestTimeout bounds one request of smoke and run.
+const requestTimeout = 30 * time.Second
+
+// inputs reads what smoke and run share: the fixtures (optional when -url is
+// given), the scenario and the client.
+func inputs(fixtures, scenario string, t *target) (f Fixtures, s Scenario, c *http.Client, err error) {
+	if fixtures != "" {
+		if err = loadJSON(fixtures, &f); err != nil {
+			return
+		}
 	}
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	if t.url != "" {
+		f.BaseURL = t.url
+	}
+	if f.BaseURL == "" {
+		return f, s, nil, errors.New("no address: pass -url, or -fixtures with a base_url")
+	}
+	if scenario == "" {
+		return f, s, nil, errors.New("-scenario is required")
+	}
+	if err = loadJSON(scenario, &s); err != nil {
+		return
+	}
+	if s.Name == "" || s.Name != filepath.Base(s.Name) {
+		return f, s, nil, fmt.Errorf("scenario name %q: it names the result file, so it must be a plain name", s.Name)
+	}
+	if len(s.Requests) == 0 {
+		return f, s, nil, fmt.Errorf("scenario %s has no requests", s.Name)
+	}
+	c, err = t.client(requestTimeout)
+	return
 }
 
-func cmdSmoke(args []string) error {
-	fs := flag.NewFlagSet("smoke", flag.ExitOnError)
-	fx, sc, insecure := fs.String("fixtures", "", "fixtures json"), fs.String("scenario", "", "scenario json"), fs.Bool("insecure", false, "skip TLS verification")
-	_ = fs.Parse(args)
-	var f Fixtures
-	var s Scenario
-	if err := loadJSON(*fx, &f); err != nil {
+func cmdSmoke(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("smoke", flag.ContinueOnError)
+	fx, sc := fs.String("fixtures", "", "fixtures json"), fs.String("scenario", "", "scenario json")
+	var t target
+	t.flags(fs)
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := loadJSON(*sc, &s); err != nil {
+	f, s, c, err := inputs(*fx, *sc, &t)
+	if err != nil {
 		return err
 	}
-	c := newClient(*insecure)
 	bad := 0
 	for i, r := range s.Requests {
 		req, err := f.build(r, uint64(i))
@@ -102,21 +128,25 @@ func cmdSmoke(args []string) error {
 		resp, err := c.Do(req)
 		if err != nil {
 			cancel()
-			fmt.Printf("FAIL %-6s %-50s %v\n", req.Method, shown(r.Path), err)
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = ue.Err // the outer error prints the whole URL, with any token in its query
+			}
+			fmt.Fprintf(out, "FAIL %-6s %-50s %v\n", req.Method, shown(r.Path), err)
 			bad++
 			continue
 		}
 		if s.Kind != "sse" {
 			_, _ = io.Copy(io.Discard, resp.Body)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		cancel()
 		verdict := "ok  "
 		if resp.StatusCode/100 != 2 {
 			verdict = "FAIL"
 			bad++
 		}
-		fmt.Printf("%s %-6s %-50s %d\n", verdict, req.Method, shown(r.Path), resp.StatusCode)
+		fmt.Fprintf(out, "%s %-6s %-50s %d\n", verdict, req.Method, shown(r.Path), resp.StatusCode)
 	}
 	if bad > 0 {
 		return fmt.Errorf("%d of %d requests were not 2xx: fix the scenario or the fixtures before measuring", bad, len(s.Requests))
@@ -133,48 +163,61 @@ func shown(path string) string {
 	return path
 }
 
-func cmdRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+func cmdRun(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fx, sc := fs.String("fixtures", "", "fixtures json"), fs.String("scenario", "", "scenario json")
-	out, label := fs.String("out", ".", "directory for the result json"), fs.String("label", "", "run label, for example baseline or weft")
-	insecure := fs.Bool("insecure", false, "skip TLS verification")
-	_ = fs.Parse(args)
-	var f Fixtures
-	var s Scenario
-	if err := loadJSON(*fx, &f); err != nil {
+	dir, label := fs.String("out", ".", "directory for the result json"), fs.String("label", "", "run label, for example original or weft")
+	repeat := fs.Int("repeat", 1, "times to measure; the report needs at least 3 per side")
+	pause := fs.Duration("pause", 5*time.Second, "rest between repeats")
+	var t target
+	t.flags(fs)
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := loadJSON(*sc, &s); err != nil {
+	f, s, c, err := inputs(*fx, *sc, &t)
+	if err != nil {
 		return err
 	}
 	dur, warm, err := s.duration()
 	if err != nil {
 		return err
 	}
-	if len(s.Requests) == 0 {
-		return fmt.Errorf("scenario %s has no requests", s.Name)
+	if *repeat < 1 {
+		return errors.New("-repeat must be at least 1")
 	}
-	c := newClient(*insecure)
-	var res Result
-	if s.Kind == "sse" {
-		res, err = runSSE(c, &f, &s, dur)
-	} else {
-		res, err = runHTTP(c, &f, &s, dur, warm)
-	}
-	if err != nil {
+	if err := os.MkdirAll(*dir, 0o750); err != nil {
 		return err
 	}
-	res.Scenario, res.Label, res.GoVersion, res.CPUs = s.Name, *label, runtime.Version(), runtime.NumCPU()
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		return err
+	for i := 1; i <= *repeat; i++ {
+		if i > 1 {
+			time.Sleep(*pause)
+		}
+		var res Result
+		if s.Kind == "sse" {
+			res, err = runSSE(c, &f, &s, dur)
+		} else {
+			res, err = runHTTP(c, &f, &s, dur, warm)
+		}
+		if err != nil {
+			return err
+		}
+		res.Scenario, res.Label, res.ScenarioID = s.Name, *label, s.id()
+		res.GoVersion, res.CPUs, res.Platform = runtime.Version(), runtime.NumCPU(), runtime.GOOS+"/"+runtime.GOARCH
+		name := s.Name + ".json"
+		if *repeat > 1 {
+			name = fmt.Sprintf("%s.%d.json", s.Name, i)
+		}
+		b, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(*dir, name)
+		if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s: %d requests, %d ok, %.0f ok/s, p50 %.2f ms, p95 %.2f ms, p99 %.2f ms -> %s\n",
+			s.Name, res.Requests, res.OK, res.Throughput, res.LatencyMS.P50, res.LatencyMS.P95, res.LatencyMS.P99, path)
 	}
-	b, _ := json.MarshalIndent(res, "", "  ")
-	path := filepath.Join(*out, s.Name+".json")
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	fmt.Printf("%s: %d requests, %d ok, %.0f ok/s, p50 %.1f ms, p95 %.1f ms, p99 %.1f ms -> %s\n",
-		s.Name, res.Requests, res.OK, res.Throughput, res.LatencyMS.P50, res.LatencyMS.P95, res.LatencyMS.P99, path)
 	return nil
 }
 
@@ -200,7 +243,7 @@ func runHTTP(c *http.Client, f *Fixtures, s *Scenario, dur, warm time.Duration) 
 			st = "transport_error"
 		} else {
 			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			st = strconv.Itoa(resp.StatusCode)
 		}
 		done := time.Now()
@@ -281,7 +324,7 @@ func runSSE(c *http.Client, f *Fixtures, s *Scenario, dur time.Duration) (Result
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			req, err := f.build(s.Requests[0], uint64(i))
+			req, err := f.build(s.Requests[0], uint64(i)) // #nosec G115 -- a loop index, never negative
 			if err != nil {
 				return
 			}
@@ -302,7 +345,7 @@ func runSSE(c *http.Client, f *Fixtures, s *Scenario, dur time.Duration) (Result
 			}
 			mu.Unlock()
 			_, _ = io.Copy(io.Discard, resp.Body) // held until ctx ends
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}(i)
 		time.Sleep(2 * time.Millisecond) // ramp, so the handshake numbers are not a thundering herd
 	}

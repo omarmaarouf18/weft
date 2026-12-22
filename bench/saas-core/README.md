@@ -4,14 +4,15 @@ Measures the original saas-core services and their weft rewrite under the same t
 machine and under the same limits, so the two can be compared with numbers. It is the tool behind
 issue #39 (baseline) and #40 (saas-chat soak) for the whole saas-core rewrite.
 
-It is **not** part of the Go workspace and not part of the gate: it is a standalone module
-(`loadgen/`, standard library only) plus shell and Python scripts.
+The load generator is `weft trial` (`tools/weft/internal/trial`, standard library only), the same tool an outside
+trial uses ([docs/OUTSIDE_TRIAL.md](../../docs/OUTSIDE_TRIAL.md)). The rest is shell and Python scripts, which are not
+part of the gate.
 
 ## What it measures
 
 | Number | How |
 |---|---|
-| Latency p50, p90, p95, p99, p99.9, max; throughput; errors by status | `loadgen`, open loop (fixed rate, timed from when the request was due) and closed loop (saturation) |
+| Latency p50, p90, p95, p99, p99.9, max; throughput; errors by status | `weft trial run`, open loop (fixed rate, timed from when the request was due) and closed loop (saturation) |
 | Memory and CPU per container, per scenario | `sampler.py` polls `docker stats`; `summarize.py` assigns samples to scenario windows |
 | Memory and CPU per idle SSE connection | the `sse-idle` scenario holds 80 notification streams |
 | Start-up time | `startup.py`: `docker restart` until the first 2xx for a route that needs that service |
@@ -27,7 +28,7 @@ It is **not** part of the Go workspace and not part of the gate: it is a standal
    p95 is the one reported.
 4. 429 answers count as errors. If the edge rate limiter dominates a scenario, lower its rate or raise the
    limit for **both** runs; never for one.
-5. Every scenario request is checked once with `loadgen smoke` before anything is measured, so a wrong path
+5. Every scenario request is checked once with `weft trial smoke` before anything is measured, so a wrong path
    fails the run instead of producing a fast column of 404s.
 
 ## Running it
@@ -80,7 +81,7 @@ commit it).
 
 ## Status
 
-Verified here: `loadgen` (unit tests with `-race`, a run against a stub server, compare), `summarize.py`,
+Verified here: the load generator (unit tests with `-race`, a run against a stub server, compare), `summarize.py`,
 `static.sh`, and that the seed overlay compiles against saas-core's e2e package. **Not run yet:**
 `run.sh` end to end against the staging stack (it needs Docker); the first run on a machine with Docker
 starts with `SMOKE_ONLY=1`, and the scenario paths are checked against the real routes then.

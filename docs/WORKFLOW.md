@@ -1,5 +1,8 @@
 # Workflow
 
+The mechanics of building and releasing. The whole process these steps belong to, with what ends each stage
+and who decides, is [METHODOLOGY.md](METHODOLOGY.md).
+
 ## Branches
 
 | Branch | Who moves it | How |
@@ -247,7 +250,8 @@ is named in the decision.
 unexplained, or the project had to change its own code to take the candidate. Say which, fix it, and
 cut the next candidate.
 
-**Before the go:** the production run of `ports/saas-chat` on the candidate is recorded (#40), the
+**Before the go:** one [outside trial](OUTSIDE_TRIAL.md) of the candidate has passed (proposed with
+[METHODOLOGY.md](METHODOLOGY.md), stage 7), the levels in its table are updated from the evidence, the production run of `ports/saas-chat` on the candidate is recorded (#40), the
 owner has decided on an external security review (#47), and every open `P1` is listed with a decision
 to ship or defer it.
 

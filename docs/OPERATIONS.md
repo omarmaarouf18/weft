@@ -6,15 +6,26 @@
 |---|---|
 | `PORT` (8080) | HTTP API, plus `/healthz`; `/readyz` and `/metrics` too, except on the gateway |
 | `GRPC_PORT` (9090) | gRPC, only when the service registers gRPC services |
-| `ADMIN_PORT` (9100) | gateway only: `/healthz`, `/readyz`, `/metrics`. **No authentication**: keep it internal and restrict who can reach it ([below](#admin_port-and-the-network)) |
+| `ADMIN_PORT` (9100) | the gateway and any other `PublicListener` service: `/healthz`, `/readyz`, `/metrics`. Mutual TLS outside dev, any certificate of the internal CA; keep it internal ([below](#admin_port-and-the-network)) |
 
 ### `ADMIN_PORT` and the network
 
-`ADMIN_PORT` is not protected by weft. The gateway keeps `/readyz` and `/metrics` off its public
-listener, but anyone who can open a connection to port 9100 can read them: service and route names, error
-and request counts, and whether each backend is up. It serves no write operation. Every other service
-serves `/readyz` and `/metrics` on its own `PORT`, which is mutual TLS outside dev, so only the gateway
-has this exposure.
+Outside dev `ADMIN_PORT` is served with the service's own certificate (`TLS_CERT_PATH`) and asks for a
+client certificate from the internal CA, as every internal listener does. It accepts **any** certificate of
+that CA, not only your monitoring's, and it shows service and route names, error and request counts, and
+whether each backend is up. It serves no write operation. In dev without TLS files it is plain HTTP. Every
+service that is not a `PublicListener` serves `/readyz` and `/metrics` on its own `PORT`, under the same rule.
+
+So Prometheus needs a certificate of its own (`tls_config` with `ca_file`, `cert_file`, `key_file`, and
+`server_name` set to the service's name), and by hand:
+
+```sh
+curl --cacert ca.crt --cert monitoring.crt --key monitoring.key \
+  --resolve gateway:9100:127.0.0.1 https://gateway:9100/readyz
+```
+
+A Kubernetes `httpGet` probe cannot present a certificate: point it at `/healthz` on the public `PORT`,
+which also fails during shutdown.
 
 Do not publish the port outside the cluster (no Service of type LoadBalancer or NodePort and no ingress
 route for it; in compose, no `ports:` entry for 9100) and admit only your monitoring system. A Kubernetes
@@ -145,7 +156,7 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
   out and the log shows "revocation store has no generation marker"
   ([SECURITY.md](SECURITY.md#revocation-store))
 - [ ] Gateway behind a TLS terminator (set `TRUSTED_PROXIES`) or with `PUBLIC_TLS_*`; `ADMIN_PORT` internal
-  and reachable only from monitoring: it has no authentication ([above](#admin_port-and-the-network))
+  and reachable only from monitoring: any certificate of the internal CA can read it ([above](#admin_port-and-the-network))
 - [ ] The gateway's rate limit is per client address only: if users share addresses, raise
   `RATE_LIMIT_PER_MIN`, and put per-route or per-user limits at the edge or in the service
   ([gateway.md, G8](gateway.md))

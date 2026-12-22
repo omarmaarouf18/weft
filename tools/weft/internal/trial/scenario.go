@@ -1,6 +1,8 @@
-package main
+package trial
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +11,7 @@ import (
 	"time"
 )
 
-// Fixtures is what the seeding step produces: where the stack is, who may call it, and the ids the
+// Fixtures is what a seeding step (or a person) writes: where the stack is, who may call it, and the ids the
 // scenarios refer to.
 type Fixtures struct {
 	BaseURL string              `json:"base_url"`
@@ -50,12 +52,25 @@ func (s *Scenario) duration() (d, warm time.Duration, err error) {
 	return d, warm, nil
 }
 
+// id identifies the load: two results are comparable only when it is equal.
+func (s *Scenario) id() string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "" // a struct of strings and numbers always marshals
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
+
 func loadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- the file the user names
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, v)
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
 }
 
 func (f *Fixtures) expand(s string) string {
@@ -102,15 +117,20 @@ func (f *Fixtures) build(r Request, n uint64) (*http.Request, error) {
 	return req, nil
 }
 
+// share is the request's part of the mix; a weight below 1 counts as 1.
+func (r Request) share() uint64 {
+	return uint64(max(r.Weight, 1)) // #nosec G115 -- at least 1
+}
+
 // pick returns the request for sequence number n, honouring weights.
 func pick(reqs []Request, n uint64) Request {
-	total := 0
+	var total uint64
 	for _, r := range reqs {
-		total += max(r.Weight, 1)
+		total += r.share()
 	}
-	i := int(n % uint64(total))
+	i := n % total
 	for _, r := range reqs {
-		w := max(r.Weight, 1)
+		w := r.share()
 		if i < w {
 			return r
 		}
