@@ -16,9 +16,13 @@ import (
 // one instance for SubscribeSkipOwn.
 type PubSub struct {
 	rdb *goredis.Client
+	own *ownSubs // behind a pointer so PubSub stays comparable
+}
 
+// ownSubs holds the active SubscribeSkipOwn subscriptions of one PubSub.
+type ownSubs struct {
 	mu   sync.RWMutex
-	skip map[*subscription]struct{} // active SubscribeSkipOwn subscriptions
+	skip map[*subscription]struct{}
 }
 
 // ownTTL bounds how long a message published here waits for its echo on a
@@ -29,7 +33,7 @@ const ownTTL = time.Minute
 
 // NewPubSub returns a pubsub.PubSub over rdb.
 func NewPubSub(rdb *goredis.Client) *PubSub {
-	return &PubSub{rdb: rdb, skip: map[*subscription]struct{}{}}
+	return &PubSub{rdb: rdb, own: &ownSubs{skip: map[*subscription]struct{}{}}}
 }
 
 var _ pubsub.OwnSkipper = (*PubSub)(nil)
@@ -43,15 +47,15 @@ func (p *PubSub) Publish(ctx context.Context, channel string, msg []byte) error 
 	// Expect the echo before sending, so it cannot arrive first.
 	key := ownKey(channel, msg)
 	var expecting []*subscription
-	p.mu.RLock()
-	for s := range p.skip {
+	p.own.mu.RLock()
+	for s := range p.own.skip {
 		// Redis delivers one copy per matching channel and pattern.
 		if n := s.matches(channel); n > 0 {
 			s.expect(key, n)
 			expecting = append(expecting, s)
 		}
 	}
-	p.mu.RUnlock()
+	p.own.mu.RUnlock()
 	err := p.rdb.Publish(ctx, channel, msg).Err()
 	if err != nil {
 		// Most likely not sent; if it was, the echo is delivered once.
@@ -91,7 +95,7 @@ func (p *PubSub) subscribe(ctx context.Context, h pubsub.Handler, channels []str
 	if skipOwn {
 		// Registered before subscribing: a Publish racing with Subscribe
 		// is expected rather than echoed back.
-		s.owner, s.pending = p, map[string][]time.Time{}
+		s.owner, s.pending = p.own, map[string][]time.Time{}
 		seen := map[string]bool{}
 		for _, c := range channels {
 			if !seen[c] {
@@ -99,9 +103,9 @@ func (p *PubSub) subscribe(ctx context.Context, h pubsub.Handler, channels []str
 				s.patterns = append(s.patterns, c)
 			}
 		}
-		p.mu.Lock()
-		p.skip[s] = struct{}{}
-		p.mu.Unlock()
+		p.own.mu.Lock()
+		p.own.skip[s] = struct{}{}
+		p.own.mu.Unlock()
 	}
 	ps, err := p.open(ctx, channels)
 	if err != nil {
@@ -181,7 +185,7 @@ type subscription struct {
 	once   sync.Once
 
 	// SubscribeSkipOwn only (owner != nil).
-	owner    *PubSub
+	owner    *ownSubs
 	patterns []string // distinct
 	mu       sync.Mutex
 	pending  map[string][]time.Time // own copies whose echo has not arrived, by ownKey

@@ -12,7 +12,14 @@ import (
 func TestMemoryConformance(t *testing.T) {
 	pubsubtest.Run(t, func(t *testing.T) (pubsub.PubSub, pubsub.PubSub) {
 		m := pubsub.NewMemory(pubsub.MemoryOptions{})
-		return m, m.NewInstance() // one process: both instances share the broker
+		return m, m // one process: both "instances" share the broker
+	})
+}
+
+func TestMemorySkipOwnConformance(t *testing.T) {
+	pubsubtest.RunSkipOwn(t, func(t *testing.T) (pubsub.PubSub, pubsub.PubSub) {
+		m := pubsub.NewMemory(pubsub.MemoryOptions{})
+		return m, m.NewInstance() // two instances on one broker
 	})
 }
 

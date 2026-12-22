@@ -1,8 +1,7 @@
 // Package pubsubtest is the conformance suite every pubsub.PubSub
 // implementation must pass. NewPair returns two handles on the same
-// broker, standing for two instances of a service. The SubscribeSkipOwn
-// cases run when the implementation is a pubsub.OwnSkipper; they need the
-// two handles to be distinct instances.
+// broker, standing for two instances of a service. Implementations of
+// pubsub.OwnSkipper also run RunSkipOwn.
 package pubsubtest
 
 import (
@@ -124,23 +123,25 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 			t.Fatalf("Subscribe() = %v, want pubsub.ErrNoChannels", err)
 		}
 	})
-
-	skipOwn(t, newPair)
 }
 
-// skipOwn checks pubsub.SubscribeSkipOwn.
-func skipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
+// RunSkipOwn checks pubsub.SubscribeSkipOwn, for implementations of
+// pubsub.OwnSkipper. Unlike Run, newPair must return two distinct
+// instances on the same, otherwise empty, broker: messages a publishes are
+// a's own and b's are not. It fails when a is not a pubsub.OwnSkipper.
+func RunSkipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
+	t.Helper()
 	ctx := context.Background()
 	pair := func(t *testing.T) (a, b pubsub.PubSub) {
 		t.Helper()
 		a, b = newPair(t)
 		if _, ok := a.(pubsub.OwnSkipper); !ok {
-			t.Skipf("%T does not implement pubsub.OwnSkipper", a)
+			t.Fatalf("%T does not implement pubsub.OwnSkipper", a)
 		}
 		return a, b
 	}
 
-	t.Run("skip own: other instances still delivered, plain subscribers unchanged", func(t *testing.T) {
+	t.Run("other instances still delivered, plain subscribers unchanged", func(t *testing.T) {
 		a, b := pair(t)
 		skip, plainA, plainB := &recorder{}, &recorder{}, &recorder{}
 		closeAll(t, mustSkipOwn(t, a, skip.h, "n"), mustSub(t, a, plainA.h, "n"), mustSub(t, b, plainB.h, "n"))
@@ -155,7 +156,7 @@ func skipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 		}
 	})
 
-	t.Run("skip own: every own message is skipped", func(t *testing.T) {
+	t.Run("every own message is skipped", func(t *testing.T) {
 		a, b := pair(t)
 		skip := &recorder{}
 		closeAll(t, mustSkipOwn(t, a, skip.h, "n"))
@@ -171,7 +172,7 @@ func skipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 		}
 	})
 
-	t.Run("skip own: an identical message from another instance arrives once", func(t *testing.T) {
+	t.Run("an identical message from another instance arrives once", func(t *testing.T) {
 		a, b := pair(t)
 		skip := &recorder{}
 		closeAll(t, mustSkipOwn(t, a, skip.h, "n"))
@@ -184,7 +185,7 @@ func skipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 		}
 	})
 
-	t.Run("skip own: prefix patterns and overlapping channels", func(t *testing.T) {
+	t.Run("prefix patterns and overlapping channels", func(t *testing.T) {
 		a, b := pair(t)
 		skip := &recorder{}
 		closeAll(t, mustSkipOwn(t, a, skip.h, "ws:*", "ws:1", "ws:1"))
@@ -200,7 +201,7 @@ func skipOwn(t *testing.T, newPair func(t *testing.T) (a, b pubsub.PubSub)) {
 		}
 	})
 
-	t.Run("skip own: close and cancel stop delivery", func(t *testing.T) {
+	t.Run("close and cancel stop delivery", func(t *testing.T) {
 		a, b := pair(t)
 		r := &recorder{}
 		sub := mustSkipOwn(t, a, r.h, "c")

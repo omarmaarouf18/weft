@@ -3,6 +3,14 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
+## Unreleased
+
+### Added
+- `kit/pubsub`: `SubscribeSkipOwn` and the optional `OwnSkipper` interface leave out this instance's
+  own messages without changing the payload (#131). `Memory.NewInstance` stands for another instance
+  on the same in-process broker. `pubsubtest.RunSkipOwn` is its conformance suite.
+- `drivers/redis`: `PubSub` implements `pubsub.OwnSkipper`.
+
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
@@ -199,14 +207,6 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `make outage-test` and tests that kill Redis, MongoDB and the token issuer under running components
   and check that they deny and recover.
 - An API compatibility check on every pull request (`scripts/api-check.sh`, the `API compatibility` job, `make api-check`): `apidiff` compares the exported Go API of `kit` and each driver with the pull request's base and fails on a breaking change. An intended break is listed, with a reason, in `.github/api-breaks.allow` ([COMPATIBILITY.md](docs/COMPATIBILITY.md), section 7).
-
-### kit
-- `pubsub`: `SubscribeSkipOwn` and the optional `OwnSkipper` interface leave out this instance's own
-  messages without changing the payload (#131). `Memory.NewInstance` stands for another instance on
-  the same in-process broker. `pubsubtest` checks it for implementations that provide it.
-
-### drivers/redis
-- `PubSub` implements `pubsub.OwnSkipper`.
 
 ## v0.1.0
 

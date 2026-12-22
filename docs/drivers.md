@@ -20,7 +20,7 @@ A service that delivers a message locally and then publishes it for the other in
 with `pubsub.SubscribeSkipOwn(ctx, s.PubSub, h, channels...)`: messages published through the same
 `PubSub` value are left out, nothing is added to the payload, so older instances and other
 languages on the same channels keep working. It is an optional method (`pubsub.OwnSkipper`);
-`pubsub.NewMemory` and the Redis driver implement it, and `pubsubtest` checks it when present.
+`pubsub.NewMemory` and the Redis driver implement it, and `pubsubtest.RunSkipOwn` checks it.
 
 Each capability ships an **in-memory implementation in the core** (`bus.NewMemory`, `kv.NewMemory`,
 `pubsub.NewMemory`, `ratelimit.NewMemoryStore`). They have the same semantics within one process and
