@@ -3,14 +3,6 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
-## Unreleased
-
-### Added
-- `config`: `Env.Blob` and `Env.OptionalBlob` read a secret that is not a shared password (a
-  service-account JSON, an FCM or APNs key) without the strength rule, and `Env.Redact` strips every
-  value read through `Secret`, `OptionalSecret`, `Blob` or `OptionalBlob` from text before it is
-  logged (#135).
-
 ## v1.0.0
 
 Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
@@ -91,9 +83,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `ratelimit.ReviewerRateLimiter` and `ratelimit.NewReviewerRateLimiter` are removed: a limiter
   specific to one application's reviewer console. `ratelimit.NewAuthRateLimiter` (failures lock for
   up to 5 minutes) is the general one.
-- `kit/resilience` is now `kit/internal/resilience`: only `svcclient` used it, and it exposed
-  `gobreaker` types. `svcclient` keeps retries, circuit breaking and response caps, and re-exports
-  the error of the cap as `svcclient.ErrResponseTooLarge` (new, was `resilience.ErrResponseTooLarge`).
+- `kit/resilience` has a new, smaller API without `gobreaker` types and is **Experimental**: each `Client`
+  or `RoundTripper` owns its circuit breaker and reports it with `Stats()`; there is no package-level
+  registry. `svcclient` keeps retries, circuit breaking and response caps, and re-exports the error of
+  the cap as `svcclient.ErrResponseTooLarge`.
 - Every remaining exported symbol of the core, auth, HTTP and remaining packages has a recorded
   decision in [docs/api-audit](docs/api-audit/core.md).
 
@@ -170,6 +163,33 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - `httpx.DecodeJSON` / `httpx.DecodeJSONLimit` decode one JSON value from a request body with a size
   cap (1 MiB by default), reject trailing data, and answer 400 `invalid_json` or 413 `body_too_large`
   (new `httpx.ErrCodeBodyTooLarge`) through `WriteSafeError`.
+- `config`: `Env.Blob` and `Env.OptionalBlob` read a secret that is not a shared password (a
+  service-account JSON, an FCM or APNs key) without the strength rule, and `Env.Redact` strips every
+  value read through `Secret`, `OptionalSecret`, `Blob` or `OptionalBlob` from text before it is
+  logged (#135).
+- `ports/saas-gateway`, `ports/saas-auth`, `ports/saas-user` and `ports/saas-notification`: saas-core's
+  other services on weft, each with an image `ghcr.io/omarmaarouf18/weft-saas-<service>` and a port report
+  in [docs/ports](docs/ports). `bench/saas-core` runs the same traffic against the original services
+  and the ports and compares them (#39).
+- `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
+  `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
+  `service.WithConfigCheck` (a service's own settings are checked at start-up and by `-check-env`)
+  (#140, #141, #142).
+- `ratelimit.RateLimiter.Decide` answers `Allow`, `Limited` or `Unavailable`, and `httpx.RateLimit` /
+  `httpx.WriteDecision` turn that into 429 `rate_limited` or 503, both with `Retry-After` (#133). A nil
+  limiter passed to `httpx.RateLimit` turns limiting off.
+- `ratelimit.NewLockout(store, prefix, Policy)` with `Locked`, `RecordFailure` and `Reset` locks a key
+  after failures under any `Policy`, per client or as one global ceiling over all clients. It fails
+  closed like the other limiters. `Window` restarts on each failure, and a global ceiling lets anyone
+  lock everybody out (#145).
+- `pubsub.SubscribeSkipOwn` and the optional `pubsub.OwnSkipper` interface leave out this instance's own
+  messages without changing the payload; `pubsub.Memory` and the Redis driver implement it.
+  `Memory.NewInstance` stands for another instance on the same in-process broker, and
+  `pubsubtest.RunSkipOwn` is the opt-in suite (#131).
+- `testutil`: the fakes every port rewrote. `FaultKV` is an in-memory `kv.Store` that fails per operation
+  and key, `Limits` is a `ratelimit.Store` with `Flush` and `Calls`, `Tokens.Claims` and
+  `Tokens.IssueClaims` sign any claims, and `PeerState(name)` plays a verified peer certificate. A test
+  keeps `testutil` out of production code (#150).
 
 ### Changed
 - gRPC is a driver. `drivers/grpc` (its own module) holds the server and client (`kit/grpcx` moved to
@@ -185,6 +205,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   1.9 MiB smaller and does 34 fewer allocations per request, but creates no spans and does not
   forward `traceparent`. gRPC builds keep their OpenTelemetry interceptors.
 - Dependencies are kept on their latest releases; go-redis is back on v9.24.1 (no pin).
+- The gateway's `TRUSTED_PROXIES` accepts CIDR ranges (`10.0.0.0/8`) next to single addresses, and an entry
+  that is neither stops the gateway at start-up instead of silently trusting nobody (#144).
 - `drivers/redis` sizes connection buffers for the kit's small commands: 4 KiB read and write per
   pooled connection and 16 KiB per pipeline connection, instead of go-redis's 32 KiB and 128 KiB. With
   40 connections busy this holds about 1 MiB of heap instead of 3.2 MiB. A Redis URI that sets the
@@ -213,6 +235,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
   files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
   listener; `TLS_*` files (outbound only) never do.
+- `svcclient`: a negative `MaxRetries` now means no retries (one attempt); before, GET and HEAD returned a
+  nil response with a nil error. The retry loop always makes at least one attempt (#148).
 
 ### Build, release and tooling
 
