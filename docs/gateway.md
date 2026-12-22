@@ -61,7 +61,8 @@ response. Method, query string, body, and every other header not named in G5 and
 `Authorization` and `Cookie`) pass through unchanged.
 
 **G8. Rate limit.** Each client address (G6) gets `RATE_LIMIT_PER_MIN` requests per minute, counted in
-the shared store, so the limit holds across gateway instances. Only requests that matched a route are
+the shared store, so the limit holds across gateway instances. The minute starts at the address's first
+request, so a client that stays below the limit is never refused. Only requests that matched a route are
 counted. The next request answers `429` with `Retry-After` in seconds and
 `{"error":"too many requests","code":"rate_limited"}`, and never reaches the upstream. When the store
 cannot be reached, or no driver provides one outside dev, every request answers `429` too (fail

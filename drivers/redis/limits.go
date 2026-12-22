@@ -18,14 +18,15 @@ type Limits struct{ rdb *goredis.Client }
 func NewLimits(rdb *goredis.Client) *Limits { return &Limits{rdb: rdb} }
 
 // eventScript applies a ratelimit.Policy (see Policy.LockoutFor).
-// KEYS: count, lockout. ARGV: gate, limit, window ms, lockout ms, max ms, keep.
+// KEYS: count, lockout. ARGV: gate, limit, window ms, lockout ms, max ms, keep,
+// fixed window.
 var eventScript = goredis.NewScript(`
 if ARGV[1] == '1' then
   local pttl = redis.call('PTTL', KEYS[2])
   if pttl > 0 then return {1, pttl} end
 end
 local count = redis.call('INCR', KEYS[1])
-redis.call('PEXPIRE', KEYS[1], ARGV[3])
+if count == 1 or ARGV[7] ~= '1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
 local limit = tonumber(ARGV[2])
 if count > limit then
   local d = tonumber(ARGV[4])
@@ -49,15 +50,18 @@ func keys(key string) []string {
 }
 
 func (l *Limits) event(ctx context.Context, key string, p ratelimit.Policy, gate bool) (ratelimit.Result, error) {
-	g, keep := "0", "0"
+	g, keep, fixed := "0", "0", "0"
 	if gate {
 		g = "1"
 	}
 	if p.KeepCount {
 		keep = "1"
 	}
+	if p.FixedWindow {
+		fixed = "1"
+	}
 	res, err := eventScript.Run(ctx, l.rdb, keys(key), g, p.Limit,
-		p.Window.Milliseconds(), p.Lockout.Milliseconds(), p.MaxLockout.Milliseconds(), keep).Int64Slice()
+		p.Window.Milliseconds(), p.Lockout.Milliseconds(), p.MaxLockout.Milliseconds(), keep, fixed).Int64Slice()
 	if err != nil {
 		return ratelimit.Result{}, err
 	}

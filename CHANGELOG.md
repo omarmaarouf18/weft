@@ -171,7 +171,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   other services on weft, each with an image `ghcr.io/omarmaarouf18/weft-saas-<service>` and a port report
   in [docs/ports](docs/ports). With the optional `LEGACY_INTERNAL_TOKEN`, `ports/saas-notification`
   can call the original auth-service while that one is not ported yet. `bench/saas-core` runs the same traffic against the original services
-  and the ports and compares them (#39).
+  and the ports and compares them (#39). `ports/saas-auth`
+  and `ports/saas-user` must run as the original images' user (`user: "100:101"` in compose) to write
+  to existing storage volumes.
 - `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
   `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
   `service.WithConfigCheck` (a service's own settings are checked at start-up and by `-check-env`)
@@ -180,6 +182,11 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   `httpx.WriteDecision` turn that into 429 `rate_limited` or 503, both with `Retry-After` (#133). A nil
   limiter passed to `httpx.RateLimit` fails closed with 503; leave the middleware out to run without
   a limit.
+- `ratelimit.Policy.FixedWindow` ends a count `Window` after its first event; `NewRateLimiter` sets it.
+  Before, every request kept the count alive, so a steady client far below the limit was locked in the
+  end (at 300 per minute, 6 requests per minute locked at request 301). `Lockout`, `AuthRateLimiter`
+  and policies that leave it unset still count failures until `Window` passes without one. A
+  `ratelimit.Store` outside this repository must honour the field; `ratelimittest` checks it.
 - `ratelimit.NewLockout(store, prefix, Policy)` with `Locked`, `RecordFailure` and `Reset` locks a key
   after failures under any `Policy`, per client or as one global ceiling over all clients. It fails
   closed like the other limiters. `Window` restarts on each failure, and a global ceiling lets anyone
