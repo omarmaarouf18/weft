@@ -33,6 +33,10 @@ services:
       # are identified by their mTLS certificates instead.
       JWT_SECRET: ""
       INTERNAL_SERVICE_TOKEN: ""
+      # Migration shim, needed only while auth-service is still the original
+      # service: it recognises its internal callers by X-Internal-Token (and,
+      # by certificate, only chat-service). Remove it once auth runs on weft.
+      LEGACY_INTERNAL_TOKEN: ${INTERNAL_SERVICE_TOKEN}
       # saas-core's gateway certificate is named api-gateway, not the kit's
       # default "gateway". ServicesOnly refuses it on every internal and admin
       # route whatever the allow list says.

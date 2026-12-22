@@ -70,9 +70,14 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
   `JWT_PUBLIC_KEYS`. `JWT_SECRET`, `INTERNAL_SERVICE_TOKEN` and a non-EdDSA `JWT_ALGORITHM` stop the
   port at startup, so blank them for it.
 - Certificates: set `GATEWAY_IDENTITY=api-gateway`. The port's own calls to auth-service use the
-  `notification-service` certificate and no internal token, so auth-service must accept that
-  certificate on `/auth/user`, `/auth/reviewer/verify`, `/auth/internal/audience-lookup` and
-  `/auth/internal/device-token/unregister`. The callers above must reach notification with their own
+  `notification-service` certificate. The original auth-service does not know that certificate: it
+  recognises its internal callers by `X-Internal-Token` (the chat-service certificate is the only
+  one it accepts), so while auth-service is still the original, set `LEGACY_INTERNAL_TOKEN` to its
+  `INTERNAL_SERVICE_TOKEN` and the port sends it on every call to auth-service (`/auth/user`,
+  `/auth/reviewer/verify`, `/auth/internal/audience-lookup`,
+  `/auth/internal/device-token/unregister`). Without it every stream and history call answers
+  403/401 because auth-service takes the user lookup for an end-user call. Unset it once
+  auth-service runs on weft (#143). The callers above must reach notification with their own
   certificates (they already do over mTLS).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-notification`
   (`.github/workflows/images.yml`).

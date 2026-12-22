@@ -36,6 +36,8 @@ type fakeAuth struct {
 	audience   []string
 	down       atomic.Bool
 	unregister []string
+	// internalTokens is the X-Internal-Token of each call, "" when absent.
+	internalTokens []string
 }
 
 func (f *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +47,7 @@ func (f *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.internalTokens = append(f.internalTokens, r.Header.Get("X-Internal-Token"))
 	switch r.URL.Path {
 	case "/auth/user":
 		id := r.URL.Query().Get("id")
@@ -94,7 +97,10 @@ type env struct {
 	authTS *httptest.Server
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with extra environment variables.
+func newEnvWith(t *testing.T, extra map[string]string) *env {
 	t.Helper()
 	fa := &fakeAuth{users: map[string]authUser{}, devices: map[string][]map[string]string{}}
 	authTS := httptest.NewServer(fa)
@@ -104,6 +110,9 @@ func newEnv(t *testing.T) *env {
 	vars := map[string]string{
 		"APP_ENV": "test", "JWT_PUBLIC_KEYS": sk.Public()[0].String(), "AUTH_SERVICE_URL": authTS.URL,
 		"ALLOWED_ORIGIN": "https://app.example.com",
+	}
+	for k, v := range extra {
+		vars[k] = v
 	}
 	s, err := service.New("notification-service", service.WithGetenv(func(k string) string { return vars[k] }), service.WithRegistry(obs.NewRegistry()))
 	if err != nil {
@@ -791,5 +800,43 @@ func TestCallerCertificates(t *testing.T) {
 func TestCleanRemovesLineBreaks(t *testing.T) {
 	if got := clean("a\r\nb\nc"); got != "abc" {
 		t.Errorf("clean = %q", got)
+	}
+}
+
+// While auth-service is still the original service it only trusts internal
+// callers that present X-Internal-Token: with LEGACY_INTERNAL_TOKEN set every
+// call to it carries the token, and without it none does.
+func TestLegacyInternalTokenIsSentToAuthService(t *testing.T) {
+	const token = "legacy-internal-token-for-the-test-0123456789abcdef"
+	seen := func(e *env) []string {
+		e.auth.mu.Lock()
+		defer e.auth.mu.Unlock()
+		return append([]string(nil), e.auth.internalTokens...)
+	}
+
+	with := newEnvWith(t, map[string]string{"LEGACY_INTERNAL_TOKEN": token})
+	tok := with.addUser("u1", "t1", "user")
+	if code, _ := with.do("GET", "/notifications/history", nil, bearer(tok)...); code != 200 {
+		t.Fatalf("history with the shim: %d", code)
+	}
+	calls := seen(with)
+	if len(calls) == 0 {
+		t.Fatal("auth-service was never called")
+	}
+	for _, got := range calls {
+		if got != token {
+			t.Fatalf("a call to auth-service carried X-Internal-Token %q, want the configured token", got)
+		}
+	}
+
+	without := newEnv(t)
+	tok = without.addUser("u1", "t1", "user")
+	if code, _ := without.do("GET", "/notifications/history", nil, bearer(tok)...); code != 200 {
+		t.Fatalf("history without the shim: %d", code)
+	}
+	for _, got := range seen(without) {
+		if got != "" {
+			t.Fatalf("no shim configured but X-Internal-Token %q was sent", got)
+		}
 	}
 }
