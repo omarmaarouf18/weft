@@ -140,3 +140,25 @@ func TestWatchRefusesToStartOnAWrongReadinessURL(t *testing.T) {
 		t.Fatal("the failed start must not leave a sample behind")
 	}
 }
+
+func TestReadWatchChecksValues(t *testing.T) {
+	for values, ok := range map[string]bool{
+		"1700000000,1024,7,3,1": true,
+		"1700000000,1024,7,3,0": true,
+		",,,,":                  true,
+		"1700000000,1024,7,3,2": false,
+		// 1<<32 is 0 when cut to 32 bits.
+		"1700000000,1024,7,3,4294967296": false,
+		"1700000000,-1024,7,3,1":         false,
+		"1700000000,many,7,3,1":          false,
+	} {
+		path := filepath.Join(t.TempDir(), "watch.csv")
+		text := strings.Join(watchHeader, ",") + "\n2026-01-01T00:00:00Z," + values + "\n"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readWatch(path); (err == nil) != ok {
+			t.Errorf("%q: error %v, want accepted %v", values, err, ok)
+		}
+	}
+}

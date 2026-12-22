@@ -304,8 +304,21 @@ func readWatch(path string) ([]observation, error) {
 			if n[j], err = strconv.ParseInt(v, 10, 64); err != nil {
 				return nil, fmt.Errorf("%s line %d, %s: %w", path, i+2, watchHeader[j+1], err)
 			}
+			if n[j] < 0 {
+				return nil, fmt.Errorf("%s line %d, %s: %s is negative; leave an unknown value empty", path, i+2, watchHeader[j+1], v)
+			}
 		}
-		obs = append(obs, observation{at, n[0], n[1], n[2], n[3], int(n[4])})
+		o := observation{at: at, started: n[0], rss: n[1], threads: n[2], openFiles: n[3], ready: -1}
+		switch n[4] {
+		case -1:
+		case 0:
+			o.ready = 0
+		case 1:
+			o.ready = 1
+		default:
+			return nil, fmt.Errorf("%s line %d, ready: %d is not 0 or 1", path, i+2, n[4])
+		}
+		obs = append(obs, o)
 	}
 	return obs, nil
 }
