@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
-	"github.com/omarmaarouf18/weft/kit/internal/resilience"
 	"github.com/omarmaarouf18/weft/kit/obs"
+	"github.com/omarmaarouf18/weft/kit/resilience"
 )
 
 // Options configures a Client.
@@ -44,7 +44,8 @@ type Options struct {
 	BaseURL string
 	// TLS is the client TLS config (from tlsx.ClientConfig); nil = plain.
 	TLS *tls.Config
-	// MaxRetries for GET/HEAD (default 2). Other methods are never retried.
+	// MaxRetries for GET/HEAD: 0 means the default of 2, a negative value
+	// turns retries off (one attempt). Other methods are never retried.
 	MaxRetries int
 	// AttemptTimeout bounds time to response headers per attempt (default 5s).
 	AttemptTimeout time.Duration
@@ -59,7 +60,7 @@ type Options struct {
 type Client struct {
 	name string
 	base *url.URL
-	rc   *resilience.ResilienceClient
+	rc   *resilience.Client
 	max  int64
 }
 
@@ -100,8 +101,11 @@ func New(o Options) (*Client, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("svcclient: %s: base URL must be absolute (got %q)", o.Name, o.BaseURL)
 	}
-	if o.MaxRetries == 0 {
+	switch {
+	case o.MaxRetries == 0:
 		o.MaxRetries = 2
+	case o.MaxRetries < 0:
+		o.MaxRetries = 0
 	}
 	if o.AttemptTimeout <= 0 {
 		o.AttemptTimeout = 5 * time.Second
@@ -202,8 +206,9 @@ func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Re
 func (c *Client) Send(req *http.Request) (*http.Response, error) {
 	resp, err := c.rc.Do(req)
 	if err != nil {
-		if resp != nil {
-			return nil, &StatusError{Service: c.name, Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode}
+		var up *resilience.UpstreamStatusError
+		if errors.As(err, &up) {
+			return nil, &StatusError{Service: c.name, Method: req.Method, Path: req.URL.Path, Status: up.Status}
 		}
 		return nil, fmt.Errorf("svcclient: %s %s %s: %w", c.name, req.Method, req.URL.Path, err)
 	}

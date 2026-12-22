@@ -4,6 +4,7 @@
 //	env := config.FromOS()
 //	port := env.String("PORT", "8080")
 //	ttl := env.Duration("TOKEN_TTL", time.Hour)
+//	fcm := env.OptionalBlob("FCM_CREDENTIALS") // JSON key, no strength rule
 //	if err := env.Err(); err != nil { ... }
 //
 // Every variable can also come from a file: when NAME is unset and
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +31,10 @@ type Env struct {
 	appEnv string
 	errs   []error
 	files  map[string]string // NAME -> value read from NAME_FILE (read once)
+	// secret holds every value read through Secret, OptionalSecret, Blob
+	// or OptionalBlob, so Redact can strip them from text before it is
+	// logged.
+	secret []string
 }
 
 // New builds an Env over getenv (os.Getenv, a map lookup in tests, ...).
@@ -115,6 +121,19 @@ func (e *Env) RequiredInProd(name string) string {
 	return e.Required(name)
 }
 
+// keep registers v for Redact (empty values and repeats are skipped).
+func (e *Env) keep(v string) {
+	if v == "" {
+		return
+	}
+	for _, s := range e.secret {
+		if s == v {
+			return
+		}
+	}
+	e.secret = append(e.secret, v)
+}
+
 // Secret is Required plus the shared-secret strength rule (secrets.Check):
 // outside dev a secret must be long enough and must not be a placeholder.
 // Error messages name the variable, never the value.
@@ -123,6 +142,7 @@ func (e *Env) Secret(name string) string {
 	if v == "" {
 		return ""
 	}
+	e.keep(v)
 	if err := secrets.Check(name, v, e.appEnv); err != nil {
 		e.errs = append(e.errs, err)
 	}
@@ -135,10 +155,47 @@ func (e *Env) OptionalSecret(name string) string {
 	if v == "" {
 		return ""
 	}
+	e.keep(v)
 	if err := secrets.Check(name, v, e.appEnv); err != nil {
 		e.errs = append(e.errs, err)
 	}
 	return v
+}
+
+// Blob reads a required secret that is not a shared password: a
+// service-account JSON, an FCM or APNs key, a PEM block. The value is
+// usually mounted as a file (NAME_FILE). Unlike Secret it skips the
+// strength rule (length, placeholders), which means nothing for structured
+// credentials; like Secret, an error names the variable and never the
+// value, and the value is registered for Redact. Unset records an error,
+// in dev too.
+func (e *Env) Blob(name string) string {
+	v := e.Required(name)
+	e.keep(v)
+	return v
+}
+
+// OptionalBlob is Blob without the requirement: unset returns "" and
+// records nothing.
+func (e *Env) OptionalBlob(name string) string {
+	v := e.raw(name)
+	e.keep(v)
+	return v
+}
+
+// Redact returns s with every value read through Secret, OptionalSecret,
+// Blob or OptionalBlob replaced by "[REDACTED]", longest first. Use it on
+// text that may echo configuration (a client library's error, a dump of
+// options) before it reaches a log line. It matches whole values only: a
+// fragment of a blob, such as one field of a JSON key, is not caught, so
+// it complements logx's key-based redaction rather than replacing it.
+func (e *Env) Redact(s string) string {
+	vals := append([]string(nil), e.secret...)
+	sort.Slice(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	for _, v := range vals {
+		s = strings.ReplaceAll(s, v, "[REDACTED]")
+	}
+	return s
 }
 
 // Int returns name parsed as an int, or def when unset.

@@ -16,7 +16,7 @@ internet ──TLS (edge or PUBLIC_TLS_*)──▶ gateway ──mTLS──▶ s
 |---|---|---|
 | Internet → gateway | TLS at the edge; per-IP rate limit; CORS allowlist; `/internal/`, encoded-slash and backslash paths refused; client `X-Forwarded-For` trusted only from `TRUSTED_PROXIES`, and `X-Real-IP` set to the same address | `services/gateway` |
 | Gateway → service | Mutual TLS; public routes accept only the certificate named `GATEWAY_IDENTITY` (`service.BehindGateway`) | `kit/service`, `kit/auth` |
-| Service → service | Mutual TLS; internal routes name the services allowed to call (`s.ServicesOnly("billing")`), never the gateway; gRPC applies the same rule | `kit/auth`, `kit/grpcx` |
+| Service → service | Mutual TLS; internal routes name the services allowed to call (`s.ServicesOnly("billing")`), never the gateway; gRPC applies the same rule | `kit/auth`, `drivers/grpc/grpcx` |
 | End user → data | Access token verified in each service with the issuer's public keys; ownership checked; other users' resources answer 404 | services |
 
 **Identity is the certificate** (ADR 0007). Each service gets a certificate from the internal CA whose
@@ -112,7 +112,9 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - `tlsx.ServerConfig` / `tlsx.ClientConfig` encode the policy: mutual TLS 1.2+ with the internal CA
   outside dev.
-- The gateway is the only `PublicListener`: TLS with `PUBLIC_TLS_*` or plain behind a terminator. Its
+- The gateway is the only `PublicListener`: TLS with `PUBLIC_TLS_*` or plain behind a terminator;
+  with `WithInternalIdentity("api-gateway")` the same listener serves the mesh certificate to callers
+  that dial that name and accepts client certificates (optional, internal CA only). Its
   `/readyz` and `/metrics` are served only on the internal `ADMIN_PORT`.
 - **`ADMIN_PORT` has no authentication.** It is kept off the public listener, but anything that can
   reach the port can read `/metrics` and `/readyz` (service names, route and error counts, readiness of
