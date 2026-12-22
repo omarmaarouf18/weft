@@ -32,6 +32,8 @@ OVERLAYS="${OVERLAYS:-$WEFT_DIR/ports/saas-chat/staging/docker-compose.weft.yml}
 REPEATS="${REPEATS:-3}"
 OUT="${OUT:-$PWD/bench-results}"
 export WEFT_DIR BENCH_CPUS="${BENCH_CPUS:-1}"
+# Enough users that saturation does not run into the services' own per-user limits.
+export BENCH_CUSTOMERS_PER_TENANT="${BENCH_CUSTOMERS_PER_TENANT:-50}"
 
 die() { echo "run.sh: $*" >&2; exit 1; }
 LOADGEN="$HERE/loadgen"
@@ -62,6 +64,12 @@ command -v python3 >/dev/null || die "python3 is required"
 docker compose version --short | awk -F. '{ if ($1 < 2 || ($1 == 2 && $2 < 24)) exit 1 }' || die "Docker Compose >= 2.24.4 is required"
 
 RUN="$OUT/$MODE"; mkdir -p "$RUN/scenarios"
+# The load generator plays many client addresses; the edge must believe its X-Forwarded-For, or the
+# gateway's per-address limit is what gets measured. Only this benchmark's copy of the file trusts it.
+export BENCH_CADDYFILE="$RUN/Caddyfile"
+awk '!done && /^\{/ { print; print "    servers {\n        trusted_proxies static private_ranges\n    }"; done=1; next } 1' \
+  "$STAGING_DIR/Caddyfile" > "$BENCH_CADDYFILE"
+grep -q trusted_proxies "$BENCH_CADDYFILE" || die "could not add trusted_proxies to the staging Caddyfile"
 files=(-f "$BASE")
 if [ "$MODE" = weft ]; then for o in $OVERLAYS; do [ -f "$o" ] || die "overlay not found: $o"; files+=(-f "$o"); done; fi
 files+=(-f "$HERE/docker-compose.limits.yml")
@@ -91,7 +99,7 @@ export STAGING_CERTS_DIR="$SAAS_CORE/infrastructure/certs"
 
 # Seed through saas-core's own e2e seeders, injected with -overlay so its tree stays untouched.
 FX="$RUN/fixtures.json"
-OV="$(mktemp)"; trap 'rm -f "$OV"; kill ${SAMPLER:-0} 2>/dev/null || true' EXIT
+OV="$(mktemp)"; trap 'rm -f "$OV"; [ -z "${SAMPLER:-}" ] || kill "$SAMPLER" 2>/dev/null || true' EXIT
 printf '{"Replace":{"%s":"%s"}}' "$SAAS_CORE/tests/e2e/bench_seed_test.go" "$HERE/seed/bench_seed_test.go" > "$OV"
 echo "=== [$MODE] seeding"
 (cd "$SAAS_CORE/tests/e2e" && BENCH_FIXTURES="$FX" go test -overlay "$OV" -count=1 -run TestBenchSeed -v . | tail -3)

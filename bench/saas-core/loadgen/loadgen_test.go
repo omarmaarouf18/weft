@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,5 +195,29 @@ func TestSmokeDoesNotWaitForAStreamToEnd(t *testing.T) {
 	}
 	if err := run("/stream"); err == nil {
 		t.Fatal("a stream answering 400 must fail the smoke check")
+	}
+}
+
+func TestRequestsSpreadOverClientAddresses(t *testing.T) {
+	f := Fixtures{BaseURL: "http://stack"}
+	perIP := map[string]int{}
+	for n := uint64(0); n < 10*requestsPerClient; n++ {
+		req, err := f.build(Request{Path: "/health"}, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ip := req.Header.Get("X-Forwarded-For")
+		if !strings.HasPrefix(ip, "198.18.") && !strings.HasPrefix(ip, "198.19.") {
+			t.Fatalf("request %d claims %q, outside 198.18.0.0/15", n, ip)
+		}
+		perIP[ip]++
+	}
+	if len(perIP) != 10 {
+		t.Fatalf("%d requests came from %d addresses, want 10", 10*requestsPerClient, len(perIP))
+	}
+	for ip, n := range perIP {
+		if n != requestsPerClient {
+			t.Fatalf("%s sent %d requests, want %d", ip, n, requestsPerClient)
+		}
 	}
 }

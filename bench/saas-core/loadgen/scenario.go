@@ -99,7 +99,23 @@ func (f *Fixtures) build(r Request, n uint64) (*http.Request, error) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	req.Header.Set("X-Forwarded-For", clientIP(n))
 	return req, nil
+}
+
+// requestsPerClient is how many requests one simulated client address sends. The gateway allows 300
+// a minute per address, so a single address would measure how fast the stack answers 429.
+const requestsPerClient = 20
+
+// clientBase moves the addresses on every process start, so a repeat does not inherit the counters
+// the run before it left behind.
+var clientBase = uint64(time.Now().UnixNano())
+
+// clientIP is the address the nth request claims to come from, in 198.18.0.0/15 (RFC 2544, reserved
+// for benchmarks). Only an edge that trusts the load generator honours it; run.sh sets that up.
+func clientIP(n uint64) string {
+	h := (clientBase + n/requestsPerClient) % (1 << 17)
+	return fmt.Sprintf("198.%d.%d.%d", 18+h>>16, h>>8&0xff, h&0xff)
 }
 
 // pick returns the request for sequence number n, honouring weights.

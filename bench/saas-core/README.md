@@ -25,8 +25,10 @@ It is **not** part of the Go workspace and not part of the gate: it is a standal
    `BENCH_CPUS` (default 1) per Go service. An out-of-memory kill is a result, not noise.
 3. Same fixtures (seeded with saas-core's own e2e seeders), same scenarios, same `REPEATS`. The median run by
    p95 is the one reported.
-4. 429 answers count as errors. If the edge rate limiter dominates a scenario, lower its rate or raise the
-   limit for **both** runs; never for one.
+4. 429 answers count as errors, and their latency is not the service's. The gateway allows 300 requests a
+   minute per client address, so `loadgen` plays many addresses (`X-Forwarded-For`, 20 requests each) and
+   `run.sh` gives Caddy a copy of its configuration that believes them, in **both** runs. Check that
+   `statuses` in each result holds only 200s before reading its numbers.
 5. Every scenario request is checked once with `loadgen smoke` before anything is measured, so a wrong path
    fails the run instead of producing a fast column of 404s.
 
@@ -74,13 +76,11 @@ until the read scenarios are stable, because they change the data the next run s
 `seed/bench_seed_test.go` is injected into saas-core's `tests/e2e` package with `go test -overlay`, so the
 saas-core tree is never modified. It reuses the e2e suite's seeders and token minting (Ed25519 when
 `JWT_SIGNING_KEYS` is set), creates `BENCH_TENANTS` tenants (default 20) with `BENCH_CUSTOMERS_PER_TENANT`
-customers (default 10), two couriers, a service, a wallet and a subscription each, and writes
+customers (50 through `run.sh`), two couriers, a service, a wallet and a subscription each, and writes
 `fixtures.json` (tokens and variables; the file is mode 0600 and holds live staging tokens, so do not
 commit it).
 
 ## Status
 
-Verified here: `loadgen` (unit tests with `-race`, a run against a stub server, compare), `summarize.py`,
-`static.sh`, and that the seed overlay compiles against saas-core's e2e package. **Not run yet:**
-`run.sh` end to end against the staging stack (it needs Docker); the first run on a machine with Docker
-starts with `SMOKE_ONLY=1`, and the scenario paths are checked against the real routes then.
+Run end to end against the staging stack for the five ports (chat, notification, gateway, user, auth) and
+the original services: every request in every scenario answered 200.
