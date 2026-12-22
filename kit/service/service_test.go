@@ -5,6 +5,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -131,13 +134,13 @@ func TestBodyLimit(t *testing.T) {
 
 func TestProductionRefusesUnsafeConfig(t *testing.T) {
 	_, err := New("orders", WithGetenv(envOf(map[string]string{
-		"APP_ENV": "production", "INTERNAL_SERVICE_TOKEN": "short",
+		"APP_ENV": "production",
 	})), WithRegistry(obs.NewRegistry()))
 	if err == nil {
 		t.Fatal("expected configuration errors")
 	}
 	msg := err.Error()
-	for _, want := range []string{"INTERNAL_SERVICE_TOKEN", "mutual TLS"} {
+	for _, want := range []string{"mutual TLS"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error does not mention %s:\n%s", want, msg)
 		}
@@ -147,8 +150,40 @@ func TestProductionRefusesUnsafeConfig(t *testing.T) {
 	}
 }
 
+// TestRemovedAuthSettingsAreRefused: the settings of the legacy auth modes
+// removed in v1 stop the service at start-up, in dev too, rather than being
+// ignored; the error names each variable but never its value.
+func TestRemovedAuthSettingsAreRefused(t *testing.T) {
+	const fake = "0123456789abcdef0123456789abcdef"
+	for _, name := range []string{"JWT_SECRET", "GATEWAY_SECRET", "INTERNAL_SERVICE_TOKEN"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", name: fake})), WithRegistry(obs.NewRegistry()))
+			if err == nil || !strings.Contains(err.Error(), name+" was removed") {
+				t.Fatalf("%s set: %v, want a start-up error naming it", name, err)
+			}
+			if strings.Contains(err.Error(), fake) {
+				t.Fatal("the error leaks the value")
+			}
+		})
+	}
+	for alg, refused := range map[string]bool{"HS256": true, "hs256": true, "RS256": true, "EdDSA": false, "eddsa": false} {
+		_, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", "JWT_ALGORITHM": alg})), WithRegistry(obs.NewRegistry()))
+		if got := err != nil && strings.Contains(err.Error(), "JWT_ALGORITHM was removed"); got != refused {
+			t.Errorf("JWT_ALGORITHM=%s: refused=%v (%v), want %v", alg, got, err, refused)
+		}
+	}
+	// A value read from NAME_FILE counts as set.
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte(fake), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New("orders", WithGetenv(envOf(map[string]string{"APP_ENV": "test", "JWT_SECRET_FILE": path})), WithRegistry(obs.NewRegistry())); err == nil || !strings.Contains(err.Error(), "JWT_SECRET was removed") {
+		t.Fatalf("JWT_SECRET_FILE set: %v", err)
+	}
+}
+
 func TestGRPCServerStartsWhenUsed(t *testing.T) {
-	s := newTestService(t, map[string]string{"INTERNAL_SERVICE_TOKEN": "tok"})
+	s := newTestService(t, map[string]string{})
 	s.GRPC()
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
@@ -176,9 +211,9 @@ func TestClientReadsTargetURLFromEnv(t *testing.T) {
 }
 
 func TestBehindGateway(t *testing.T) {
-	// Dev, no TLS: the shared secret stands in for the gateway's certificate.
+	// Dev, no TLS: public direct calls are allowed in the dev-only test setup.
 	s, err := New("orders", WithGetenv(envOf(map[string]string{
-		"APP_ENV": "test", "PORT": "0", "GATEWAY_SECRET": "gw-secret-gw-secret-gw-secret-0001",
+		"APP_ENV": "test", "PORT": "0",
 	})), BehindGateway(), WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
@@ -190,11 +225,8 @@ func TestBehindGateway(t *testing.T) {
 	}
 	defer s.Shutdown(context.Background())
 	base := "http://" + local(s.Addr())
-	if r, _ := get(t, base+"/orders"); r.StatusCode != 401 {
-		t.Fatalf("direct call bypassing the gateway: %d", r.StatusCode)
-	}
-	if r, _ := get(t, base+"/orders", "X-Gateway-Secret", "gw-secret-gw-secret-gw-secret-0001"); r.StatusCode != 200 {
-		t.Fatalf("through the gateway: %d", r.StatusCode)
+	if r, _ := get(t, base+"/orders"); r.StatusCode != 200 {
+		t.Fatalf("dev direct public call: %d", r.StatusCode)
 	}
 	if r, _ := get(t, base+"/internal/ping"); r.StatusCode != 200 {
 		t.Fatalf("/internal/ is guarded by ServicesOnly, not by the gateway check: %d", r.StatusCode)
@@ -253,7 +285,56 @@ func TestSlowHeadersAreCut(t *testing.T) {
 
 func TestProbeRejectsBadPort(t *testing.T) {
 	t.Setenv("PORT", "8080/../../evil")
-	if probe() != 1 {
+	if probe(false) != 1 {
 		t.Fatal("a non-numeric PORT must fail the health check")
+	}
+}
+
+// serverPort starts srv and returns its port.
+func serverPort(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	t.Cleanup(srv.Close)
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func healthz() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+}
+
+// A gateway behind a TLS terminator serves plain HTTP on its public port while
+// TLS_* files (outbound mTLS) are set: the probe must stay on plain HTTP.
+func TestProbePlainPublicListenerWithOutboundTLSFiles(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewServer(healthz())))
+	t.Setenv("TLS_CERT_PATH", "/nonexistent/cert.pem")
+	t.Setenv("TLS_KEY_PATH", "/nonexistent/key.pem")
+	t.Setenv("TLS_CA_PATH", "/nonexistent/ca.pem")
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "")
+	if probe(true) != 0 {
+		t.Fatal("a plain public listener must be probed over plain HTTP")
+	}
+}
+
+// A public listener with PUBLIC_TLS_CERT_PATH set is probed over TLS.
+func TestProbeTLSPublicListener(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewTLSServer(healthz())))
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "/nonexistent/public.pem")
+	if probe(true) != 0 {
+		t.Fatal("a TLS public listener must be probed over HTTPS")
+	}
+}
+
+// A non-public service with server-only TLS files is still probed over TLS.
+func TestProbeServerOnlyTLSService(t *testing.T) {
+	t.Setenv("PORT", serverPort(t, httptest.NewTLSServer(healthz())))
+	t.Setenv("TLS_CERT_PATH", "/nonexistent/cert.pem")
+	t.Setenv("TLS_KEY_PATH", "/nonexistent/key.pem")
+	t.Setenv("TLS_CA_PATH", "")
+	t.Setenv("PUBLIC_TLS_CERT_PATH", "")
+	if probe(false) != 0 {
+		t.Fatal("a TLS service must be probed over HTTPS")
 	}
 }

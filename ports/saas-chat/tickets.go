@@ -8,10 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
@@ -24,14 +24,48 @@ type Tickets struct {
 	notify *svcclient.Client
 }
 
-var contextIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_\-.:]{1,64}$`)
+// maxContextRunes caps a ticket's context_id. The app sends the ticket's
+// subject and description there as free text ("Job #<id> - <subject>:
+// <description>"), with no length limit of its own.
+const maxContextRunes = 1000
+
+// cleanContext validates a ticket's context_id: trimmed free text up to
+// maxContextRunes, with line breaks and tabs turned into spaces so a value
+// stays on one line in logs and audit records. Any other control character,
+// or invalid UTF-8, makes it invalid (ok is false). Empty is valid.
+//
+// The original accepted only ^[a-zA-Z0-9_\-.:]{1,64}$, which refused every
+// ticket the saas-core app creates (#77). Its purpose, keeping newlines and
+// control characters out, is kept.
+func cleanContext(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	s := strings.Map(func(r rune) rune {
+		switch r {
+		case '\r', '\n', '\t', '\u2028', '\u2029':
+			return ' '
+		}
+		return r
+	}, raw)
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > maxContextRunes {
+		return "", false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return s, true
+}
 
 // listResponse is the shared shape of every ticket list.
 type listResponse struct {
 	Tickets []Ticket `json:"tickets"`
-	Total   int      `json:"total"`
-	Page    int      `json:"page"`
-	Limit   int      `json:"limit"`
+	Total   int64    `json:"total"`
+	Page    int64    `json:"page"`
+	Limit   int64    `json:"limit"`
 }
 
 func pageFrom(r *http.Request) Page {
@@ -83,11 +117,11 @@ func (t *Tickets) Create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	ctxID := strings.TrimSpace(in.ContextID)
-	if ctxID != "" && !contextIDPattern.MatchString(ctxID) {
+	ctxID, valid := cleanContext(in.ContextID)
+	if !valid {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "invalid_context_id", "code": "invalid_context_id",
-			"message": "context_id must be empty or a valid identifier format (up to 64 alphanumeric characters, dashes, and underscores)",
+			"message": "context_id must be text of at most 1000 characters without control characters",
 		})
 		return
 	}
@@ -116,11 +150,11 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to list customer tickets", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: int(total), Page: int(p.Page), Limit: int(p.Limit)})
+	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: total, Page: p.Page, Limit: p.Limit})
 }
 
-// reviewer authenticates the console's reviewer token (the internal token is
-// checked by middleware first).
+// reviewer authenticates the console's reviewer token (the console's
+// certificate is checked by middleware first).
 func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request) (Caller, bool) {
 	c, err := t.chat.identity.Reviewer(r.Context(), tokenFrom(r))
 	if errors.Is(err, errUnavailable) {
@@ -148,7 +182,7 @@ func (t *Tickets) AdminList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.chat.audit.Emit(r.Context(), "ADMIN_TICKETS_LISTED", rev.ID, "", fmt.Sprintf("listed %d tickets (status=%s)", len(list), status), httpx.GetIP(r))
-	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: int(total), Page: int(p.Page), Limit: int(p.Limit)})
+	writeJSON(w, http.StatusOK, listResponse{Tickets: list, Total: total, Page: p.Page, Limit: p.Limit})
 }
 
 func readTicketBody(r *http.Request, v any) error {

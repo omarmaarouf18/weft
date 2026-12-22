@@ -48,6 +48,12 @@ type Auditor struct {
 	dropped atomic.Int64
 	once    sync.Once
 	done    chan struct{}
+	// mu guards closed: Emit holds it for reading while it queues, Close
+	// for writing while it closes the queue, so an event emitted after
+	// Close (a request still running when shutdown gave up waiting) is
+	// dropped and counted instead of sending on a closed channel.
+	mu     sync.RWMutex
+	closed bool
 }
 
 // AuditorOption configures an Auditor.
@@ -113,6 +119,12 @@ func (a *Auditor) Emit(ctx context.Context, eventType, actorID, tenantID, detail
 		return
 	}
 	a.once.Do(a.startWorker)
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.closed {
+		a.dropped.Add(1)
+		return
+	}
 	select {
 	case a.queue <- ev:
 	default:
@@ -123,17 +135,24 @@ func (a *Auditor) Emit(ctx context.Context, eventType, actorID, tenantID, detail
 	}
 }
 
-// Dropped reports how many events were not shipped because the queue was full.
+// Dropped reports how many events were not shipped: the queue was full, or
+// the Auditor was already closed. The log line is written either way.
 func (a *Auditor) Dropped() int64 { return a.dropped.Load() }
 
 // Close stops the shipping worker after it drains the queue, waiting at most
-// until ctx is done.
+// until ctx is done. Calling it again only waits again; events emitted after
+// it are logged but not shipped.
 func (a *Auditor) Close(ctx context.Context) {
 	if a == nil || a.sink == nil {
 		return
 	}
 	a.once.Do(a.startWorker)
-	close(a.queue)
+	a.mu.Lock()
+	if !a.closed {
+		a.closed = true
+		close(a.queue)
+	}
+	a.mu.Unlock()
 	select {
 	case <-a.done:
 	case <-ctx.Done():

@@ -1,7 +1,13 @@
 # Configuration
 
 Everything is read from the environment. A service reports every problem at start-up in one message,
-never printing a secret; run it with `-check-env` to validate and exit.
+never printing a secret; run it with `-check-env` to run the same checks (settings, TLS files, driver
+settings, the event bus driver) without connecting to anything, and exit (see [`-check-env`](#-check-env)).
+
+This page is the environment-variable contract of v1 ([COMPATIBILITY.md](COMPATIBILITY.md), section
+2.2). `TestEnvironmentContract` in `kit/config` parses the kit, the drivers and the ready services and
+fails when a variable is read but not listed here (in the section of whatever reads it), when a listed
+variable is no longer read, or when a constant default differs from the Default column.
 
 **Any variable can come from a file**: when `NAME` is unset and `NAME_FILE` names a file, the file's
 content (without the trailing newline) is the value. Mount secrets that way (Docker secrets,
@@ -23,8 +29,6 @@ drivers stop the service.
 | `TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH` | | Mutual TLS files; required outside dev |
 | `PUBLIC_TLS_CERT_PATH`, `PUBLIC_TLS_KEY_PATH` | | TLS of a `PublicListener` (else plain, behind a terminator) |
 | `GATEWAY_IDENTITY` | `gateway` | Certificate name of the gateway; `BehindGateway` services accept public routes only from it |
-| `INTERNAL_SERVICE_TOKEN` | | Dev (no TLS) or systems without service certificates: shared service-to-service secret |
-| `GATEWAY_SECRET` | | Dev (no TLS) or a gateway without a certificate: shared secret the gateway adds |
 | `<SERVICE>_URL` | | Base URL of another service, read by `s.Client("<service>")` (`user-service` → `USER_SERVICE_URL`) |
 | `<SERVICE>_GRPC` | | Address of another service, read by `s.Dial("<service>")` |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
@@ -32,10 +36,38 @@ drivers stop the service.
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
 
 Secrets (`*_SECRET`, `*_TOKEN`, keys) must be at least 32 bytes and not a placeholder outside dev.
+
 Service-specific settings are read in `setup` through `s.Env`, with the same rules.
 
 Outside dev every service needs a certificate from the internal CA whose first DNS SAN (or CN) is its
 name: that is how services identify each other (see [Security](SECURITY.md)).
+
+### Removed in v1
+
+These belonged to the legacy auth modes removed before v1 ([ADR 0010](adr/0010-remove-legacy-auth-modes.md)).
+A service that finds one set refuses to start, in dev too, and names the replacement.
+
+| Variable | Replacement |
+|---|---|
+| `JWT_SECRET` | Ed25519 tokens: `JWT_SIGNING_KEYS` on the issuer, `JWT_PUBLIC_KEYS` or `JWT_JWKS_URL` on verifiers |
+| `GATEWAY_SECRET` | The gateway is identified by its certificate (`GATEWAY_IDENTITY`) |
+| `INTERNAL_SERVICE_TOKEN` | Services are identified by their certificates (`ServicesOnly`) |
+| `JWT_ALGORITHM` | Tokens are Ed25519 only; `EdDSA` is tolerated, any other value refuses to start |
+
+## `-check-env`
+
+`<service> -check-env` runs the start-up checks (shared settings, removed variables, TLS files, driver
+settings, the event bus driver and the service's own settings) without connecting to anything:
+
+| Exit code | Meaning | Output |
+|---|---|---|
+| `0` | Every check passed | stdout: exactly `check-env: ok` |
+| `1` | At least one problem | stderr: one `check-env: <problem>` line per problem, every problem listed; stdout empty |
+| `2` | Bad command line (unknown flag) | stderr: the flag package's usage message; no check ran |
+
+A problem names the variable, never its value. The exit codes and the `check-env: ` line prefix are
+covered by the v1 contract ([COMPATIBILITY.md](COMPATIBILITY.md), section 2.9); the wording of a
+problem is not.
 
 ## Access tokens
 
@@ -45,7 +77,6 @@ A service that verifies end-user tokens (`s.TokenVerifier()`) reads one of:
 |---|---|
 | `JWT_PUBLIC_KEYS` | `"kid:base64(public key),..."`: fixed Ed25519 keys, no network |
 | `JWT_JWKS_URL` | The issuer's key set (for example `https://auth:8080/internal/jwks`), fetched over mutual TLS, cached, refreshed when stale or when a token names a new key; https outside dev |
-| `JWT_ALGORITHM` | `EdDSA` (default) or `HS256`: legacy mode, verifying with the shared `JWT_SECRET` |
 
 `go run ./tools/weft keys` prints a new key pair in these formats.
 
@@ -92,7 +123,6 @@ Each driver reads its own variables; they apply only to services that use the dr
 |---|---|---|
 | `JWT_SIGNING_KEYS` | required outside dev | `"kid:base64(seed),..."` Ed25519 keys; the first signs, all verify; random per process in dev |
 | `OTP_KEY` | required outside dev | Keys the one-time-code hashes; random per process in dev |
-| `JWT_ALGORITHM` | `EdDSA` | `HS256` only for the legacy mode, with `JWT_SECRET` |
 | `ACCESS_TTL` | `15m` | Access-token lifetime (5 min to 24 h) |
 | `REFRESH_TTL` | `720h` | Refresh-token lifetime |
 | `OTP_CHANNELS` | `email,phone` | Sign-in channels |
@@ -100,7 +130,11 @@ Each driver reads its own variables; they apply only to services that use the dr
 | `OTP_MAX_ATTEMPTS` | `5` | Wrong codes before a code is burned |
 | `DEFAULT_ROLE` | `user` | Role of new users |
 | `EMAIL_PROVIDER` | `log` | `log` (dev only) \| `resend` with `RESEND_API_KEY`, `EMAIL_FROM` |
+| `RESEND_API_KEY` | required with `resend` | Resend API key |
+| `EMAIL_FROM` | required with `resend` | Sender address of the code emails |
 | `SMS_PROVIDER` | `log` | `log` (dev only) \| `webhook` with `SMS_WEBHOOK_URL` (https), `SMS_WEBHOOK_TOKEN` |
+| `SMS_WEBHOOK_URL` | required with `webhook` | Where codes are posted; https outside dev |
+| `SMS_WEBHOOK_TOKEN` | | Sent as `Authorization: Bearer`; secret rules apply when set |
 
 ### notification
 

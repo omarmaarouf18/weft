@@ -64,9 +64,9 @@ of that module inside v1.
 - Removing or renaming an exported identifier, or moving it to another package.
 - Changing a signature: a parameter, a result, a type parameter, a receiver, an option's type.
 - Adding a method to an exported interface, because every implementation outside the repository stops
-  compiling. This matters most for the capability interfaces (`bus.Bus`, `kv.Store`,
-  `pubsub.PubSub`, `ratelimit.Store`) that drivers implement. How the interfaces grow without
-  breaking drivers is decided in #10.
+  compiling. This applies to `service.Driver` and the capability interfaces (`bus.Bus`, `kv.Store`,
+  `pubsub.PubSub`, `ratelimit.Store`) that drivers implement. They remain unchanged throughout v1.x;
+  see [How capabilities grow](drivers.md#how-capabilities-grow) and [ADR 0009](adr/0009-extensible-driver-contracts.md).
 - Removing a field from an exported struct, changing its type, or adding a field that makes a
   comparable struct non-comparable.
 - Changing documented behaviour: a different error, a different default, a different order of
@@ -97,8 +97,7 @@ comment of the kit or a driver that reads it, plus the `NAME_FILE` convention an
 
 **Breaking:**
 - Removing or renaming a variable, or changing what it means.
-- Changing a default, or the value that selects a mode (for example `EMAIL_PROVIDER`). The legacy
-  token mode `JWT_ALGORITHM=HS256` is the exception until #12 decides it (see the box in 2.5).
+- Changing a default, or the value that selects a mode (for example `EMAIL_PROVIDER`).
 - Making an optional variable required, or rejecting a value that was valid.
 - A new required variable outside dev. A service that starts today MUST still start tomorrow with
   the same environment.
@@ -118,11 +117,12 @@ and the new name are set, the new name wins and the start-up message says so.
 **Covered:** for `services/gateway`, `services/auth` and `services/notification`: paths, methods,
 the request and response bodies (field names, types, meaning), status codes for each documented
 condition, the authentication each route requires (Bearer token, certificate identity,
-`/internal/` routes; the shared `X-Gateway-Secret` and `X-Internal-Token` headers are the exception
-until #12 decides them, see the box in 2.5), the error body shape (`error`, `code`, `request_id`) and the `code` values,
+`/internal/` routes), the error body shape (`error`, `code`, `request_id`) and the `code` values,
 documented headers, query parameters, the WebSocket protocol of `/notifications/ws`, and the
 gateway's behaviour: route matching, `API_PREFIX`, header stripping, blocking `/internal/`, CORS and
-rate-limit responses. `/internal/` routes are covered for the services allowed to call them.
+rate-limit responses. `/internal/` routes are covered for the services allowed to call them. The contracts are
+`services/auth/openapi.yaml`, [notification-api.md](notification-api.md) with `services/notification/openapi.yaml`, and
+[gateway.md](gateway.md); tests run every route, status code, frame and guarantee they list.
 
 Also covered, because deployments are built around them:
 - **Service identity** (ADR 0007): a service is identified by the first DNS SAN, else the CN, of its
@@ -157,7 +157,9 @@ a `Deprecation` response header on a deprecated route (RFC 9745 style) so a clie
 today, and every topic added to the docs later), their JSON payloads (field names, types, meaning),
 the message envelope (`bus.Message`: id, topic, business key, headers, attempt) and the headers weft
 sets (trace context), and the delivery semantics the docs state: at-least-once, one delivery per
-consumer group, retries, and the dead-letter stream.
+consumer group, retries, and the dead-letter stream. The `account:events` pub/sub channel that
+revokes live WebSockets is covered the same way. [events.md](events.md) lists every topic, channel
+and payload and is the contract; tests decode a committed fixture of each.
 
 **Breaking:**
 - Renaming a topic or removing one a consumer relies on.
@@ -198,10 +200,11 @@ semantics (rotation, reuse detection, lockouts) are covered as behaviour.
 **Deprecate:** a claim is deprecated by continuing to issue it while the docs name its replacement;
 it is dropped only in the next major version.
 
-> **PENDING OWNER DECISION (#12).** The legacy modes (`JWT_ALGORITHM=HS256` with `JWT_SECRET`, and
-> the shared `X-Gateway-Secret` and `X-Internal-Token` headers) are not covered or deprecated by this
-> page until #12 decides their fate. The decision MUST be made before `v1.0.0`: after it, removing a
-> legacy mode is a breaking change. This paragraph is replaced by the decision.
+> **Decided (#12, [ADR 0010](adr/0010-remove-legacy-auth-modes.md)).** The legacy modes
+> (`JWT_ALGORITHM=HS256` with `JWT_SECRET`, and the shared `X-Gateway-Secret` and `X-Internal-Token`
+> headers with `GATEWAY_SECRET` and `INTERNAL_SERVICE_TOKEN`) are removed before `v1.0.0`, with no
+> deprecation period. They are not part of the v1 surface. Setting one of those variables stops a
+> service at start-up with a message naming its replacement.
 
 ### 2.6 Redis key layouts and other persisted data
 
@@ -212,6 +215,8 @@ Today:
   stream entry fields the driver writes.
 - Redis keys of the rate-limit store, `ratelimit:count:<key>` and `ratelimit:lockout:<key>`, and the
   values and lifetimes the key-value store holds for revocation markers and one-time codes.
+- The revocation store generation marker `jwt:store_generation` (a unix second, no lifetime): a
+  token issued at or before it is rejected, and a missing marker starts a new generation.
 - Pub/sub channel names and payloads that cross instances, for example the revocation messages
   `{"action":"SESSION_REVOKED","sid":...}` and `{"action":"ACCOUNT_SUSPENDED","user_id":...}`.
 - The MongoDB collections and document fields the ready services write (`users` of `auth`,
@@ -232,6 +237,18 @@ Today:
 everything any earlier v1 release wrote. A new representation is introduced by first releasing a
 version that reads both, and only in a later minor release does anything start writing the new one.
 That is what lets an operator roll back one release and run two versions side by side.
+
+**Golden tests hold this rule.** Each persisted or wire format has a fixture committed from v1.0 and a
+test that reads it, so a change that v1.x may not make fails a test instead of reaching a deployment:
+- access token, key set and the revocation keys: `kit/auth/jwt/golden_test.go`, `kit/auth/jwt/testdata/`;
+- encrypted files, both versions, and the keyring: `kit/storage/golden_test.go`, `kit/storage/testdata/`;
+- Redis keys and stream fields of the bus, the key-value store and the rate-limit store, and entries
+  laid out as v1.0 wrote them: `drivers/redis/golden_test.go`, `drivers/redis/testdata/`;
+- the auth service's pending-code and refresh-token records, their key names and hashes, and the user
+  document: `services/auth/golden_test.go`, `services/auth/testdata/`.
+
+A fixture is never edited to make a test pass. Regenerating one (`-update`, named in each test file) is a
+breaking change and needs the owner's decision (section 4).
 
 **Deprecate:** keep reading the old layout, stop writing it only after the step above, and document
 the cleanup an operator may run. Never delete user data in an upgrade.
@@ -277,8 +294,10 @@ the pair in OPERATIONS.md.
 
 ### 2.9 The `weft` command line
 
-**Covered:** the commands of `tools/weft` (`new service`, `keys`, `secret`), the `-check-env` and
-`-healthcheck` flags of every service, and their exit codes and machine-readable output.
+**Covered:** the commands of `tools/weft` (`new service`, `keys`, `secret`, `version`, `dlq list`,
+`dlq replay`) and their flags, the `-check-env` and `-healthcheck` flags of every service, and their
+exit codes and machine-readable output. The text that `weft dlq list` prints is for people and may
+change.
 
 **Breaking:** removing or renaming a command or flag; changing an exit code or a documented output
 format. **Not breaking:** a new command or flag, and the content of the code that `weft new` generates
@@ -295,7 +314,9 @@ would notice it.
   the promise; promoting it to stable is a minor release. Two limits keep this from becoming an
   escape hatch: an `Experimental:` identifier MUST NOT appear in the signature or fields of a stable
   one, and each is listed in the CHANGELOG when it is added. (Whether the marker is a doc comment or
-  an `x/` import path is for the owner to decide.)
+  an `x/` import path is for the owner to decide.) Today the experimental packages are `kit/storage`
+  (its Go API only; the file format it writes is covered by section 2.7), `kit/redact` and
+  `kit/passwordpolicy`.
 - `examples/`, `ports/`, `deploy/` (the compose stack is a development aid), and the files `weft new`
   generates. Generated code is yours once generated; how it follows kit changes is #54.
 - Behaviour that exists only when `APP_ENV=local|test`: in-memory stand-ins for missing drivers,
@@ -312,12 +333,16 @@ would notice it.
 - Pre-release versions (`-rc.N`) as a promise: they are the surface under test, not a release.
 - Bugs. A behaviour the documentation says is wrong, or says nothing about, is not protected because
   somebody depends on it (section 4).
-- Which Go version builds the modules: the minimum version is a placeholder, below.
+- When the minimum Go version of the library modules is raised: see below.
 
-> **PENDING OWNER DECISION (#27).** Whether raising the minimum Go version of the library modules is
-> allowed in a minor release, and how far behind the newest Go release the floor stays, is not
-> decided. Until it is, the version in `go.mod` is not part of the promise in either direction. This
-> paragraph is replaced by the decision, and the decision MUST be made before `v1.0.0`.
+The library modules build with every Go release from the floor in [Supported
+platforms](#supported-platforms) up, and CI proves it with exactly that toolchain. Decided (owner,
+2026-12-07): the floor is the `go` directive of `kit` and the drivers, it stays low, and it is never
+raised automatically when the toolchain follows a new Go release (#69).
+
+> **PENDING OWNER DECISION (#27).** Whether a raise of the floor is allowed in a minor release or
+> only in a major one, and how far behind the newest Go release it may stay, is not decided. Until
+> it is, a raise is not promised in either direction. The decision MUST be made before `v1.0.0`.
 
 ## 4. Exceptions
 
@@ -376,6 +401,19 @@ Neither exception covers a design change that only seems like a good idea. Those
   for each driver, rebuild, run the tests; read the CHANGELOG's "Deprecated" entries when planning.
   No code change is required.
 
+### Supported platforms
+
+| | Supported | How it is checked |
+|---|---|---|
+| Go (library modules) | **1.26.0** and later: the `go` directive of `kit/go.mod`, the same in every driver | CI job "Go floor" builds, vets and runs `go test -race` on kit and every driver with Go 1.26.0 exactly; every other job uses the pinned toolchain (`tools/versions.env`) |
+| Why 1.26.0 | the dependencies set it: OpenTelemetry and gRPC require Go 1.26.0 themselves, so a lower floor could not build | `scripts/go-floor.sh` prints the dependency that holds the floor |
+| Operating systems and architectures | linux/amd64, linux/arm64, linux/386, linux/arm, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, freebsd/amd64, all with `CGO_ENABLED=0` | tests run on linux/amd64; the others are built and vetted in the "Go floor" job |
+| Container images | linux/amd64 | `.github/workflows/images.yml` |
+| Redis | 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) | CI tests against Redis 7; 6.2 is the documented minimum ([drivers](drivers.md)), not tested |
+| MongoDB | the versions `go.mongodb.org/mongo-driver/v2` supports | CI tests against MongoDB 7 |
+
+`scripts/check-versions.sh` refuses a tree where the floor in this table differs from `kit/go.mod`.
+
 ## 7. How a change is judged
 
 An author or reviewer asks, for each change that touches a part in section 2:
@@ -393,19 +431,56 @@ The CHANGELOG's headings from `v1.0.0` are Added, Changed, Deprecated, Fixed, Se
 used only for `v0.x` and for a major version. "Changed" holds only what this page does not cover
 (dev-only behaviour, performance, message text), because a change to covered behaviour is breaking by
 definition. `.github/pull_request_template.md` and the issue briefs still say Breaking / Added /
-Fixed and are updated when the headings switch at `v1.0.0`. The compatibility check in CI (#13) enforces the Go API
-part of section 2.1 on every pull request; until it exists, review does.
+Fixed and are updated when the headings switch at `v1.0.0`.
+
+### The Go API check in CI
+
+The Go API part of section 2.1 is enforced by a machine, not only by review. Every pull request runs
+the `API compatibility` job (`scripts/api-check.sh`; locally `make api-check`). For `kit` and each
+driver it compares the exported API of the pull request, as merged, with the exported API of the
+base commit, using [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) (pinned in
+`tools/versions.env`), and fails on any incompatible change. It is a required check of `dev`.
+
+- **What it flags:** what `apidiff` calls incompatible: a removed or renamed package, type, function,
+  method, field, constant or variable, a changed signature, type or constant value, and a method added
+  to an exported interface (a driver or a consumer that implements it stops compiling; section 2.1).
+  Additions are not breaking and are only listed in the job log. `internal/` packages are not part of
+  the API. A removed library module or a changed module path counts as a break.
+- **What it does not flag:** everything outside the Go API (environment variables, HTTP, events,
+  formats, behaviour). The golden tests of section 8 and review cover those. A change in behaviour
+  with the same signature passes this check and may still be breaking.
+- **It fails closed.** A module that cannot be loaded (a compile error on either side, a missing base
+  commit) fails the job; it is never read as "no breaks".
+
+**Allowing an intended break.** Before `v1.0.0-rc.1` an owner-approved cleanup may break the API
+(section 1). To let one through, add one line per change to
+[`.github/api-breaks.allow`](../.github/api-breaks.allow) in the same pull request:
+
+```
+<module> | <change exactly as the check prints it> | <why, and who approved it>
+```
+
+The module is the directory (`kit`, `drivers/redis`), the change is the line the failing job printed
+after the module name, and the reason is required. An entry allows exactly that change in that
+module and nothing else, so a second break in the same pull request still fails. The file is part of
+the diff, so the owner sees every break in review. The check prints allowed breaks as such, and notes
+entries that no longer match anything: remove them once the change is in the base.
+
+From `v1.0.0-rc.1` an entry is a decision to ship a `v2`: it needs the owner's explicit approval
+named in the reason (section 1), and the check does not make that decision. After a `v1.0.0` release,
+the file is emptied; run `scripts/api-check.sh --base kit/v1.0.0` (any release tag works as the
+base) to compare a branch with what consumers have.
 
 ## 8. Open items
 
 | Item | Where | State |
 |---|---|---|
-| Fate of the legacy auth modes (HS256, shared headers) | 2.5 | open, **#12** |
-| Go version floor for the library modules | 3 | open, **#27** |
-| How capability interfaces grow without breaking drivers | 2.1 | **#10** |
+| Fate of the legacy auth modes (HS256, shared headers) | 2.5 | done, removed ([ADR 0010](adr/0010-remove-legacy-auth-modes.md)) |
+| Go version floor for the library modules | 3, 6 | floor 1.26.0 tested in CI ([Supported platforms](#supported-platforms)); when it may be raised is open, **#27** |
+| How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
 | Exact list of metrics and log fields | 2.8 | **#22** |
-| Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | **#16** to **#21** |
-| API-compatibility check in CI | 7 | **#13** |
+| Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | done (#16 to #21); the format fixtures are listed in 2.6 |
+| API-compatibility check in CI | 7 | done, [The Go API check in CI](#the-go-api-check-in-ci) |
 | Upgrade path of generated code | 3 | **#54** |
 | Release scripts for `release/v1` | 6 | **#29** |

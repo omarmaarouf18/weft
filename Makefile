@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version test new-service up down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -51,8 +51,34 @@ kit-version:
 release-dry-run:
 	@bash scripts/release-dry-run.sh $(if $(NO_CONSUMER),--no-consumer,)
 
+# make consumer-test VERSION=v1.0.0 | make consumer-test REF=<commit> — clean-room
+# consumer test: a fresh module outside the repo go-gets the library modules and
+# builds a service (needs the network; docs/WORKFLOW.md, "Consumer test").
+consumer-test:
+	@[ -n "$(VERSION)$(REF)" ] || { echo "usage: make consumer-test VERSION=vX.Y.Z | make consumer-test REF=<commit|branch|tag>"; exit 1; }
+	@bash scripts/consumer-test.sh $(if $(REF),--ref "$(REF)","$(VERSION)")
+
+# make api-check [BASE=<ref>] — fail on a breaking change to the exported Go API of kit and the
+# drivers compared with BASE (default: where this branch left origin/dev). What counts and how to
+# allow an intended break: docs/COMPATIBILITY.md, section 7.
+api-check:
+	@bash scripts/api-check.sh $(if $(BASE),--base "$(BASE)",)
+
+# make go-floor — build, vet and test kit and the drivers with the oldest supported Go
+# (kit/go.mod's go directive), then cross-build them (docs/COMPATIBILITY.md, Supported platforms).
+go-floor:
+	@bash scripts/go-floor.sh
+
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
+
+# make outage-test — kill Redis, MongoDB and the token issuer under running components
+# and check that they deny, then recover without a restart (docs/OPERATIONS.md,
+# "Outage drills"). Needs a throwaway Redis and MongoDB: the Redis database in the URI is flushed.
+#   TEST_REDIS_URI=redis://localhost:6379/15 TEST_MONGO_URI=mongodb://localhost:27017 make outage-test
+outage-test:
+	@[ -n "$$TEST_REDIS_URI" ] && [ -n "$$TEST_MONGO_URI" ] || { echo "set TEST_REDIS_URI and TEST_MONGO_URI (see docs/OPERATIONS.md, Outage drills)"; exit 1; }
+	@go test -race -count=1 -run 'Outage' ./kit/auth/... ./drivers/redis/... ./drivers/mongo/... ./services/gateway/...
 
 # make new-service NAME=billing
 new-service:
@@ -63,8 +89,15 @@ up:
 	@[ -f deploy/.env ] || cp deploy/.env.example deploy/.env
 	docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build -d
 
+# The same stack with mutual TLS between services (throwaway certificates);
+# check it with: MTLS=1 bash scripts/smoke.sh https://localhost:8080
+up-mtls:
+	@[ -f deploy/.env ] || cp deploy/.env.example deploy/.env
+	@bash scripts/smoke-certs.sh
+	docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env up --build -d
+
 down:
-	docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
+	docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env down
 
 tools:
 	@bash scripts/install-tools.sh

@@ -1,0 +1,74 @@
+# mTLS overlay for the local stack: every service-to-service hop (gateway to
+# auth, notification and orders; verifiers fetching auth's JWKS) runs over
+# mutual TLS, as it must outside dev. Used by the CI stack smoke test; also
+# handy for trying the real transport on your machine:
+#
+#   bash scripts/smoke-certs.sh                       # throwaway CA + certs in deploy/certs
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml \
+#     --env-file deploy/.env up --build -d --wait
+#   MTLS=1 bash scripts/smoke.sh https://localhost:8080
+#
+# APP_ENV stays local (the log email provider and the one-time code in the
+# auth log need it), but with all three TLS files set every listener demands
+# and verifies a client certificate: a dev service only skips the certificate
+# check when it runs without TLS files. Each service sees only its own key.
+#
+# The host reaches the three internal listeners on loopback ports 18081
+# (auth), 18082 (notification) and 18083 (orders) so the smoke test can
+# present, or withhold, a client certificate on a service's own port.
+
+x-tls: &tls
+  TLS_CA_PATH: /tls/ca.crt
+
+services:
+  gateway:
+    environment:
+      <<: *tls
+      TLS_CERT_PATH: /tls/gateway.crt
+      TLS_KEY_PATH: /tls/gateway.key
+      # The public listener serves TLS too (the gateway certificate, which names
+      # localhost): a plain public listener beside TLS files fails the container
+      # health check, because /app -healthcheck then speaks TLS to a plain port.
+      PUBLIC_TLS_CERT_PATH: /tls/gateway.crt
+      PUBLIC_TLS_KEY_PATH: /tls/gateway.key
+      ROUTES: /auth/=https://auth:8080,/notifications/=https://notification:8080,/orders/=https://orders:8080
+    volumes:
+      - ./certs/ca.crt:/tls/ca.crt:ro
+      - ./certs/gateway.crt:/tls/gateway.crt:ro
+      - ./certs/gateway.key:/tls/gateway.key:ro
+
+  auth:
+    environment:
+      <<: *tls
+      TLS_CERT_PATH: /tls/auth.crt
+      TLS_KEY_PATH: /tls/auth.key
+      JWT_JWKS_URL: https://auth:8080/internal/jwks
+    volumes:
+      - ./certs/ca.crt:/tls/ca.crt:ro
+      - ./certs/auth.crt:/tls/auth.crt:ro
+      - ./certs/auth.key:/tls/auth.key:ro
+    ports: ["127.0.0.1:18081:8080"]
+
+  notification:
+    environment:
+      <<: *tls
+      TLS_CERT_PATH: /tls/notification.crt
+      TLS_KEY_PATH: /tls/notification.key
+      JWT_JWKS_URL: https://auth:8080/internal/jwks
+    volumes:
+      - ./certs/ca.crt:/tls/ca.crt:ro
+      - ./certs/notification.crt:/tls/notification.crt:ro
+      - ./certs/notification.key:/tls/notification.key:ro
+    ports: ["127.0.0.1:18082:8080"]
+
+  orders:
+    environment:
+      <<: *tls
+      TLS_CERT_PATH: /tls/orders.crt
+      TLS_KEY_PATH: /tls/orders.key
+      JWT_JWKS_URL: https://auth:8080/internal/jwks
+    volumes:
+      - ./certs/ca.crt:/tls/ca.crt:ro
+      - ./certs/orders.crt:/tls/orders.crt:ro
+      - ./certs/orders.key:/tls/orders.key:ro
+    ports: ["127.0.0.1:18083:8080"]

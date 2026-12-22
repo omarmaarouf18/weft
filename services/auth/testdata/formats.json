@@ -1,0 +1,10 @@
+{
+  "code hash (HMAC-SHA256 of channel NUL destination NUL code), hex": "627b510c2a31df1e20a86255e10ddd20a2d359fc62af30da4fdf07275fb2078f",
+  "otp key (HMAC key from the secret, purpose otp), hex": "615fb2dc202c6df9a84da1f8ce36449bcacc0318694f0559411124daa248b6b2",
+  "store key of a pending code": "auth:otp:email:golden@example.com",
+  "store key of a refresh token (SHA-256 of the token)": "auth:refresh:15e2bd8f7dc610c619c1acb5f4e840233313ad6e526ad3bbb519b8f07c2efc9d",
+  "store key of a used refresh token": "auth:refresh-used:15e2bd8f7dc610c619c1acb5f4e840233313ad6e526ad3bbb519b8f07c2efc9d",
+  "stored pending code (JSON)": "{\"h\":\"627b510c2a31df1e20a86255e10ddd20a2d359fc62af30da4fdf07275fb2078f\",\"a\":2}",
+  "stored refresh record (JSON)": "{\"u\":\"user-1\",\"s\":\"sid-1\",\"c\":\"web\",\"m\":[\"otp\",\"email\"],\"i\":1767225600000}",
+  "user document (users collection)": "{\"_id\": \"user-1\",\"email\": \"golden@example.com\",\"role\": \"user\",\"created_at\": {\"$date\":{\"$numberLong\":\"1767225600000\"}}}"
+}

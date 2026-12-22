@@ -216,3 +216,61 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		wg.Wait()
 	})
 }
+
+// RunGetMany is the opt-in conformance suite of kv.BatchGetter (ADR 0009):
+// it skips when the store under test does not implement it, and Run never
+// includes it, so a store that passes Run today keeps passing.
+func RunGetMany(t *testing.T, newHarness func(t *testing.T) Harness) {
+	t.Helper()
+	ctx := context.Background()
+
+	t.Run("values in order, absent keys not found", func(t *testing.T) {
+		h := newHarness(t)
+		b, ok := h.Store.(kv.BatchGetter)
+		if !ok {
+			t.Skip("store does not implement kv.BatchGetter")
+		}
+		_ = h.Store.Set(ctx, "a", []byte("1"), 0)
+		_ = h.Store.Set(ctx, "c", []byte{0, 0xff}, 0)
+		_ = h.Store.Set(ctx, "empty", []byte{}, 0)
+		got, err := b.GetMany(ctx, []string{"a", "missing", "c", "a", "empty"})
+		if err != nil || len(got) != 5 {
+			t.Fatalf("GetMany = %v, %v; want 5 values", got, err)
+		}
+		want := []kv.Value{{Data: []byte("1"), Found: true}, {}, {Data: []byte{0, 0xff}, Found: true}, {Data: []byte("1"), Found: true}, {Found: true}}
+		for i := range want {
+			if got[i].Found != want[i].Found || !bytes.Equal(got[i].Data, want[i].Data) {
+				t.Errorf("GetMany[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("expired entries are not found", func(t *testing.T) {
+		h := newHarness(t)
+		b, ok := h.Store.(kv.BatchGetter)
+		if !ok {
+			t.Skip("store does not implement kv.BatchGetter")
+		}
+		_ = h.Store.Set(ctx, "short", []byte("x"), time.Second)
+		_ = h.Store.Set(ctx, "long", []byte("y"), 0)
+		h.Advance(2 * time.Second)
+		got, err := b.GetMany(ctx, []string{"short", "long"})
+		if err != nil || got[0].Found || !got[1].Found {
+			t.Fatalf("GetMany = %+v, %v; want [not found, found]", got, err)
+		}
+	})
+
+	t.Run("an empty key is rejected, no keys is empty", func(t *testing.T) {
+		h := newHarness(t)
+		b, ok := h.Store.(kv.BatchGetter)
+		if !ok {
+			t.Skip("store does not implement kv.BatchGetter")
+		}
+		if _, err := b.GetMany(ctx, []string{"a", ""}); !errors.Is(err, kv.ErrEmptyKey) {
+			t.Fatalf("GetMany with an empty key = %v, want kv.ErrEmptyKey", err)
+		}
+		if got, err := b.GetMany(ctx, nil); err != nil || len(got) != 0 {
+			t.Fatalf("GetMany(nil) = %v, %v; want no values", got, err)
+		}
+	})
+}

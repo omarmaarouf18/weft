@@ -42,8 +42,8 @@ configure ──▶ open drivers ──▶ setup ──▶ start ──▶ … s
  at once       capabilities    clients
 ```
 
-`service.Main` runs this, plus two flags for containers: `-check-env` validates the configuration and
-exits, `-healthcheck` probes the local `/healthz`.
+`service.Main` runs this, plus two flags for containers: `-check-env` runs the start-up configuration checks (settings, TLS files, driver settings, the bus
+driver) without connecting, and exits, `-healthcheck` probes the local `/healthz`.
 
 ## Rules the kit enforces
 

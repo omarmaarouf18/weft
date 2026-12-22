@@ -7,6 +7,7 @@ import (
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
+	"github.com/omarmaarouf18/weft/kit/internal/eventfixtures"
 	"github.com/omarmaarouf18/weft/kit/kv"
 	"github.com/omarmaarouf18/weft/kit/pubsub"
 )
@@ -24,6 +25,15 @@ func (d *downStore) Get(ctx context.Context, k string) ([]byte, bool, error) {
 		return nil, false, errors.New("connection refused")
 	}
 	return d.Store.Get(ctx, k)
+}
+
+// GetMany makes downStore a kv.BatchGetter, as the Redis driver's store is,
+// so the revocation tests below run on the one-request path.
+func (d *downStore) GetMany(ctx context.Context, keys []string) ([]kv.Value, error) {
+	if d.down {
+		return nil, errors.New("connection refused")
+	}
+	return kv.GetMany(ctx, d.Store, keys...)
 }
 
 func newManager(t *testing.T) (*Manager, *downStore) {
@@ -130,13 +140,21 @@ func TestFailsClosedWhenStoreIsDown(t *testing.T) {
 }
 
 func TestConstructionRules(t *testing.T) {
-	if _, err := New(Options{Keys: SharedSecret(secret)}); !errors.Is(err, ErrNoStore) {
+	k, err := GenerateSigningKey("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := NewSigningKeys(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Keys: sk}); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("no store outside dev: %v", err)
 	}
-	if _, err := New(Options{Keys: SharedSecret(secret), Dev: true}); err != nil {
+	if _, err := New(Options{Keys: sk, Dev: true}); err != nil {
 		t.Fatalf("dev without a store: %v", err)
 	}
-	if _, err := New(Options{Keys: SharedSecret(secret), Dev: true, AccessTTL: time.Minute}); err == nil {
+	if _, err := New(Options{Keys: sk, Dev: true, AccessTTL: time.Minute}); err == nil {
 		t.Fatal("TTL below minimum must be refused")
 	}
 	if _, err := New(Options{Dev: true}); err == nil {
@@ -157,13 +175,15 @@ func TestRevocationsAreAnnounced(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := m.RevokeSession(ctx, "s9"); err != nil {
+	// The payloads are the contract in docs/events.md: byte-for-byte the
+	// fixtures the consumer (ws) is tested with.
+	if err := m.RevokeSession(ctx, "sid-alice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.RevokeAllUserTokens(ctx, "u9"); err != nil {
+	if err := m.RevokeAllUserTokens(ctx, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`{"action":"SESSION_REVOKED","sid":"s9"}`, `{"action":"ACCOUNT_SUSPENDED","user_id":"u9"}`} {
+	for _, want := range []string{string(eventfixtures.SessionRevoked()), string(eventfixtures.AccountSuspended())} {
 		select {
 		case msg := <-got:
 			if msg != want {
@@ -172,5 +192,25 @@ func TestRevocationsAreAnnounced(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("event %s not published", want)
 		}
+	}
+}
+
+// TestDefaultAccessTTLIsFifteenMinutes: an issuer built without an explicit
+// lifetime issues 15-minute tokens, not day-long ones.
+func TestDefaultAccessTTLIsFifteenMinutes(t *testing.T) {
+	m, _ := newManager(t)
+	if m.AccessTTL() != 15*time.Minute || DefaultAccessTTL != 15*time.Minute {
+		t.Fatalf("AccessTTL = %v, DefaultAccessTTL = %v, want 15m", m.AccessTTL(), DefaultAccessTTL)
+	}
+	tok, err := m.Issue(Subject{UserID: "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.Verify(context.Background(), tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ExpiresAt.Sub(c.IssuedAt.Time); got != 15*time.Minute {
+		t.Fatalf("token lifetime = %v, want 15m", got)
 	}
 }

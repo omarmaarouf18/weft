@@ -1,3 +1,7 @@
+// Experimental: this package is not covered by the v1 compatibility promise
+// (docs/COMPATIBILITY.md, section 3) and may change in any release. No kit
+// package or ready service uses it.
+//
 // Package passwordpolicy implements the shared password strength policy
 // enforced wherever a password is set (SEC-03).
 //

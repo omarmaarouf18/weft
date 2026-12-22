@@ -3,8 +3,11 @@ package svcclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,10 +19,6 @@ func TestHeadersRetriesAndErrors(t *testing.T) {
 	var gets atomic.Int32
 	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Internal-Token") != "tok" {
-			w.WriteHeader(401)
-			return
-		}
 		switch r.URL.Path {
 		case "/flaky":
 			if gets.Add(1) < 3 {
@@ -37,7 +36,7 @@ func TestHeadersRetriesAndErrors(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(Options{Name: "users", BaseURL: srv.URL, InternalToken: "tok", AttemptTimeout: time.Second})
+	c, err := New(Options{Name: "users", BaseURL: srv.URL, AttemptTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +73,31 @@ func TestRejectsAbsolutePaths(t *testing.T) {
 	}
 	if _, err := New(Options{Name: "x", BaseURL: "users:8080"}); err == nil {
 		t.Fatal("relative base URL must be refused")
+	}
+}
+
+// TestResponseOverTheCapReturnsErrResponseTooLarge: callers outside the kit can
+// still detect a body over Options.MaxResponseBytes with errors.Is, now that the
+// resilience package behind it is internal.
+func TestResponseOverTheCapReturnsErrResponseTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", 4096)))
+	}))
+	defer srv.Close()
+	c, err := New(Options{Name: "big", BaseURL: srv.URL, MaxResponseBytes: 1024, MaxRetries: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := c.NewRequest(context.Background(), http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Send(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("read over the cap: err = %v, want ErrResponseTooLarge", err)
 	}
 }

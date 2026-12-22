@@ -20,7 +20,6 @@ Current state for an agent starting work today. Keep it short; history goes to C
 | No protobuf codegen in weft | needs protoc/buf | add `weft new proto` with buf |
 | Flutter core package | deferred by the owner | extract auth/api client/theme from saas-core and elmetr frontends |
 | Distroless base image not pinned by digest | dependabot will propose digests | accept the first docker PR |
-| Stack smoke test not run locally | Docker not available on the build machine | first CI run on GitHub |
 
 ## Next task
 

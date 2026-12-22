@@ -3,14 +3,11 @@
 // (JWT with role checks).
 //
 // Services identify each other by their mutual-TLS certificates (see
-// tlsx.PeerName): no secret shared between services is needed outside dev.
-// The shared header secrets remain for dev, where there is no TLS, and for
-// systems that have not issued service certificates yet.
+// tlsx.PeerName); no shared-header authentication fallback is supported.
 package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"slices"
@@ -19,12 +16,6 @@ import (
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/tlsx"
-)
-
-// Header names used between the gateway and services.
-const (
-	HeaderGatewaySecret = "X-Gateway-Secret"
-	HeaderInternalToken = "X-Internal-Token"
 )
 
 type ctxKey int
@@ -52,32 +43,6 @@ func ClaimsFrom(ctx context.Context) *jwt.Claims {
 	return c
 }
 
-func equal(got, want string) bool {
-	return got != "" && want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
-}
-
-// GatewayOnly rejects requests that did not come through the API gateway
-// (which sets X-Gateway-Secret). Prefer FromGateway, which checks the
-// gateway's certificate. Paths matching skip (health probes,
-// /internal/ routes guarded by InternalOnly) are let through.
-func GatewayOnly(secret string, skip ...string) httpx.Middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			for _, p := range skip {
-				if strings.HasPrefix(r.URL.Path, p) {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-			if !equal(r.Header.Get(HeaderGatewaySecret), secret) {
-				httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
 // ServiceOptions configures ServicesOnly.
 type ServiceOptions struct {
 	// Allow lists the services that may call (certificate names). Empty
@@ -88,24 +53,24 @@ type ServiceOptions struct {
 	// route for services must not be reachable through it, even if the
 	// gateway is compromised). A name in Allow wins.
 	Deny []string
-	// RequireCertificate refuses callers without a verified certificate.
-	// Set it outside dev.
-	RequireCertificate bool
-	// InternalToken authenticates callers without a certificate (dev, where
-	// there is no TLS). Empty: such callers are refused.
-	InternalToken string
+	// AllowWithoutCertificate lets callers without a verified certificate
+	// through, unnamed (ServiceFrom returns ""). It exists for dev, where
+	// services talk plain HTTP: set it only when config.Env.Dev() is true,
+	// as Service.ServicesOnly does. The zero value refuses such callers
+	// with 401, so a ServiceOptions built by hand fails closed.
+	AllowWithoutCertificate bool
 }
 
-// ServicesOnly lets only other services call: identified by their verified
-// client certificate (401 without one when RequireCertificate, 403 when the
-// name is not allowed), or in dev by the internal token. The caller's name
+// ServicesOnly lets only other services call, identified by their verified
+// client certificate: 403 when the name is not allowed, 401 without a
+// certificate unless AllowWithoutCertificate (dev) is set. The caller's name
 // is available to the handler through ServiceFrom.
 func ServicesOnly(o ServiceOptions) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			name := tlsx.PeerName(r.TLS)
 			if name == "" {
-				if o.RequireCertificate || !equal(r.Header.Get(HeaderInternalToken), o.InternalToken) {
+				if !o.AllowWithoutCertificate {
 					httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
 					return
 				}
@@ -129,17 +94,14 @@ type GatewayOptions struct {
 	// RequireCertificate refuses requests without a verified certificate
 	// (outside dev).
 	RequireCertificate bool
-	// Secret is the shared X-Gateway-Secret checked on requests without a
-	// certificate (dev, or a gateway without a service certificate). Empty:
-	// such requests pass in dev and are refused when RequireCertificate.
-	Secret string
 	// Skip lists path prefixes guarded otherwise (/internal/, probes).
 	Skip []string
 }
 
 // FromGateway lets public routes be reached only through the gateway: the
-// caller's verified certificate must name the gateway; without a
-// certificate, the shared secret is checked when one is configured.
+// caller's verified certificate must name the gateway. A caller without a
+// certificate is refused when RequireCertificate is set (outside dev) and
+// let through otherwise (dev, plain HTTP).
 func FromGateway(o GatewayOptions) httpx.Middleware {
 	if o.Identity == "" {
 		o.Identity = "gateway"
@@ -160,26 +122,6 @@ func FromGateway(o GatewayOptions) httpx.Middleware {
 					return
 				}
 			case o.RequireCertificate:
-				httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
-				return
-			case o.Secret != "" && !equal(r.Header.Get(HeaderGatewaySecret), o.Secret):
-				httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
-// InternalOnly requires the shared INTERNAL_SERVICE_TOKEN (service-to-service
-// calls; never forwarded by the gateway). Every service holding the token
-// can call every internal route: prefer ServicesOnly, which identifies the
-// caller by its certificate. InternalOnly stays for systems without service
-// certificates.
-func InternalOnly(token string) httpx.Middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !equal(r.Header.Get(HeaderInternalToken), token) {
 				httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
 				return
 			}
