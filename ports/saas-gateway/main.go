@@ -36,9 +36,11 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/config"
+	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 	gomongo "go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/omarmaarouf18/weft/drivers/mongo"
@@ -142,10 +144,10 @@ func setup(s *service.Service, db *gomongo.Database) error {
 
 	s.HandleFunc("/health", Health)
 	// Any service of the internal CA except this gateway itself.
-	s.Handle("/health/internal", s.ServicesOnly()(http.HandlerFunc(g.HealthInternal)))
+	s.Handle("/health/internal", servicesOnly(s)(http.HandlerFunc(g.HealthInternal)))
 	s.HandleFunc("/api/v1/admin/version-config", admin.VersionConfig)
-	s.Handle("/admin/version", s.ServicesOnly(callerConsole)(http.HandlerFunc(admin.ReviewerVersion)))
-	s.Handle("/admin/internal/audit", s.ServicesOnly(callerAuthService)(http.HandlerFunc(admin.AuditList)))
+	s.Handle("/admin/version", servicesOnly(s, callerConsole)(http.HandlerFunc(admin.ReviewerVersion)))
+	s.Handle("/admin/internal/audit", servicesOnly(s, callerAuthService)(http.HandlerFunc(admin.AuditList)))
 	s.HandleFunc("/", Info)
 	g.mount(s, routes)
 
@@ -155,6 +157,22 @@ func setup(s *service.Service, db *gomongo.Database) error {
 	}
 	s.Log.Info("gateway routes", slog.Any("routes", described))
 	return nil
+}
+
+// servicesOnly is s.ServicesOnly with the original gateway's answer for a
+// caller without a certificate: 403, where the kit answers 401.
+func servicesOnly(s *service.Service, allow ...string) httpx.Middleware {
+	guard := s.ServicesOnly(allow...)
+	return func(next http.Handler) http.Handler {
+		guarded := guard(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS != nil && tlsx.PeerName(r.TLS) == "" {
+				httpx.WriteSafeError(w, r, http.StatusForbidden, "forbidden", "forbidden", nil)
+				return
+			}
+			guarded.ServeHTTP(w, r)
+		})
+	}
 }
 
 // openStores opens the version policy and the admin audit records. Without

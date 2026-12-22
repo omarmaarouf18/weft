@@ -13,7 +13,22 @@
 # base file passes it to them) or, once they run on weft, JWT_JWKS_URL
 # pointing at https://auth-service:<port>/internal/jwks.
 services:
+  # Docker creates a fresh volume owned by root. The original image owned its
+  # directory as uid 100, gid 101 (appuser), so give the volume to the same
+  # user: both services can write it, before and after a rollback.
+  auth-storage-owner:
+    image: alpine:3.20
+    command: ["chown", "-R", "100:101", "/data/documents"]
+    network_mode: none
+    volumes:
+      - staging_documents_data:/data/documents
   auth-service:
+    # The original image's appuser, which owns the stored documents. The weft
+    # image's default user (65532) cannot write them.
+    user: "100:101"
+    depends_on:
+      auth-storage-owner:
+        condition: service_completed_successfully
     build: !override
       context: ${WEFT_DIR:?set WEFT_DIR to the weft checkout}
       dockerfile: Dockerfile

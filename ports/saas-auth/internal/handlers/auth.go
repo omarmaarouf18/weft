@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -104,7 +105,8 @@ type Config struct {
 	Chat         *svcclient.Client
 	Gateway      *svcclient.Client
 	// LegacyInternalToken is sent as X-Internal-Token to peers that are still
-	// the original services, which require it next to the certificate.
+	// the original services, which require it next to the certificate. It is
+	// also what lets a gateway verify a reviewer at /auth/reviewer/verify.
 	LegacyInternalToken string
 }
 
@@ -201,6 +203,12 @@ func (a *Auth) requireInternal(w http.ResponseWriter, r *http.Request) bool {
 	}
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized internal caller"})
 	return false
+}
+
+// hasLegacyToken reports whether r carries the shared token of the original
+// services. It never identifies a caller by itself; see VerifyReviewer.
+func (a *Auth) hasLegacyToken(r *http.Request) bool {
+	return a.legacyToken != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Token")), []byte(a.legacyToken)) == 1
 }
 
 // withLegacyToken adds the X-Internal-Token the original services still
@@ -3100,7 +3108,16 @@ func (a *Auth) VerifyReviewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reviewer, err := a.authenticateReviewerFrom(r, append([]string{CallerChat, CallerUser}, a.reviewerCallers...)...)
+	callers := append([]string{CallerChat, CallerUser, CallerNotification}, a.reviewerCallers...)
+	// The gateway forwards client traffic with its own certificate, so here
+	// that certificate alone means nothing. A gateway that still speaks the
+	// original protocol also sends the shared token, which every gateway
+	// strips from client requests. Migration only: off without
+	// LEGACY_INTERNAL_TOKEN.
+	if a.hasLegacyToken(r) {
+		callers = append(callers, a.gatewayIdentity)
+	}
+	reviewer, err := a.authenticateReviewerFrom(r, callers...)
 	if err != nil {
 		writeReviewerAuthError(w, err)
 		return
