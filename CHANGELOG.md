@@ -173,7 +173,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   can call the original auth-service while that one is not ported yet. `bench/saas-core` runs the same traffic against the original services
   and the ports and compares them (#39). `ports/saas-auth`
   and `ports/saas-user` must run as the original images' user (`user: "100:101"` in compose) to write
-  to existing storage volumes.
+  to existing storage volumes. `-check-env` of every port reports the service's own variables too.
+  `ports/saas-chat` refuses users auth-service marks inactive, and outside dev the published development
+  encryption key. In `ports/saas-user` a location update cannot pass the 3 s minimum while the previous
+  one is being recorded.
 - `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
   `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
   `service.WithConfigCheck` (a service's own settings are checked at start-up and by `-check-env`)
