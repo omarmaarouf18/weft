@@ -80,6 +80,9 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 - Blank `GATEWAY_SECRET`, `INTERNAL_SERVICE_TOKEN`, `JWT_SECRET` for the port itself (the kit stops at
   startup if they are set). The overlay does.
 - Certificates: `GATEWAY_IDENTITY=api-gateway`, `TLS_CERT_PATH`/`TLS_KEY_PATH`/`TLS_CA_PATH` as before.
+- **Storage user:** run the container as `user: "100:101"`. The original image's `appuser` owns the
+  existing volume; the weft image's default user (65532) cannot write it and every photo upload answers
+  503. The overlay does this, and gives a fresh volume to the same user. A rollback needs no `chown`.
 - Photos: mount the same volume. `STORAGE_BASE_DIR` is where the encrypted files are, `STORAGE_BASE_URL`
   the prefix of the signed links (default `/api/v1`, as before).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-user`
@@ -105,9 +108,10 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
   only from the gateway certificate) and the legacy-token shim (sent only when configured).
 - Tests that need MongoDB skip without `TEST_MONGO_URI`; CI's Gate job has `mongo:7`, so every test runs
   there.
-- Not covered here: saas-core's e2e suite against the port, the TLS listener behind the real Caddy, Redis
-  itself (the kit's in-memory stand-ins were used in tests, so the Redis implementation of the reservation
-  trick is covered by the kit's own driver tests only), and the Google Maps calls against the real service.
+- saas-core's e2e suite passes on its staging stack (real gateway, Caddy, MongoDB 7, Redis 7, mutual TLS)
+  with this port alone, unchanged: every one of the 191 tests and subtests the original stack passes. It
+  also passes with all five ports together.
+- Not covered here: the Google Maps calls against the real service.
 
 ## Staging test against the real saas-core stack
 

@@ -101,6 +101,9 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
 - Store contract test: the same assertions run on the in-memory store and on MongoDB when
   `TEST_MONGO_URI` is set (CI has `mongo:7`). **Not run in the session that wrote the port** (no
   MongoDB there): CI is the first run on MongoDB.
+- saas-core's e2e suite passes unchanged on its staging stack (real gateway, Caddy, MongoDB 7, Redis 7,
+  mutual TLS) with this port next to the original services: every one of the 191 tests and subtests the
+  original stack passes. It also passes with all five ports together.
 - Not covered here: saas-core's e2e tests that build and start the original notification binary
   (`push_fcm_oauth_test.go`, `push_l10n_test.go`) test the original, not the port. Their
   scenarios are covered by this port's push tests with a fake dispatcher and by the copied `fcm`

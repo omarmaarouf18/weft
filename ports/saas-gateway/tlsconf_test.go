@@ -172,6 +172,13 @@ func TestListenerServesTwoIdentities(t *testing.T) {
 			t.Errorf("/admin/internal/audit as %s: %d %v, want %d", caller, code, err, want)
 		}
 	}
+	// Without a certificate the internal routes answer 403, in dev too: this
+	// listener can check certificates (the service runs with APP_ENV=test).
+	for _, path := range []string{"/health/internal", "/admin/version", "/admin/internal/audit"} {
+		if code, _, err := get(path, "edge.example", externalRoots); err != nil || code != 403 {
+			t.Errorf("%s without a certificate: %d %v, want 403", path, code, err)
+		}
+	}
 	// Also over the external name: the certificate is optional there, not ignored.
 	if code, _, err := get("/admin/internal/audit", "edge.example", externalRoots, internalCA.clientCert(t, "auth-service")); err != nil || code != 200 {
 		t.Errorf("auth-service certificate on the external name: %d %v", code, err)

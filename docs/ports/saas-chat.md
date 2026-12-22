@@ -121,6 +121,10 @@ new attachments volume.
 Contract details found while preparing it, now pinned by `TestTicketBadTokenStatus`: an invalid
 user token is 403 on `POST /chat/tickets` and 401 on `GET /chat/tickets/mine`, as in the original.
 
+The suite passes with this port except `Item_9b_-_Ticket_Context_Hygiene`, which expects the original's
+identifier-only `context_id`. The port accepts free text on purpose (the app sends the ticket's subject)
+and refuses control characters.
+
 ## Production soak (#40)
 
 #40 asks for days of real traffic in a production-like staging. The port went further: it serves

@@ -90,18 +90,49 @@ func TestServiceCertificatesIdentifyInternalCallers(t *testing.T) {
 		h(rec, req)
 		return rec
 	}
-	for _, name := range []string{CallerChat, CallerUser, CallerConsole} {
+	for _, name := range []string{CallerChat, CallerUser, CallerNotification, CallerConsole} {
 		if rec := verify(a.VerifyReviewer, peerTLS(name)); rec.Code != http.StatusOK {
 			t.Fatalf("%s certificate: GET /auth/reviewer/verify = %d %s", name, rec.Code, rec.Body.String())
 		}
 	}
 	for name, state := range map[string]*tls.ConnectionState{
-		"api-gateway": peerTLS("api-gateway"), "notification-service": peerTLS(CallerNotification), "no TLS": nil,
+		"api-gateway": peerTLS("api-gateway"), "stranger": peerTLS("stranger"), "no TLS": nil,
 	} {
 		if rec := verify(a.VerifyReviewer, state); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s: GET /auth/reviewer/verify = %d, want 401", name, rec.Code)
 		}
 	}
+
+	// A gateway that still speaks the original protocol: its certificate and
+	// the shared token together, and only while the token is configured.
+	viaGateway := func(cert, token string) int {
+		req := httptest.NewRequest(http.MethodGet, "/auth/reviewer/verify", nil)
+		req.RemoteAddr = "172.20.0.9:50000"
+		req.TLS = peerTLS(cert)
+		req.Header.Set("X-Reviewer-Token", reviewerToken)
+		req.Header.Set("X-Internal-Token", token)
+		rec := httptest.NewRecorder()
+		a.VerifyReviewer(rec, req)
+		return rec.Code
+	}
+	if got := viaGateway("api-gateway", ""); got != http.StatusUnauthorized {
+		t.Errorf("shim off, empty token: %d, want 401", got)
+	}
+	a.legacyToken = "legacy-internal-token"
+	for _, c := range []struct {
+		cert, token string
+		want        int
+	}{
+		{"api-gateway", "legacy-internal-token", http.StatusOK},
+		{"api-gateway", "wrong", http.StatusUnauthorized},
+		{"api-gateway", "", http.StatusUnauthorized},
+		{"stranger", "legacy-internal-token", http.StatusUnauthorized},
+	} {
+		if got := viaGateway(c.cert, c.token); got != c.want {
+			t.Errorf("%s certificate, token %q: %d, want %d", c.cert, c.token, got, c.want)
+		}
+	}
+	a.legacyToken = ""
 
 	// The gateway's own verify path takes the gateway certificate and nobody else's.
 	if rec := verify(a.VerifyReviewerFromGateway, peerTLS("api-gateway")); rec.Code != http.StatusOK {

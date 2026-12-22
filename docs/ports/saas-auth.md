@@ -81,11 +81,16 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
 - **Callers that are still the original services** keep working: they present their own certificate
   (the port checks its name against `INTERNAL_CALLERS`) and the `X-Internal-Token` they also send is
   ignored.
-- The api-gateway port verifies reviewers at `/internal/reviewer/verify`; with the original gateway
-  nothing changes (`/auth/reviewer/verify` with its certificate is the console's and chat's path).
+- The api-gateway port verifies reviewers at `/internal/reviewer/verify`. The original gateway, and the
+  port while it has `LEGACY_INTERNAL_TOKEN` set, call `/auth/reviewer/verify`: the port accepts the
+  gateway's certificate there only together with the shared token, and only while its own
+  `LEGACY_INTERNAL_TOKEN` is set. Unset it in both once every service runs on weft.
 - Blank `GATEWAY_SECRET`, `INTERNAL_SERVICE_TOKEN`, `JWT_SECRET` for the port itself (the kit stops
   at startup if they are set). The overlay does.
 - Certificates: `GATEWAY_IDENTITY=api-gateway`, `TLS_CERT_PATH`/`TLS_KEY_PATH`/`TLS_CA_PATH` as before.
+- **Storage user:** run the container as `user: "100:101"`. The original image's `appuser` owns the
+  existing volume; the weft image's default user (65532) cannot write it and every KYB/KYE upload answers
+  500. The overlay does this, and gives a fresh volume to the same user. A rollback needs no `chown`.
 - Documents: mount the same volume. `STORAGE_BASE_DIR` is where the encrypted files are, `STORAGE_BASE_URL`
   the prefix of the signed links (default `/api/v1`, as before).
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-auth`
@@ -109,9 +114,11 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
   only from the gateway certificate).
 - Tests that need MongoDB skip without `TEST_MONGO_URI`; CI's Gate job has `mongo:7`, so every test
   runs there.
-- Not covered here: saas-core's e2e suite against the port, the TLS listener behind the real Caddy, and
-  the Resend call against the real service. The staging overlay below is the way to run the first two.
-  Redis was not run in this session either (the kit's in-memory stand-ins were used in tests).
+- saas-core's e2e suite passes on its staging stack (real gateway, Caddy, MongoDB 7, Redis 7, mutual TLS)
+  with this port alone and with all five ports together: every one of the 191 tests and subtests the
+  original stack passes. One helper of the suite was adapted: `FlushReviewerRateLimits` must also clear
+  `ratelimit:*:auth:reviewer*`, the port's names for the reviewer lockout keys.
+- Not covered here: the Resend call against the real service.
 
 ## Staging test against the real saas-core stack
 
