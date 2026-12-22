@@ -6,13 +6,19 @@
 #   scripts/modules.sh --libs   the library modules, which are what consumers
 #                               `go get` and what releases tag: kit first,
 #                               then drivers/<name>. Applications (services,
-#                               examples, ports) and tools are never tagged
-#                               as modules.
+#                               examples, ports) are never tagged as modules.
+#   scripts/modules.sh --tagged what a release tags as a Go module: the
+#                               library modules, then tools/weft, the CLI that
+#                               `go install .../tools/weft@vX.Y.Z` installs.
+#                               It requires nothing from the repository, so it
+#                               is not a library: api-check and kit-version
+#                               leave it alone.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 all() { sed -n '/^use (/,/^)/p' "$ROOT/go.work" | grep -E '^\s+\./' | sed -E 's#^\s+\./##'; }
 case "${1:-}" in
 "") all ;;
 --libs) { echo kit; all | grep '^drivers/' || true; } ;;
-*) echo "usage: scripts/modules.sh [--libs]" >&2; exit 2 ;;
+--tagged) { echo kit; all | grep '^drivers/' || true; all | grep -x 'tools/weft' || true; } ;;
+*) echo "usage: scripts/modules.sh [--libs|--tagged]" >&2; exit 2 ;;
 esac

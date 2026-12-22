@@ -36,10 +36,45 @@ type Store interface {
 	Replace(ctx context.Context, key string, value []byte) (bool, error)
 }
 
-// SetNXer is implemented by stores that can claim a key atomically. Both
-// stores in this module (Memory and the Redis driver's KV) implement it; it
-// is a separate interface so that a Store written elsewhere stays valid.
-// Call it through the SetNX function.
+// Value is one result of GetMany: the value of a key and whether it exists.
+type Value struct {
+	Data  []byte
+	Found bool
+}
+
+// BatchGetter is an optional interface of a Store (ADR 0009): it reads
+// several keys in one request. Redis answers it with one MGET, so a caller
+// that needs several markers per operation (token revocation checks four)
+// makes one round trip instead of one per marker. Use GetMany, which falls
+// back to one Get per key for a store without it.
+//
+// GetMany returns one Value per key, in order, and fails as a whole: a
+// failure is an infrastructure error, never a missing key. It is not
+// atomic across keys. On a sharded store all keys must live on one shard.
+type BatchGetter interface {
+	GetMany(ctx context.Context, keys []string) ([]Value, error)
+}
+
+// GetMany reads keys from s, in one request when s implements BatchGetter
+// and with one Get per key otherwise. An empty key is ErrEmptyKey.
+func GetMany(ctx context.Context, s Store, keys ...string) ([]Value, error) {
+	if b, ok := s.(BatchGetter); ok {
+		return b.GetMany(ctx, keys)
+	}
+	out := make([]Value, len(keys))
+	for i, k := range keys {
+		v, found, err := s.Get(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = Value{Data: v, Found: found}
+	}
+	return out, nil
+}
+
+// SetNXer is an optional interface of a Store (ADR 0009): it claims a key
+// atomically. Memory and the Redis driver's KV (SET NX PX) implement it.
+// Use SetNX, which reports ErrNoSetNX for a store without it.
 type SetNXer interface {
 	// SetNX stores value under key with ttl only if key is absent (a missing
 	// or expired entry counts as absent), and reports whether it did. When
@@ -113,6 +148,31 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	return append([]byte(nil), e.value...), true, nil
+}
+
+// GetMany implements BatchGetter.
+func (m *Memory) GetMany(_ context.Context, keys []string) ([]Value, error) {
+	for _, k := range keys {
+		if k == "" {
+			return nil, ErrEmptyKey
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	out := make([]Value, len(keys))
+	for i, k := range keys {
+		e, ok := m.items[k]
+		if !ok {
+			continue
+		}
+		if e.expired(now) {
+			delete(m.items, k)
+			continue
+		}
+		out[i] = Value{Data: append([]byte(nil), e.value...), Found: true}
+	}
+	return out, nil
 }
 
 // Set implements Store.

@@ -35,6 +35,32 @@ func (s *KV) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	return v, true, nil
 }
 
+// GetMany implements kv.BatchGetter with one MGET. Redis Cluster needs every
+// key in one slot for MGET; the driver supports a single node or Sentinel.
+func (s *KV) GetMany(ctx context.Context, keys []string) ([]kv.Value, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	full := make([]string, len(keys))
+	for i, k := range keys {
+		if k == "" {
+			return nil, kv.ErrEmptyKey
+		}
+		full[i] = s.prefix + k
+	}
+	vals, err := s.rdb.MGet(ctx, full...).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kv.Value, len(keys))
+	for i, v := range vals {
+		if str, ok := v.(string); ok {
+			out[i] = kv.Value{Data: []byte(str), Found: true}
+		}
+	}
+	return out, nil
+}
+
 // Set implements kv.Store.
 func (s *KV) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	if key == "" {

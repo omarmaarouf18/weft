@@ -1,3 +1,7 @@
+// Experimental: this package is not covered by the v1 compatibility promise
+// (docs/COMPATIBILITY.md, section 3) and may change in any release. Drivers
+// in other modules use it, so it cannot be internal.
+//
 // Package redact provides logging-safe redaction helpers shared by all
 // services (A2). Credentials must never reach stdout log shippers:
 // connection URIs routinely embed userinfo and credential-bearing query

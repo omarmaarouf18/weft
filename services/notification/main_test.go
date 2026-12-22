@@ -16,11 +16,9 @@ import (
 	"github.com/omarmaarouf18/weft/kit/testutil"
 )
 
-const internalTok = "internal-token-internal-token-001"
-
 func TestInboxLivePushAndBus(t *testing.T) {
 	tk := testutil.NewTokens(t)
-	env := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": tk.PublicKeys, "INTERNAL_SERVICE_TOKEN": internalTok}
+	env := map[string]string{"APP_ENV": "test", "JWT_PUBLIC_KEYS": tk.PublicKeys}
 	s, err := service.New("notification", service.WithGetenv(func(k string) string { return env[k] }), service.WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
@@ -64,10 +62,7 @@ func TestInboxLivePushAndBus(t *testing.T) {
 	defer conn.Close()
 	time.Sleep(100 * time.Millisecond)
 
-	if st, _ := do("POST", "/internal/notifications", "", Request{UserID: "alice", Title: "hi"}); st != 401 {
-		t.Fatalf("internal route without token: %d", st)
-	}
-	st, item := do("POST", "/internal/notifications", "", Request{UserID: "alice", Title: "Welcome", Body: "hello"}, "X-Internal-Token", internalTok)
+	st, item := do("POST", "/internal/notifications", "", Request{UserID: "alice", Title: "Welcome", Body: "hello"})
 	if st != 201 {
 		t.Fatalf("internal send: %d %v", st, item)
 	}

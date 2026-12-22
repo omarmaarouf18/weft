@@ -28,8 +28,12 @@ jobs:
     name: Gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Store contract tests run against a real MongoDB here (TEST_MONGO_URI);
-    # locally they use the in-memory double only.
+    # Store contract tests run against a real MongoDB here (TEST_MONGO_URI),
+    # and the Redis driver's TestReal* tests against a real Redis
+    # (TEST_REDIS_URI; they flush database 15). Locally both are skipped
+    # unless the variables are set, and the fakes (in-memory, miniredis) run.
+    # The Test*Outage* tests kill each of them (through a local TCP proxy)
+    # under a running component and check it denies and recovers.
     services:
       mongo:
         image: mongo:7
@@ -37,8 +41,15 @@ jobs:
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1})'"
           --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       TEST_MONGO_URI: mongodb://localhost:27017
+      TEST_REDIS_URI: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +58,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: '**/go.sum'
 
       - name: Install actionlint
@@ -76,36 +87,107 @@ jobs:
             bash scripts/gitleaks-scan.sh range "$PUSH_BEFORE" "$GITHUB_SHA"
           fi
 
-  # The real stack: build every image and run a sign-in through the gateway.
-  stack:
-    name: Stack smoke test
+  # The v1 promise for Go consumers: a pull request must not break the exported
+  # API of kit or a driver (docs/COMPATIBILITY.md). apidiff compares the merge
+  # result with the pull request's base commit; an intended break is listed,
+  # with a reason, in .github/api-breaks.allow. Needs no services, so it runs
+  # next to the gate.
+  api:
+    name: API compatibility
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    needs: gate
-    timeout-minutes: 20
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Compare the exported Go API with the base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/api-check.sh --base "$PR_BASE"
+
+  # The oldest Go a consumer may build the libraries with (docs/COMPATIBILITY.md,
+  # "Supported platforms"): kit and every driver are built, vetted and tested
+  # with exactly the toolchain of kit/go.mod's go directive, then cross-built
+  # for the supported platforms with the pinned one. scripts/go-floor.sh.
+  go-floor:
+    name: Go floor
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Test the floor and cross-build
+        run: bash scripts/go-floor.sh
+
+  # The real stack: build every image, then run scripts/smoke.sh twice: against
+  # the plain dev stack, and against the same images with mutual TLS between
+  # every service (deploy/docker-compose.mtls.yml, throwaway certificates).
+  # smoke.sh checks sign-in, JWKS verification, refresh-token reuse, WebSocket
+  # close on logout and, on the mTLS stack, who may call which listener.
+  # "Stack smoke test" is a required status check on dev (.github/rulesets).
+  stack:
+    name: Stack smoke test
+    runs-on: ubuntu-latest
+    needs: gate
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # scripts/smoke.sh builds a small WebSocket client (services/e2e/wsprobe).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
 
       - name: Start the stack
         run: |
           cp deploy/.env.example deploy/.env
           docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build -d --wait --wait-timeout 300
 
-      - name: Sign in through the gateway
+      - name: Smoke test, plain stack
         run: bash scripts/smoke.sh http://localhost:8080
+
+      - name: Stop the plain stack
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env down -v
+
+      - name: Start the stack with mutual TLS between services
+        run: |
+          bash scripts/smoke-certs.sh
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env up --build -d --wait --wait-timeout 300
+
+      - name: Smoke test, mutual TLS
+        env:
+          MTLS: '1'
+        run: bash scripts/smoke.sh https://localhost:8080
 
       - name: Logs on failure
         if: failure()
-        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs --no-color --tail=200
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env logs --no-color --tail=200
 
       - name: Stop the stack
         if: always()
-        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env down -v
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env down -v
 
   # Beta publish: after Gate + Stack pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it and push the tags
-  # atomically with RELEASE_TOKEN, then dispatch release.yml (GitHub skips push
+  # atomically with a GitHub App installation token, then dispatch release.yml (GitHub skips push
   # events when more than three tags are pushed at once). release.yml creates
   # the GitHub prerelease and the :beta images. Only runs when
   # BETA_PUBLISH == 'true' or on workflow_dispatch with dry_run=false.
@@ -132,7 +214,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: '**/go.sum'
 
       - name: Install tools
@@ -239,11 +321,35 @@ jobs:
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          mapfile -t libs < <(bash scripts/modules.sh --libs)
+          mapfile -t libs < <(bash scripts/modules.sh --tagged)
           for lib in "${libs[@]}"; do
             echo "building $lib with GOWORK=off"
             ( cd "$lib" && GOWORK=off go build ./... )
           done
+
+      # Tags pushed with github.token would be refused by the tag ruleset, so a
+      # real publish mints a short-lived installation token for the weft GitHub
+      # App (it is a ruleset bypass actor). The token is limited to this
+      # repository and to Contents: write, and is revoked when the job ends.
+      - name: Require the GitHub App credentials
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        env:
+          APP_CLIENT_ID: ${{ vars.WEFT_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "${APP_CLIENT_ID:-}" ] || [ -z "${APP_PRIVATE_KEY:-}" ]; then
+            echo "::error::A real publish needs the repository variable WEFT_APP_CLIENT_ID and the secret WEFT_APP_PRIVATE_KEY (see docs/CI_CD_AND_HOOKS.md, GitHub App)"
+            exit 1
+          fi
+
+      - name: Create the GitHub App token
+        id: app_token
+        if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WEFT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WEFT_APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Tag and push beta tags
         id: push_tags
@@ -251,27 +357,21 @@ jobs:
         env:
           BETA_TAG: ${{ steps.version.outputs.beta_tag }}
           RELEASE_COMMIT: ${{ steps.release_commit.outputs.release_commit }}
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
-          DRY_RUN: ${{ env.DRY_RUN }}
+          TOKEN: ${{ steps.app_token.outputs.token }}
         run: |
           set -euo pipefail
-          if [ "$DRY_RUN" = "false" ] && [ -z "${RELEASE_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is required for a real publish: it carries the ruleset bypass for the tag push"
-            exit 1
-          fi
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # Tag the repository at the release commit
           git tag -a "$BETA_TAG" -m "weft $BETA_TAG" "$RELEASE_COMMIT"
 
-          # Tag each library module
-          mapfile -t libs < <(bash scripts/modules.sh --libs)
+          # Tag each library module and the weft CLI (modules.sh --tagged)
+          mapfile -t libs < <(bash scripts/modules.sh --tagged)
           for lib in "${libs[@]}"; do
             git tag -a "$lib/$BETA_TAG" -m "$lib $BETA_TAG" "$RELEASE_COMMIT"
           done
 
-          # Push all tags atomically; the token bypasses the tag ruleset.
+          # Push all tags atomically; the App bypasses the tag ruleset.
           refs=("$BETA_TAG")
           for lib in "${libs[@]}"; do refs+=("$lib/$BETA_TAG"); done
           git push --atomic origin "${refs[@]/#/refs/tags/}"
@@ -280,7 +380,7 @@ jobs:
           for ref in "${refs[@]}"; do echo "  $ref"; done
 
       # GitHub skips push events when more than three tags are pushed at once
-      # (a release pushes five), so dispatch the release workflow explicitly.
+      # (a release pushes six), so dispatch the release workflow explicitly.
       - name: Trigger the release workflow
         if: env.DRY_RUN == 'false' && steps.version.outputs.skip != 'true'
         env:
@@ -305,7 +405,7 @@ jobs:
             echo "Would create tags: $BETA_TAG, kit/$BETA_TAG, drivers/redis/$BETA_TAG, drivers/mongo/$BETA_TAG, drivers/otlp/$BETA_TAG"
             echo "Would create a detached release commit with updated driver go.mod files"
             echo "Would verify with a GOWORK=off build of every library module"
-            echo "Would push tags atomically with RELEASE_TOKEN; release.yml then creates the prerelease and the :beta images"
+            echo "Would push tags atomically with a GitHub App token; release.yml then creates the prerelease and the :beta images"
             echo "Set repository variable BETA_PUBLISH=true to enable real publishing"
             echo "Or run workflow_dispatch with dry_run=false (BETA_PUBLISH must still be true)"
             echo "================="

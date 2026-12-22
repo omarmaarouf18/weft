@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
 # scripts/install-tools.sh — install the pinned gate and upgrade tools
-# (gosec, govulncheck, gitleaks, and optionally benchstat). Used by
+# (gosec, govulncheck, gitleaks, and optionally benchstat and apidiff). Used by
 # scripts/gate.sh, scripts/go-upgrade.sh, and CI, so all scan/compare with
 # the same versions. Versions come only from tools/versions.env.
 #
-# Usage: scripts/install-tools.sh [tool...]   (default: govulncheck gosec gitleaks; "all" adds benchstat)
+# Usage: scripts/install-tools.sh [tool...]   (default: govulncheck gosec gitleaks; "all" adds benchstat and apidiff)
 #
 # Each tool is built once into ${XDG_CACHE_HOME:-~/.cache}/weft-tools/
 # <name>-<version>/ and reused offline afterwards. A failed install is fatal:
 # there is no fallback to @latest and no "skip the scan" path.
 #
-# stdout: KEY=<absolute path> per requested tool (GOSEC_BIN, GOVULNCHECK_BIN, GITLEAKS_BIN, BENCHSTAT_BIN).
+# stdout: KEY=<absolute path> per requested tool (GOSEC_BIN, GOVULNCHECK_BIN, GITLEAKS_BIN, BENCHSTAT_BIN, APIDIFF_BIN).
 # stderr: progress.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../tools/versions.env
 . "$ROOT/tools/versions.env"
-for var in GO_VERSION GOSEC_VERSION GOSEC_XTOOLS_VERSION GOVULNCHECK_VERSION GITLEAKS_VERSION BENCHSTAT_VERSION; do
+for var in GO_VERSION GOSEC_VERSION GOSEC_XTOOLS_VERSION GOVULNCHECK_VERSION GITLEAKS_VERSION BENCHSTAT_VERSION APIDIFF_VERSION; do
 	[ -n "${!var:-}" ] || { echo "ERROR: $var is not set in tools/versions.env" >&2; exit 1; }
 done
 
@@ -63,7 +63,7 @@ install_gosec() {
 if [ "$#" -eq 0 ]; then
 	set -- govulncheck gosec gitleaks
 elif [ "$#" -eq 1 ] && [ "$1" = "all" ]; then
-	set -- govulncheck gosec gitleaks benchstat
+	set -- govulncheck gosec gitleaks benchstat apidiff
 fi
 
 for tool in "$@"; do
@@ -84,8 +84,12 @@ for tool in "$@"; do
 		install_go_tool benchstat "$CACHE_ROOT/benchstat-$BENCHSTAT_VERSION-go$GO_VERSION" \
 			"golang.org/x/perf/cmd/benchstat@$BENCHSTAT_VERSION"
 		;;
+	apidiff)
+		install_go_tool apidiff "$CACHE_ROOT/apidiff-$APIDIFF_VERSION-go$GO_VERSION" \
+			"golang.org/x/exp/cmd/apidiff@$APIDIFF_VERSION"
+		;;
 	*)
-		echo "ERROR: unknown tool $tool (expected govulncheck, gosec, gitleaks, benchstat, or all)" >&2
+		echo "ERROR: unknown tool $tool (expected govulncheck, gosec, gitleaks, benchstat, apidiff, or all)" >&2
 		exit 2
 		;;
 	esac

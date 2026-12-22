@@ -26,8 +26,9 @@ both clients whether it used them or not.
 4. **Every capability has an exported conformance suite** (`bustest`, `kvtest`, `pubsubtest`,
    `ratelimittest`). The memory implementation and every driver run the same suite, so a new driver
    is correct when the suite passes.
-5. **Missing capabilities**: the bus falls back to the in-process bus with a warning. In dev
-   (`APP_ENV=local|test`) a missing `kv`, `pubsub` or `ratelimit` store gets its in-process
+5. **Missing capabilities**: outside dev a service without a bus driver does not start (the
+   in-process bus would lose events silently); `service.WithoutBus()` opts out a service that neither
+   publishes nor subscribes. In dev (`APP_ENV=local|test`) a missing bus, `kv`, `pubsub` or `ratelimit` store gets its in-process
    implementation, so a service runs and tests with no infrastructure. Outside dev it stays nil and
    its users fail closed or stay local: `jwt` refuses to start without a `kv.Store`, rate limiters
    deny every request without a store, `ws` without pub/sub delivers on the local instance only.

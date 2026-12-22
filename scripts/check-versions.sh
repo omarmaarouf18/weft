@@ -9,6 +9,8 @@
 #   go.work and non-library modules `go` directive: between the library floor and GO_VERSION
 #   .github/workflows/*.yml: every hardcoded `go-version:` line
 #   Dockerfile: `FROM golang:<GO_VERSION>`
+#   docs/COMPATIBILITY.md "Supported platforms": the Go floor it promises is
+#   the kit/go.mod `go` directive (scripts/go-floor.sh tests that floor in CI)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -85,6 +87,15 @@ done
 for v in $(grep -oE "FROM golang:[0-9][0-9.]*" Dockerfile | grep -oE "[0-9][0-9.]*$"); do
 	[ "$v" = "$GO_VERSION" ] || { echo "BLOCKED: Dockerfile uses golang:$v, want $GO_VERSION"; fail=1; }
 done
+
+doc_floor=$(sed -n 's/^| Go (library modules) | \*\*\([0-9][0-9.]*\)\*\*.*/\1/p' docs/COMPATIBILITY.md | head -1)
+if [ -z "$doc_floor" ]; then
+	echo "BLOCKED: docs/COMPATIBILITY.md has no 'Go (library modules)' row in Supported platforms"
+	fail=1
+elif [ -n "$kit_lang" ] && [ "$doc_floor" != "$kit_lang" ]; then
+	echo "BLOCKED: docs/COMPATIBILITY.md promises Go $doc_floor, but kit/go.mod declares go $kit_lang"
+	fail=1
+fi
 
 [ "$fail" -eq 0 ] && echo "versions: OK (Go $GO_VERSION, floor ${kit_lang:-?})"
 exit "$fail"

@@ -51,6 +51,9 @@ jobs:
           - { name: gateway, pkg: services/gateway }
           - { name: auth, pkg: services/auth }
           - { name: notification, pkg: services/notification }
+          # saas-core's chat-service rebuilt on weft, for saas-core's production
+          # compose (ghcr.io/<owner>/weft-saas-chat). See docs/ports/saas-chat.md.
+          - { name: saas-chat, pkg: ports/saas-chat }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

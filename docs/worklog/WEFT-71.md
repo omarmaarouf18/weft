@@ -145,6 +145,8 @@ A throwaway git repository was used to exercise the version code:
 3. Create `RELEASE_TOKEN` (fine-grained PAT or GitHub App installation token) with
    `Contents: Read/Write` and `Workflows: Read`; the account/app must be a ruleset bypass
    actor.
+   (Superseded: the workflows now mint a GitHub App installation token instead of reading
+   `RELEASE_TOKEN`; follow "GitHub App" in docs/CI_CD_AND_HOOKS.md.)
 4. Run `bash scripts/apply-rulesets.sh` to apply the rulesets and create the `release`
    environment with the owner as required reviewer.
 5. Run `release-stable.yml` for the first stable tag; it creates `main` by fast-forward

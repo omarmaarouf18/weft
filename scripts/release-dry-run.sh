@@ -10,16 +10,18 @@
 #
 #   1. refusals: placeholder requirements, a v2 tag without /v2 paths;
 #   2. v1.0.0-rc.1, then v1.0.0: make kit-version, tidy and build the modules,
-#      commit, release: every library module tagged, the drivers and the
-#      applications move from the placeholder to the rc and then to v1.0.0;
+#      commit, release: every library module and tools/weft tagged, the drivers and the
+#      applications move from the placeholder to the rc and then to v1.0.0; the rc
+#      leaves main where it was, v1.0.0 moves it; a beta is refused;
 #   3. v1.0.1, a patch release that does not touch the drivers: allowed, and
 #      the drivers keep requiring kit v1.0.0 (the lowest policy);
 #   4. refusals: a requirement newer than the release, a pre-release in a
 #      stable release, a kit tag that does not exist;
 #   5. consumer resolution (skipped with --no-consumer, needs the Go module
 #      proxy for third-party dependencies): a new module that runs `go get`
-#      for each tagged module resolves and builds, and drivers/<name>@v1.0.1
-#      pulls kit v1.0.0, not v1.0.1.
+#      for each tagged module resolves and builds, drivers/<name>@v1.0.1
+#      pulls kit v1.0.0, not v1.0.1, and go install tools/weft@v1.0.1
+#      generates a service that requires kit v1.0.1 and builds.
 #
 # The full gate is not run here: the rehearsal writes a stamp for the temp
 # repository by hand. It tests the release mechanics, not the code.
@@ -47,6 +49,13 @@ mkdir "$REPO"
 # Files in the working tree (tracked or not, ignored ones excluded); a tracked file deleted but not yet staged is skipped.
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done | tar --null -T - -cf -) | tar -xf - -C "$REPO"
 cd "$REPO"
+# The rehearsal is of the FIRST release, so it starts from the placeholder kit requirements that
+# a tree has before `make kit-version`. The tree being checked may already be past that (the
+# release-prep commit applies kit-version); put every module back to the placeholder in the clone.
+for m in $(bash scripts/modules.sh | grep -v '^kit$'); do
+	(cd "$m" && GOWORK=off go mod edit -json | jq -e --arg p "$KIT" '.Require[]?|select(.Path==$p)' >/dev/null \
+		&& GOWORK=off go mod edit -require="$KIT@v0.0.0") || true
+done
 git init -q -b dev
 git config user.name "release dry run"
 git config user.email "dry-run@example.invalid"
@@ -107,8 +116,11 @@ commit_all "changelog v1.0.0-rc.1"
 bash scripts/kit-version.sh v1.0.0-rc.1
 tidy_and_build
 commit_all "kit-version v1.0.0-rc.1"
+expect_blocked "a beta is not cut here" bash scripts/release.sh v1.0.0-beta.1
 bash scripts/release.sh v1.0.0-rc.1 >/dev/null
 echo "-- after the release candidate:"
+if [ -z "$(git ls-remote origin refs/heads/main)" ]; then ok "main was not moved by the release candidate"; else bad "the release candidate moved main"; fi
+if [ -n "$(git ls-remote --tags origin refs/tags/v1.0.0-rc.1)" ] && [ -n "$(git ls-remote --tags origin refs/tags/kit/v1.0.0-rc.1)" ]; then ok "the release candidate tags exist"; else bad "the release candidate tags are missing"; fi
 requires
 bash scripts/kit-version.sh v1.0.0
 tidy_and_build
@@ -117,6 +129,7 @@ for m in services examples/orders ports/saas-chat; do
 done
 commit_all "kit-version v1.0.0"
 bash scripts/release.sh v1.0.0
+if [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]; then ok "main moved to dev with the stable release"; else bad "the stable release did not move main"; fi
 echo "-- remote tags:"
 git ls-remote --tags origin | sed 's#.*refs/tags/#   #;/\^{}/d'
 requires
@@ -183,6 +196,23 @@ EOF
 		"github.com/omarmaarouf18/weft/drivers/otlp@v1.0.1"
 	[ "${KITV:-}" = v1.0.1 ] && ok "asking for kit@v1.0.1 explicitly resolves kit v1.0.1" || bad "kit@v1.0.1 should resolve kit v1.0.1"
 	consume first-release "github.com/omarmaarouf18/weft/drivers/mongo@v1.0.0" "github.com/omarmaarouf18/weft/drivers/otlp@v1.0.0"
+
+	# The CLI is tagged with the libraries: go install it from the tag and
+	# let it generate a service that requires the same release.
+	mkdir -p "$WORK/consumer/cli"
+	if (cd "$WORK/consumer/cli" && "${cenv[@]}" GOFLAGS= GOBIN="$WORK/bin" go install github.com/omarmaarouf18/weft/tools/weft@v1.0.1) 2>"$WORK/get.err"; then
+		ok "go install tools/weft@v1.0.1"
+		[ "$("$WORK/bin/weft" version | head -1)" = "weft v1.0.1" ] && ok "weft version says v1.0.1" || bad "weft version: $("$WORK/bin/weft" version | head -1)"
+		if (cd "$WORK/consumer/cli" && "$WORK/bin/weft" new service billing >/dev/null &&
+			cd billing && grep -q "^	$KIT v1.0.1$" go.mod && ! grep -q '^replace' go.mod &&
+			"${cenv[@]}" go mod tidy >/dev/null 2>"$WORK/get.err" && "${cenv[@]}" go build ./... 2>"$WORK/get.err"); then
+			ok "weft new service requires kit v1.0.1 and builds outside the repository"
+		else
+			bad "the service weft@v1.0.1 generated: $(tail -3 "$WORK/get.err")"
+		fi
+	else
+		bad "go install tools/weft@v1.0.1: $(tail -3 "$WORK/get.err")"
+	fi
 fi
 
 echo

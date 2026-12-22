@@ -23,8 +23,8 @@ func TestGateway(t *testing.T) {
 	}))
 	defer backend.Close()
 	env := map[string]string{
-		"APP_ENV":        "test",
-		"GATEWAY_SECRET": "gw-secret-gw-secret-gw-secret-001", "API_PREFIX": "/api/v1",
+		"APP_ENV":      "test",
+		"API_PREFIX":   "/api/v1",
 		"ROUTES":       "/orders/=" + backend.URL + ",/orders/admin/=" + backend.URL + "/admin",
 		"CORS_ORIGINS": "https://app.example.com", "RATE_LIMIT_PER_MIN": "8",
 	}
@@ -56,8 +56,8 @@ func TestGateway(t *testing.T) {
 	if r.StatusCode != 200 || r.Header.Get("X-Seen-Path") != "/orders/42" {
 		t.Fatalf("route: %d path=%s", r.StatusCode, r.Header.Get("X-Seen-Path"))
 	}
-	if r.Header.Get("X-Seen-Internal") != "" || r.Header.Get("X-Seen-Gateway") != env["GATEWAY_SECRET"] {
-		t.Fatalf("trust headers: internal=%q gateway=%q", r.Header.Get("X-Seen-Internal"), r.Header.Get("X-Seen-Gateway"))
+	if r.Header.Get("X-Seen-Internal") != "" || r.Header.Get("X-Seen-Gateway") != "" {
+		t.Fatalf("forged legacy headers reached the backend: internal=%q gateway=%q", r.Header.Get("X-Seen-Internal"), r.Header.Get("X-Seen-Gateway"))
 	}
 	if xff := r.Header.Get("X-Seen-XFF"); xff == "6.6.6.6" || xff == "" {
 		t.Fatalf("X-Forwarded-For from an untrusted client must be replaced, got %q", xff)

@@ -4,6 +4,25 @@ You need Go (the version in `tools/versions.env`) and, to run the whole stack, D
 
 ## 1. Generate a service
 
+### In your own project
+
+Install the CLI at a release (no clone needed) and generate a service in an empty directory:
+
+```sh
+go install github.com/omarmaarouf18/weft/tools/weft@vX.Y.Z
+weft version                                   # this weft and the kit version it generates against
+weft new service billing --module example.com/acme/billing
+cd billing && go mod tidy && go test ./...
+```
+
+This creates `billing/` as a module of its own: `go.mod` requires kit, `drivers/mongo` and
+`drivers/redis` at the same release (vX.Y.Z), with no `replace` directive, plus `main.go` and
+`main_test.go`. `--module` sets the module path (default: the service name); `--weft-version vA.B.C`
+requires another release than the one weft was built from. A weft built from source
+(`go run`, `go build`) does not know a release, so it needs `--weft-version`.
+
+### Inside this repository
+
 From the repository root:
 
 ```sh
@@ -101,8 +120,12 @@ in-memory twin always, with the same assertions.
 ```sh
 cp deploy/.env.example deploy/.env
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build
-bash scripts/smoke.sh   # signs in through the gateway end to end
+bash scripts/smoke.sh   # signs in through the gateway end to end (needs Go for the WebSocket check)
 ```
+
+To try the production transport locally, `make up-mtls` starts the same stack with mutual TLS between
+the services (throwaway certificates), and `MTLS=1 bash scripts/smoke.sh https://localhost:8080` checks
+who may call which listener.
 
 ## 7. Go to production
 

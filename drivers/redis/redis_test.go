@@ -13,6 +13,7 @@ import (
 	weftredis "github.com/omarmaarouf18/weft/drivers/redis"
 	"github.com/omarmaarouf18/weft/kit/bus"
 	"github.com/omarmaarouf18/weft/kit/bus/bustest"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/kv/kvtest"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/pubsub"
@@ -37,6 +38,14 @@ func TestBusConformance(t *testing.T) {
 }
 
 func TestKVConformance(t *testing.T) {
+	kvtest.RunGetMany(t, func(t *testing.T) kvtest.Harness {
+		mr := miniredis.RunT(t)
+		return kvtest.Harness{Store: weftredis.NewKV(client(t, mr), "test:"), Advance: mr.FastForward}
+	})
+	kvtest.RunSetNX(t, func(t *testing.T) kvtest.Harness {
+		mr := miniredis.RunT(t)
+		return kvtest.Harness{Store: weftredis.NewKV(client(t, mr), "test:"), Advance: mr.FastForward}
+	})
 	kvtest.Run(t, func(t *testing.T) kvtest.Harness {
 		mr := miniredis.RunT(t)
 		return kvtest.Harness{Store: weftredis.NewKV(client(t, mr), "test:"), Advance: mr.FastForward}
@@ -233,4 +242,31 @@ func TestConnectSentinelNeedsAMaster(t *testing.T) {
 		t.Fatalf("plain host:port: %v", err)
 	}
 	_ = c.Close()
+}
+
+// TestProvidesTellsTheServiceWhatOpenWillOffer: the service refuses, before
+// connecting and in -check-env, a production configuration with no bus
+// driver, so the driver must report its capabilities after Configure alone.
+func TestProvidesTellsTheServiceWhatOpenWillOffer(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		opts []weftredis.Option
+		want []string
+	}{
+		{"not configured", nil, nil, nil},
+		{"uri", map[string]string{"REDIS_URI": "redis://localhost:6379/0"}, nil, []string{"bus", "kv", "pubsub", "ratelimit"}},
+		{"sentinel", map[string]string{"REDIS_SENTINEL_ADDRS": "s1:26379"}, nil, []string{"bus", "kv", "pubsub", "ratelimit"}},
+		{"limited", map[string]string{"REDIS_URI": "redis://localhost:6379/0"}, []weftredis.Option{weftredis.Provide(weftredis.CapLimits)}, []string{"ratelimit"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := weftredis.New(c.opts...)
+			d.Configure(config.FromMap(c.env), service.Config{Dev: true})
+			var p service.Provider = d
+			if got := p.Provides(); strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Fatalf("Provides() = %v, want %v", got, c.want)
+			}
+		})
+	}
 }

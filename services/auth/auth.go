@@ -54,9 +54,13 @@ type Auth struct {
 	// lockout counts wrong codes per destination across codes: 5 failures
 	// within 24h lock verification for 30s, doubling up to 5 minutes.
 	lockout *ratelimit.AuthRateLimiter
-	log     *slog.Logger
-	svc     *service.Service
-	// signing is the Ed25519 key set behind /jwks; nil in legacy HS256 mode.
+	// attempts charges every verification of a code before the code is
+	// compared, atomically in the shared limits store, so parallel guesses
+	// cannot compare more than MaxAttempts times per issued code.
+	attempts ratelimit.Store
+	log      *slog.Logger
+	svc      *service.Service
+	// signing is the Ed25519 key set behind /jwks.
 	signing *jwt.SigningKeys
 }
 
@@ -116,6 +120,37 @@ func newCode() (string, error) {
 
 func otpKey(channel, dest string) string { return "auth:otp:" + channel + ":" + dest }
 
+// attemptsKey names the attempt budget of the code issued to dest.
+func attemptsKey(channel, dest string) string { return "auth:otp:attempts:" + channel + ":" + dest }
+
+// attemptPolicy allows MaxAttempts verifications per issued code; the next
+// one finds the budget spent for the rest of the code's lifetime.
+func (a *Auth) attemptPolicy() ratelimit.Policy {
+	return ratelimit.Policy{Limit: a.cfg.MaxAttempts, Window: a.cfg.OTPTTL, Lockout: a.cfg.OTPTTL, MaxLockout: a.cfg.OTPTTL}
+}
+
+// takeAttempt counts one verification of dest's code and reports whether it
+// may go ahead. It fails closed: no store, or a store error, refuses.
+func (a *Auth) takeAttempt(ctx context.Context, channel, dest string) bool {
+	if a.attempts == nil {
+		return false
+	}
+	res, err := a.attempts.Allow(ctx, attemptsKey(channel, dest), a.attemptPolicy())
+	if err != nil {
+		a.log.Error("otp: counting an attempt failed (fail closed)", slog.String("channel", channel), slog.String("error", err.Error()))
+		return false
+	}
+	return !res.Locked
+}
+
+// resetAttempts gives dest's next code a full budget.
+func (a *Auth) resetAttempts(ctx context.Context, channel, dest string) error {
+	if a.attempts == nil {
+		return nil
+	}
+	return a.attempts.Reset(ctx, attemptsKey(channel, dest))
+}
+
 type otpRequest struct {
 	Channel     string `json:"channel"`
 	Destination string `json:"destination"`
@@ -171,6 +206,11 @@ func (a *Auth) requestOTP(w http.ResponseWriter, r *http.Request) {
 	if err := a.kv.Set(r.Context(), otpKey(in.Channel, dest), string(b), a.cfg.OTPTTL); err != nil {
 		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "service unavailable", err)
 		return
+	}
+	// A new code gets a fresh budget of attempts. Failing to clear the old
+	// one only makes the new code burn early, so it is logged, not fatal.
+	if err := a.resetAttempts(r.Context(), in.Channel, dest); err != nil {
+		a.log.Error("otp: resetting the attempt budget failed", slog.String("channel", in.Channel), slog.String("error", err.Error()))
 	}
 	// Send in the background with its own deadline: the response must not
 	// reveal (by timing or by error) whether the destination exists.
@@ -237,6 +277,15 @@ func (a *Auth) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired code", "code": "invalid_code"})
 	}
 	key := otpKey(in.Channel, dest)
+	// Charge the attempt before looking at the code. The per-code counter in
+	// the record below is read, then written, so parallel requests could all
+	// see the same count; this one is counted atomically in the shared store.
+	// Over the budget, or with the store down, the code is burned.
+	if !a.takeAttempt(r.Context(), in.Channel, dest) {
+		_ = a.kv.Del(r.Context(), key)
+		invalid()
+		return
+	}
 	raw, err := a.kv.Get(r.Context(), key)
 	if errors.Is(err, errNoKey) {
 		invalid()
@@ -272,6 +321,9 @@ func (a *Auth) verifyOTP(w http.ResponseWriter, r *http.Request) {
 
 	if a.lockout != nil {
 		a.lockout.Reset(lockKey)
+	}
+	if err := a.resetAttempts(r.Context(), in.Channel, dest); err != nil {
+		a.log.Warn("otp: clearing the attempt budget failed", slog.String("channel", in.Channel), slog.String("error", err.Error()))
 	}
 	u, created, err := a.users.FindOrCreate(r.Context(), in.Channel, dest, a.cfg.DefaultRole)
 	if err != nil {
@@ -433,6 +485,7 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.svc.Audit.Emit(r.Context(), "logout", c.UserID, c.TenantID, "", httpx.GetIP(r))
 	w.WriteHeader(http.StatusNoContent)
 }
 

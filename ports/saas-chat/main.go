@@ -13,26 +13,25 @@
 //	GET  /chat/tickets/mine                my tickets                            (user JWT)
 //	POST /chat/tickets/{id}/attachment     upload JPEG/PNG/PDF ≤ 10 MiB         (ticket member)
 //	GET  /chat/attachments/view?token=     signed attachment link
-//	GET  /chat/admin/tickets               list    (X-Internal-Token + reviewer token)
-//	POST /chat/admin/tickets/accept        accept  (X-Internal-Token + reviewer token)
-//	POST /chat/admin/tickets/resolve       resolve (X-Internal-Token + reviewer token)
-//	POST /chat/internal/broadcast-location courier position fan-out             (X-Internal-Token)
-//	GET  /chat/internal/overview-stats     ticket counts                         (X-Internal-Token)
-//	GET  /chat/internal/admin-audit        admin audit records                   (X-Internal-Token)
+//	GET  /chat/admin/tickets               list    (reviewer-console certificate + reviewer token)
+//	POST /chat/admin/tickets/accept        accept  (reviewer-console certificate + reviewer token)
+//	POST /chat/admin/tickets/resolve       resolve (reviewer-console certificate + reviewer token)
+//	POST /chat/internal/broadcast-location courier position fan-out             (user-service certificate)
+//	GET  /chat/internal/overview-stats     ticket counts                         (user-service certificate)
+//	GET  /chat/internal/admin-audit        admin audit records                   (auth-service certificate)
 //
 // Short aliases without /chat (/tickets/mine, /admin/tickets, ...) are
 // served for existing clients.
 //
 // Environment (in addition to the kit's):
 //
-//	JWT_ALGORITHM=HS256, JWT_SECRET   saas-core's auth-service still signs HS256 (legacy
-//	                           mode, explicit); with Ed25519 use JWT_PUBLIC_KEYS or JWT_JWKS_URL
+//	JWT_PUBLIC_KEYS or JWT_JWKS_URL   Ed25519 public keys for access-token verification
 //	AUTH_SERVICE_URL, USER_SERVICE_URL, NOTIFICATION_SERVICE_URL
 //	ALLOWED_ORIGIN             browser origins allowed to open the WebSocket (comma-separated)
 //	STORAGE_BASE_DIR           attachment directory (default ./data/attachments)
 //	STORAGE_BASE_URL           public prefix of attachment links (default /api/v1)
 //	ATTACHMENT_ENCRYPTION_KEY  64 hex characters (or DOCUMENT_ENCRYPTION_KEY)
-//	ATTACHMENT_SIGNING_SECRET  signs attachment links (or DOCUMENT_SIGNING_SECRET, else JWT_SECRET)
+//	ATTACHMENT_SIGNING_SECRET  signs attachment links (or DOCUMENT_SIGNING_SECRET)
 package main
 
 import (
@@ -44,7 +43,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
@@ -103,13 +101,9 @@ func openStorage(s *service.Service) (storage.Storage, error) {
 
 func wire(s *service.Service, d deps) error {
 	env := s.Env
-	secret := env.OptionalSecret("JWT_SECRET") // legacy token key; also the last signing fallback
 	signing := env.OptionalSecret("ATTACHMENT_SIGNING_SECRET")
 	if signing == "" {
 		signing = env.OptionalSecret("DOCUMENT_SIGNING_SECRET")
-	}
-	if signing == "" {
-		signing = secret
 	}
 	if signing == "" {
 		env.Check(errors.New("config: ATTACHMENT_SIGNING_SECRET is required (attachment links are signed with it)"))
@@ -162,11 +156,17 @@ func wire(s *service.Service, d deps) error {
 	att := &Attachments{chat: chat, files: d.files, signer: newURLSigner(signing),
 		baseURL: env.String("STORAGE_BASE_URL", "/api/v1"), ttl: 24 * time.Hour}
 
-	// saas-core's callers authenticate with the shared internal token; they
-	// also present certificates, but the port keeps the original contract
-	// until saas-core's certificate names are agreed (see docs/ports).
-	internal := auth.InternalOnly(s.Config.InternalToken)
-	in := func(f http.HandlerFunc) http.Handler { return internal(f) }
+	// Admin and internal routes accept only the saas-core callers named by
+	// their verified certificates (first DNS SAN), each route the narrowest
+	// list. api-gateway is on none of them: what it forwards from the
+	// internet never reaches an admin or internal route.
+	only := func(callers ...string) func(http.HandlerFunc) http.Handler {
+		mw := s.ServicesOnly(callers...)
+		return func(f http.HandlerFunc) http.Handler { return mw(f) }
+	}
+	console := only(callerConsole)
+	fromUsers := only(callerUserService)
+	fromAuth := only(callerAuthService)
 
 	routes := []struct {
 		pattern string
@@ -180,12 +180,12 @@ func wire(s *service.Service, d deps) error {
 		{"POST /chat/tickets/{id}/attachment", http.HandlerFunc(att.Upload), true},
 		{"POST /chat/tickets/attachment", http.HandlerFunc(att.Upload), true},
 		{"GET /chat/attachments/view", http.HandlerFunc(att.View), true},
-		{"GET /chat/admin/tickets", in(tickets.AdminList), true},
-		{"POST /chat/admin/tickets/accept", in(tickets.Accept), true},
-		{"POST /chat/admin/tickets/resolve", in(tickets.Resolve), true},
-		{"POST /chat/internal/broadcast-location", in(chat.BroadcastLocation), false},
-		{"GET /chat/internal/overview-stats", in(tickets.Overview), false},
-		{"GET /chat/internal/admin-audit", in(tickets.AuditList), false},
+		{"GET /chat/admin/tickets", console(tickets.AdminList), true},
+		{"POST /chat/admin/tickets/accept", console(tickets.Accept), true},
+		{"POST /chat/admin/tickets/resolve", console(tickets.Resolve), true},
+		{"POST /chat/internal/broadcast-location", fromUsers(chat.BroadcastLocation), false},
+		{"GET /chat/internal/overview-stats", fromUsers(tickets.Overview), false},
+		{"GET /chat/internal/admin-audit", fromAuth(tickets.AuditList), false},
 	}
 	for _, rt := range routes {
 		s.Handle(rt.pattern, rt.h)
@@ -196,6 +196,14 @@ func wire(s *service.Service, d deps) error {
 	}
 	return nil
 }
+
+// Certificate names of the saas-core services that call this one (the first
+// DNS SAN of each certificate in saas-core's infrastructure/certs).
+const (
+	callerConsole     = "reviewer-console" // /chat/admin/*: the reviewer console's backend
+	callerUserService = "user-service"     // courier location fan-out, overview stats
+	callerAuthService = "auth-service"     // admin audit aggregation
+)
 
 func cutPattern(p string) (method, path string, ok bool) {
 	for i := 0; i < len(p); i++ {

@@ -3,13 +3,206 @@
 All notable changes. Versions are tags `vX.Y.Z` (repository) and `kit/vX.Y.Z` (Go module).
 `make release` refuses a version without a section here.
 
-## Unreleased
+## v1.0.0
 
-### kit
-- `kv`: `SetNX` claims a key only if it is absent, atomically (idempotency keys, in-flight locks).
-  It is the optional `kv.SetNXer` interface, so existing stores stay valid; `kv.Memory` and the
-  Redis driver's `KV` (`SET NX PX`) implement it, `kvtest` checks it, and `kv.SetNX` returns
-  `kv.ErrNoSetNX` for a store without it.
+Everything since v0.1.0. Moving a project from v0.1.0: [UPGRADING.md](docs/UPGRADING.md).
+v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY.md).
+
+### Breaking
+
+**Names and paths**
+- The repository, Go modules, generator and images were renamed. Module paths
+  `github.com/omarmaarouf18/core-framework/...` are now `github.com/omarmaarouf18/weft/...`; the
+  generator `tools/corectl` (`corectl`) is `tools/weft` (`weft`); images `core-<service>` are
+  `weft-<service>`; the compose markers `# corectl:services` / `# corectl adds new services here` are
+  `# weft:services` / `# weft adds new services here` (`weft new service` needs the new marker).
+
+**Redis and MongoDB moved out of the core (ADR 0005, WEFT-2)**
+- The `kit` module no longer depends on go-redis, the MongoDB driver or miniredis. Infrastructure
+  comes from driver modules `drivers/redis` and `drivers/mongo`, passed with
+  `service.With(redis.New(redis.Required()), mongo.New(mongo.Required()))`.
+- Removed from `kit/service`: `RequireMongo`, `RequireRedis`, `Service.Mongo`, `Service.MongoClient`,
+  `Service.Redis`, `Config.MongoURI`, `Config.MongoDatabase`, `Config.RedisURI`. Use the driver's
+  `Database()`, `Client()` and the capability fields `s.Bus`, `s.KV`, `s.PubSub`, `s.Limits`.
+  `REDIS_URI`, `MONGO_URI` and `MONGO_DATABASE` are now read by the drivers, so a service that does not
+  pass a driver ignores them.
+- Removed packages and symbols: `kit/mongox` and `kit/redisx` (now `drivers/mongo`, `drivers/redis`),
+  `bus.NewRedis`, `bus.Redis`, `bus.RedisOptions` (now `redis.NewBus`, `redis.BusOptions`),
+  `ratelimit.NewRedisClient`, `ratelimit.NewRedisClientFromEnv`.
+- `jwt.Options.Redis` is `jwt.Options.Store` (a `kv.Store`) plus `jwt.Options.Events` (a
+  `pubsub.Publisher`); `jwt.ErrNoRedis` is `jwt.ErrNoStore`. `ws.Options.Redis` is `ws.Options.PubSub`.
+  `ratelimit.NewRateLimiter`, `NewAuthRateLimiter` and `NewReviewerRateLimiter` take a `ratelimit.Store`
+  instead of a `*redis.Client`; `ratelimit.ErrNoRedisClient` is `ratelimit.ErrNoStore`.
+- Rate-limit keys in Redis changed to `ratelimit:count:<prefix>:<key>` and
+  `ratelimit:lockout:<prefix>:<key>`: counters and lockouts reset on the first deploy.
+- The Redis driver needs **Redis 6.2 or later** (`GETDEL`, `SET ... KEEPTTL`).
+- `s.Bus` is wrapped to count `bus_*` metrics: a type assertion on it needs `bus.Unwrap(s.Bus)`.
+- Outside dev a missing capability is nil and fails closed (`jwt` refuses to start without a
+  `kv.Store`, rate limiters deny every request); in dev it falls back to an in-memory stand-in.
+
+**Access tokens are Ed25519 (ADR 0006, ADR 0010, WEFT-3, WEFT-12)**
+- `JWT_SECRET` and HS256 are gone. Only the issuer signs, with `JWT_SIGNING_KEYS`
+  (`kid:base64(seed),...`; generate with `weft keys`); every other service verifies with
+  `JWT_PUBLIC_KEYS` or `JWT_JWKS_URL` (auth serves `/internal/jwks`). Every key set accepts EdDSA only.
+  The one-time-code hashes have their own key, `OTP_KEY` (required outside dev).
+- `jwt.Options.Secret` is `jwt.Options.Keys` (`NewSigningKeys`, `NewPublicKeys`, `NewRemoteKeys`,
+  `SigningKeysFromEnv`, `VerifierKeysFromEnv`); a service that only verifies calls `s.TokenVerifier()`.
+- **Every access token issued before the switch stops verifying.** Refresh tokens keep working (same
+  keys in the store), so clients recover with one refresh. Pending one-time codes become invalid.
+
+**Service identity comes from mTLS certificates (ADR 0007, ADR 0010, WEFT-3, WEFT-12)**
+- Removed: `auth.GatewayOnly`, `auth.InternalOnly`, `auth.HeaderGatewaySecret`,
+  `auth.HeaderInternalToken`, `service.Config.GatewaySecret`, `service.Config.InternalToken`, and the
+  `InternalToken` option of `grpcx.ClientOptions`, `grpcx.ServerOptions` and `svcclient.Options`.
+- Removed settings stop the service at start-up, in dev too, naming the replacement: `JWT_SECRET`,
+  `GATEWAY_SECRET`, `INTERNAL_SERVICE_TOKEN` (and their `_FILE` forms), and `JWT_ALGORITHM` set to
+  anything but `EdDSA`.
+- Internal routes use `s.ServicesOnly(names...)` (callers identified by certificate; the gateway is
+  refused unless named). `BehindGateway` accepts public routes only from the certificate named
+  `GATEWAY_IDENTITY` (default `gateway`) outside dev. Certificates must carry the service name. `grpcx`
+  servers outside dev refuse peers without a verified certificate. Callers without a certificate are
+  accepted only in dev, and `auth.ServiceOptions` refuses them by default.
+- The gateway no longer adds `X-Gateway-Secret`. It still removes `X-Gateway-Secret` and
+  `X-Internal-Token` from client requests. A backend that is not on weft and checks either header
+  must move to certificates.
+
+**A smaller public API before the v1 freeze**
+- `kit/textguard` is removed: its word list is specific to one application's app-store rules
+  (payment wording in student-visible text). Nothing in weft imported it, and it is not in any
+  v1 module. It stays in the git history before `be68bf6` for an application that wants it.
+- `kit/secrets` is now `kit/internal/secrets`. Use `config.Env.Secret` and
+  `config.Env.OptionalSecret`, which apply the same rule; `secrets.MinSecretBytes` and `secrets.Check`
+  are no longer importable.
+- **Experimental** (doc comment starts with `Experimental:`, outside the v1 promise, see
+  [COMPATIBILITY.md section 3](docs/COMPATIBILITY.md#3-what-is-not-covered)): `kit/storage` (the bytes
+  it writes stay covered as a file format), `kit/redact` and `kit/passwordpolicy`. They stay
+  importable because ports and drivers in other modules use them, but their API may change in any
+  release until it is promoted in a minor release.
+- `httpx.RateLimiter` and `httpx.NewRateLimiter` are removed: an undocumented wrapper of
+  `ratelimit.RateLimiter` that nothing used. Use `ratelimit.RateLimiter` directly.
+- `ratelimit.ReviewerRateLimiter` and `ratelimit.NewReviewerRateLimiter` are removed: a limiter
+  specific to one application's reviewer console. `ratelimit.NewAuthRateLimiter` (failures lock for
+  up to 5 minutes) is the general one.
+- `kit/resilience` is now `kit/internal/resilience`: only `svcclient` used it, and it exposed
+  `gobreaker` types. `svcclient` keeps retries, circuit breaking and response caps, and re-exports
+  the error of the cap as `svcclient.ErrResponseTooLarge` (new, was `resilience.ErrResponseTooLarge`).
+- Every remaining exported symbol of the core, auth, HTTP and remaining packages has a recorded
+  decision in [docs/api-audit](docs/api-audit/core.md).
+
+**Production startup refuses a missing event bus; `-check-env` runs the real checks**
+- Outside dev a service whose drivers provide no event bus now fails at start-up instead of falling
+  back to the in-process bus with a warning, which lost events on restart and never reached other
+  instances. Add a bus driver (`redis.New(...)`), or pass the new `service.WithoutBus()` if the service
+  neither publishes nor subscribes (the gateway does); its `s.Bus` then returns `service.ErrNoBus`.
+  Dev (`APP_ENV=local|test`) keeps the in-memory bus.
+- `-check-env` used to read only the shared settings, so it printed "ok" for a service that then
+  failed to start on a missing `REDIS_URI`, an unreadable certificate or a missing bus driver. It now
+  runs the same checks as start-up (shared settings, TLS files, every driver's `Configure`, the bus
+  driver) and still connects to nothing.
+- New optional `service.Provider` (`Provides() []string`) lets a driver say what it will provide
+  before it connects; the redis, mongo and otlp drivers implement it.
+
+**Access token default and revocation cost**
+- `jwt.DefaultAccessTTL`, the lifetime of a token when `Options.AccessTTL` is zero, is **15 minutes**
+  (was 24 hours), matching the auth service's `ACCESS_TTL` default and the documented one. Code that
+  builds a `jwt.Manager` without `AccessTTL` now issues 15-minute tokens; set `AccessTTL` (up to
+  `MaxAccessTTL`, 24 hours) to keep longer ones. Refresh tokens are unchanged.
+- Checking a token's revocation now takes **one store request**, not up to four: `CheckRevocation`
+  reads the store generation, token, session and user markers together. New optional
+  `kv.BatchGetter` (`GetMany`), the helper `kv.GetMany` and the opt-in suite `kvtest.RunGetMany`;
+  the in-memory store and the Redis driver (one `MGET`) implement it, and a store without it is read
+  marker by marker as before.
+
+### Added
+- **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
+  next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
+  (`bustest`, `kvtest`, `pubsubtest`, `ratelimittest`). `service.Driver`, `service.With`,
+  `Service.Provide`, `Service.ProvidedBy`. New modules `drivers/redis` (bus on Streams, kv, pubsub,
+  rate-limit script, Sentinel), `drivers/mongo` and `drivers/otlp` (OTLP/HTTP trace export, standard
+  `OTEL_*` variables). Driver helpers in `bus`: `PublishSettings`, `SubscribeSettings`, `InjectTrace`,
+  `ExtractTrace`, `ValidateName`. Optional interfaces are how capabilities grow without breaking
+  drivers.
+- **Tokens and identity.** Key ids and rotation, a JWKS endpoint (`/auth/.well-known/jwks.json` public,
+  `/internal/jwks` for services), cached and fail-closed JWKS fetching; `tlsx.PeerName`,
+  `auth.ServiceFrom`, `auth.FromGateway`, gRPC `AllowServices` / `DenyServices`;
+  `testutil.NewTokens`; `weft keys` and `weft secret`.
+- **Secrets from files.** Any variable can come from `NAME_FILE`; setting both is an error.
+- **Storage.** `DOCUMENT_ENCRYPTION_KEY` accepts a keyring (`k2:<hex>,k1:<hex>`) with key ids in the
+  file header and `LocalStorage.Reencrypt`. A single key still reads and writes the v0.1.0 format.
+- **Observability.** `bus_published_total`, `bus_handled_total{outcome}`,
+  `bus_handler_duration_seconds` on every service's bus.
+- [docs/events.md](docs/events.md): every topic and pub/sub channel weft publishes or consumes (`users.created`,
+  `notifications.send`, `account:events`), the additive-only rule and the dead-letter naming, with tests
+  that decode a committed fixture of each payload and ignore unknown fields.
+- Golden tests for every persisted and wire format: the access token and key set, the revocation keys, encrypted
+  files (both versions), the Redis keys and stream fields, and the auth service's code and refresh-token records.
+  Fixtures committed from v1.0 are read by tests, so a v1.x change that cannot read what v1.0 wrote fails a test
+  ([COMPATIBILITY.md](docs/COMPATIBILITY.md), 2.6). No format changed.
+- `services/auth/openapi.yaml`: the auth service's routes, status codes and error codes (the error-body
+  inconsistencies are listed in it and frozen for v1). A test runs every operation and status against the real
+  handlers and fails when the spec and the code differ. No behaviour changed.
+- [docs/notification-api.md](docs/notification-api.md) and `services/notification/openapi.yaml`: the
+  notification service's routes, errors and WebSocket frames, and [docs/gateway.md](docs/gateway.md): the 13
+  numbered guarantees of the gateway. Tests run every documented route, status code, frame and guarantee against
+  the real handlers and fail when the page and the code differ. No behaviour changed.
+- `kv.SetNXer` (`SetNX`), an optional interface of `kv.Store` (ADR 0009): store a key only if it is
+  absent, atomically (idempotency keys, in-flight locks). `kv.Memory` and the Redis driver's `KV`
+  (`SET NX PX`) implement it; the helper `kv.SetNX` returns `kv.ErrNoSetNX` for a store without it,
+  and the opt-in suite is `kvtest.RunSetNX` (#149).
+- `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
+- `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
+- `ports/saas-chat`: saas-core's chat service on weft, with a port report in
+  `docs/ports/saas-chat.md` (WEFT-1, WEFT-12, WEFT-77).
+- Documentation: compatibility policy ([COMPATIBILITY.md](docs/COMPATIBILITY.md), ADR 0008), the
+  direct-dependency review ([DEPENDENCIES.md](docs/DEPENDENCIES.md)), the post-1.0 scope in
+  [ARCHITECTURE.md](docs/ARCHITECTURE.md), ADRs 0005 to 0010, the framework docs rewritten stack-neutral,
+  the upgrade guide ([UPGRADING.md](docs/UPGRADING.md)). MIT [LICENSE](LICENSE).
+
+- `jwt.ErrStoreReset` and the Redis key `jwt:store_generation` (see Fixed).
+
+### Changed
+- `service.Config` gains `GatewayIdentity`; `service.Service` gains `KV`, `PubSub`, `Limits`,
+  `HTTPClient`, `TokenVerifier`, `ServicesOnly`.
+- The ready services and `examples/orders` use the drivers, Ed25519 tokens and certificates. The
+  `deploy/` stack and `.env.example` use `JWT_SIGNING_KEYS`, `OTP_KEY` and `JWT_JWKS_URL`.
+- The generator templates use `service.With(...)` and `s.TokenVerifier()`. Services you generated
+  earlier are yours and are not changed: see [UPGRADING.md](docs/UPGRADING.md).
+- `gorilla/websocket` stays on an untagged commit on purpose: no tag contains the fix for
+  GO-2026-6278 (see DEPENDENCIES.md).
+- Token verification reads the revocation store once more per token. Outside dev, `jwt.Manager.Issue`
+  needs a reachable store, and the first check or sign-in on a new store waits up to one second once.
+
+### Fixed
+- Dependencies updated for reachable vulnerabilities in grpc, OpenTelemetry and `gorilla/websocket`.
+- Revoked tokens became valid again after the revocation store lost its data (for example a Redis
+  flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
+  data fails closed (`jwt.ErrStoreReset`) instead of accepting tokens that were revoked.
+- The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
+  files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
+  listener; `TLS_*` files (outbound only) never do.
+
+### Build, release and tooling
+
+- `make release` and Release Stable cut release candidates (`vX.Y.Z-rc.N`): the tags and the GitHub prerelease are made
+  on `dev` as for a stable release, but `main` does not move. `make release-dry-run` checks it. The go/no-go checklist
+  for v1.0.0 and the 14-day bake are in [docs/WORKFLOW.md](docs/WORKFLOW.md).
+- Modules are tagged in lockstep: `vX.Y.Z`, `kit/vX.Y.Z`, `drivers/<name>/vX.Y.Z`. A driver requires the
+  lowest kit it works with, so a driver patch never forces a kit upgrade. `make release` refuses a
+  version without a section in this file; `make release-dry-run` rehearses a release.
+- Release channels: `main` carries stable releases, `dev` publishes betas (`vX.Y.Z-beta.N`, `:beta`
+  images); both are protected by rulesets. Images are `ghcr.io/omarmaarouf18/weft-<service>` with
+  `X.Y.Z`, `X.Y`, `latest`.
+- A weekly Go toolchain upgrade workflow that opens a PR only if the gate, the fail-closed tests and a
+  benchmark comparison pass (scheduled runs stay dry runs until those tests exist).
+- `go-upgrade.yml` also fixes reachable vulnerabilities on its own every day: it moves Go to the release that fixes a standard-library advisory (no 14-day wait) and each vulnerable dependency to its fixed version, runs the gate and opens a PR to `dev`, which auto-merges when `AUTO_MERGE_UPGRADES` is `true`. The routine Go bump stays weekly.
+- The `Stack smoke test` also covers JWKS verification (a random signature, edited claims or no
+  signature are refused), refresh-token rotation and reuse detection, WebSocket close on logout, and
+  mutual TLS between services (a second run against `deploy/docker-compose.mtls.yml`, certificates from
+  `scripts/smoke-certs.sh`, `make up-mtls`). The `main` ruleset requires `Gate`, `Stack smoke test` and
+  `API compatibility`, as `dev` does.
+- `make outage-test` and tests that kill Redis, MongoDB and the token issuer under running components
+  and check that they deny and recover.
+- An API compatibility check on every pull request (`scripts/api-check.sh`, the `API compatibility` job, `make api-check`): `apidiff` compares the exported Go API of `kit` and each driver with the pull request's base and fails on a breaking change. An intended break is listed, with a reason, in `.github/api-breaks.allow` ([COMPATIBILITY.md](docs/COMPATIBILITY.md), section 7).
 
 ## v0.1.0
 

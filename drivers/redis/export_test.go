@@ -1,0 +1,16 @@
+package redis
+
+import "time"
+
+// BacklogEvery shortens how often the driver reads the bus backlog, so a
+// test sees the gauges without waiting backlogEvery.
+func BacklogEvery(every time.Duration) Option { return func(d *Driver) { d.every = every } }
+
+// LagFor is the lag Backlog reports for a group whose XINFO lag is lag, on
+// a server whose INFO server reply is info.
+func LagFor(info string, lag int64) int64 {
+	if predatesLag(info) {
+		return -1
+	}
+	return lag
+}

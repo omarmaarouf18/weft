@@ -1,14 +1,14 @@
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 use (
 	./drivers/mongo
 	./drivers/otlp
 	./drivers/redis
 	./examples/orders
-	./ports/saas-chat
 	./kit
+	./ports/saas-chat
 	./services
 	./tools/weft
 )
