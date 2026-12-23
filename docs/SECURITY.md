@@ -69,14 +69,17 @@ denies, brings the dependency back and checks that the same component serves aga
 - Access tokens: 15 minutes by default (5 min to 24 h), issuer checked when configured. Claims:
   `user_id`, `role`, optional `tenant_id`, `sid` (session), `amr`.
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
-  consumed refresh token revokes the whole session** (theft detection).
+  consumed refresh token revokes the whole session** (theft detection). A refresh that fails because a
+  store is unreachable answers 503 and leaves the token unspent, so the client retries with it.
 - One-time codes: 6 digits, HMAC'd with their own key (`OTP_KEY`), 5 minutes, single use (atomic
   take), burned after 5 wrong attempts. Each attempt is counted in the shared limits store before the
   code is compared, so parallel guesses across instances cannot compare more than 5 times per code. Wrong codes also feed a per-address lockout (5 failures in
   24 h lock 30 s, doubling to 5 min). Requests are limited per address (5 / 15 min) and per IP
   (30 / 15 min). The response never reveals whether an address has an account.
 - Logout revokes the session; `/internal/users/{id}/revoke` signs a user out everywhere; role changes
-  revoke existing tokens so the new role applies at once. Revocation markers live in the shared
+  revoke existing tokens so the new role applies at once, and answer 503 when that fails, so the caller
+  retries. A session or user revocation is remembered for at least 8 days and, in auth, longer than
+  `REFRESH_TTL`; an issuer with refresh tokens of its own sets `jwt.Options.SessionTTL`. Revocation markers live in the shared
   `kv.Store`; each revocation is published on `account:events` (`pubsub`), and WebSocket hubs on every
   instance close the affected connections.
 
@@ -148,7 +151,7 @@ read as "not revoked" and signed-out users would be signed in again.
   | `login_success` | a code was accepted | the user | channel |
   | `otp_verify_failed` | a wrong, expired or spent code | | channel |
   | `otp_rate_limited` | too many code requests for an address or from an address | | channel |
-  | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked` |
+  | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked`, or `session not revoked` when the store failed (the client got 503) |
   | `logout` | the user signed out | the user | |
   | `user_revoked` | another service signed the user out everywhere | the user | |
   | `role_changed` | another service changed the user's role | the user | the new role |

@@ -82,7 +82,8 @@ paths:
       description: |
         The refresh token is consumed. Presenting a consumed token again revokes the whole session
         (every token of it stops working), because it signals theft. A revoked session or a user
-        signed out everywhere cannot be refreshed.
+        signed out everywhere cannot be refreshed. After a 503 the token is normally not consumed:
+        retry with the same one. Only 401 means the user has to sign in again.
       requestBody:
         required: true
         content:
@@ -170,6 +171,9 @@ paths:
   /internal/users/{id}/role:
     post:
       summary: Change a user's role and sign them out everywhere so the new role applies
+      description: |
+        After a 503 the role may already be stored while tokens with the old one still work: retry
+        until 204. Repeating the call is safe.
       requestBody:
         required: true
         content:
