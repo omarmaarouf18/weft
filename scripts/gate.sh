@@ -3,7 +3,7 @@
 # scripts/gate.sh — the full local gate (`make check`). CI runs the same
 # stages through the same scripts.
 #
-# Stages: versions, gofmt, go.mod tidiness, build + vet, tests (-race),
+# Stages: versions, maturity table, gofmt, go.mod tidiness, build + vet, tests (-race),
 # weft smoke, release dry run, go-upgrade and api-check script tests, gosec, govulncheck,
 # gitleaks, actionlint and compose validation (the last two when those tools are
 # installed locally; CI always has them).
@@ -162,6 +162,7 @@ optional() { # optional <tool> <stage> <command...>: CI installs every tool
 }
 
 stage versions bash scripts/check-versions.sh
+stage maturity bash scripts/check-maturity.sh
 stage gofmt gofmt_check
 stage tidy tidy_check
 stage build-vet build_vet

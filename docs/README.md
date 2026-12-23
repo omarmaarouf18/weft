@@ -2,7 +2,9 @@
 
 | Start here | |
 |---|---|
-| [Getting started](getting-started.md) | Generate, run and test a service; run the stack |
+| [Getting started](getting-started.md) | Generate, run and test a service; run the stack; move an existing service |
+| [Outside trial](OUTSIDE_TRIAL.md) | Try weft on your own servers and measure it before and after |
+| [Support](SUPPORT.md) | Report a problem, and what happens to the report |
 
 | Concepts | |
 |---|---|
@@ -29,6 +31,7 @@
 
 | Working on weft | |
 |---|---|
+| [Methodology](METHODOLOGY.md) | The whole process, from an idea to support: what ends each stage, who decides, and how far each part is proven |
 | [Contributing](../CONTRIBUTING.md) | Setup and the commit path |
 | [Workflow](WORKFLOW.md) | Branches, the gate, releases |
 | [CI/CD and hooks](CI_CD_AND_HOOKS.md) | Stages, workflows, hooks |

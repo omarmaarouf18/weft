@@ -34,8 +34,7 @@ OUT="${OUT:-$PWD/bench-results}"
 export WEFT_DIR BENCH_CPUS="${BENCH_CPUS:-1}"
 
 die() { echo "run.sh: $*" >&2; exit 1; }
-LOADGEN="$HERE/loadgen"
-lg() { (cd "$LOADGEN" && GOWORK=off go run . "$@"); }
+lg() { (cd "$WEFT_DIR/tools/weft" && GOWORK=off go run . trial "$@"); }
 
 if [ "$MODE" = compare ]; then
   [ -d "$OUT/baseline" ] && [ -d "$OUT/weft" ] || die "need $OUT/baseline and $OUT/weft; run both modes first"

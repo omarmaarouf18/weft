@@ -13,6 +13,9 @@ change is one that can make a correct, existing consumer fail to build, fail to 
 differently, or lose data after upgrading. A *consumer* is a project that imports the kit or a
 driver, runs a ready service, or talks to one.
 
+This page is about *upgrades*. How much a part has been through in production is a separate question, and
+[METHODOLOGY.md](METHODOLOGY.md#where-each-part-stands) answers it per package.
+
 ## 1. Versions and modules
 
 - Releases use [semantic versioning](https://semver.org): `v1.MINOR.PATCH`.
@@ -322,6 +325,8 @@ would notice it.
 - Behaviour that exists only when `APP_ENV=local|test`: in-memory stand-ins for missing drivers,
   printed one-time codes, relaxed TLS and secret checks. The in-memory implementations' *contract*
   (the conformance suites) is covered; their performance and their dev-only fallbacks are not.
+- `weft trial` (its flags, result files and report): a measuring tool, not something a service runs on. Use one
+  version for both sides of a comparison.
 - The text of human-readable messages: error messages, log messages, and the `error` field of an
   error body (the `code` is covered).
 - Timing, ordering and performance that the docs do not state, and resource use.

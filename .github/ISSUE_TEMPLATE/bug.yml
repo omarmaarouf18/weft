@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove secrets, addresses and customer data before you paste. A security problem goes to a private advisory, not here.
+  - type: input
+    id: version
+    attributes:
+      label: weft version
+      placeholder: v1.0.0 (the kit and driver lines of your go.mod)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead. The smallest code that shows it helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      value: |
+        - Go:
+        - Linux distribution, kernel, CPU type:
+        - Runs as (process, container, Kubernetes) on (kind of provider):
+        - Database, cache and broker, with versions, and who runs them:
+    validations:
+      required: true
+  - type: textarea
+    id: checkenv
+    attributes:
+      label: Output of `<service> -check-env`
+      description: It names variables, never their values.
+      render: text

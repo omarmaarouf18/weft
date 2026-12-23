@@ -1,6 +1,7 @@
-package main
+package trial
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,15 @@ func TestPickHonoursWeights(t *testing.T) {
 	if counts["/a"] != 300 || counts["/b"] != 100 {
 		t.Fatalf("weights not honoured: %v", counts)
 	}
+}
+
+func plainClient(t *testing.T) *http.Client {
+	t.Helper()
+	c, err := (&target{}).client(requestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func fixtures(url string) *Fixtures {
@@ -64,13 +74,13 @@ func TestRunHTTPClosedAndOpenLoop(t *testing.T) {
 	f := fixtures(srv.URL)
 
 	closed := &Scenario{Name: "closed", Concurrency: 4, Duration: "300ms", Requests: []Request{{Path: "/ok", Role: "user"}}}
-	res, err := runHTTP(newClient(false), f, closed, 300*time.Millisecond, 0)
+	res, err := runHTTP(plainClient(t), f, closed, 300*time.Millisecond, 0)
 	if err != nil || res.OK == 0 || res.OK != res.Requests || res.Mode != "closed" {
 		t.Fatalf("closed loop: %+v %v", res, err)
 	}
 
 	open := &Scenario{Name: "open", Rate: 200, Duration: "500ms", Requests: []Request{{Path: "/ok"}, {Path: "/limited"}}}
-	res, err = runHTTP(newClient(false), f, open, 500*time.Millisecond, 0)
+	res, err = runHTTP(plainClient(t), f, open, 500*time.Millisecond, 0)
 	if err != nil || res.Mode != "open" {
 		t.Fatalf("open loop: %+v %v", res, err)
 	}
@@ -94,7 +104,7 @@ func TestOpenLoopCountsQueueingDelay(t *testing.T) {
 		busy.Store(false)
 	}))
 	defer slow.Close()
-	res, err := runHTTP(newClient(false), fixtures(slow.URL), s, 400*time.Millisecond, 0)
+	res, err := runHTTP(plainClient(t), fixtures(slow.URL), s, 400*time.Millisecond, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +122,7 @@ func TestSSEHoldsConnections(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := &Scenario{Name: "sse", Kind: "sse", Connections: 20, Duration: "300ms", Requests: []Request{{Path: "/stream", Role: "user"}}}
-	res, err := runSSE(newClient(false), fixtures(srv.URL), s, 300*time.Millisecond)
+	res, err := runSSE(plainClient(t), fixtures(srv.URL), s, 300*time.Millisecond)
 	if err != nil || res.Connected != 20 {
 		t.Fatalf("sse: %+v %v", res, err)
 	}
@@ -127,7 +137,7 @@ func TestCompareAndSmoke(t *testing.T) {
 	}
 	write("a", 100)
 	write("b", 150)
-	if err := cmdCompare([]string{"-base", filepath.Join(dir, "a"), "-new", filepath.Join(dir, "b")}); err != nil {
+	if err := cmdCompare([]string{"-base", filepath.Join(dir, "a"), "-new", filepath.Join(dir, "b")}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if delta(100, 150) != "+50%" {
@@ -143,7 +153,7 @@ func TestCompareAndSmoke(t *testing.T) {
 	fx, sc := filepath.Join(dir, "f.json"), filepath.Join(dir, "s.json")
 	_ = os.WriteFile(fx, []byte(`{"base_url":"`+srv.URL+`"}`), 0o644)
 	_ = os.WriteFile(sc, []byte(`{"name":"s","requests":[{"path":"/good"},{"path":"/bad"}]}`), 0o644)
-	if err := cmdSmoke([]string{"-fixtures", fx, "-scenario", sc}); err == nil {
+	if err := cmdSmoke([]string{"-fixtures", fx, "-scenario", sc}, io.Discard); err == nil {
 		t.Fatal("smoke must fail when a request is not 2xx")
 	}
 }
@@ -180,7 +190,7 @@ func TestSmokeDoesNotWaitForAStreamToEnd(t *testing.T) {
 	run := func(path string) error {
 		sc := filepath.Join(dir, "s.json")
 		_ = os.WriteFile(sc, []byte(`{"name":"s","kind":"sse","requests":[{"path":"`+path+`","role":"user"}]}`), 0o644)
-		return cmdSmoke([]string{"-fixtures", fx, "-scenario", sc})
+		return cmdSmoke([]string{"-fixtures", fx, "-scenario", sc}, io.Discard)
 	}
 	done := make(chan error, 2)
 	go func() { done <- run("/stream?token={token}") }()

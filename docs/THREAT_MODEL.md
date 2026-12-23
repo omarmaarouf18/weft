@@ -101,7 +101,7 @@ about it, and the first and last may get a feature in a v1.x release (a backward
 | Partial loss of revocation markers is not detected | eviction under memory pressure or a stale replica promoted, with the generation marker intact. The operator checks Redis settings and alerts on evictions | [OPERATIONS.md, Checking the revocation store](OPERATIONS.md#checking-the-revocation-store) (#108) |
 | Tenant filtering is the service's job | weft verifies and hands over `tenant_id`; a query without the filter leaks. A pattern and a test are in `examples/orders` | [SECURITY.md, Tenant isolation](SECURITY.md#tenant-isolation) (#109) |
 | No certificate revocation | a stolen certificate works until it expires; a stolen CA key is total. Runbook: short lifetimes, replace the CA | [OPERATIONS.md, A stolen certificate or CA key](OPERATIONS.md#a-stolen-certificate-or-ca-key) (#110) |
-| `ADMIN_PORT` has no authentication | `/metrics` and `/readyz` are readable by anything that reaches the port; restrict it with a network policy | [OPERATIONS.md, ADMIN_PORT and the network](OPERATIONS.md#admin_port-and-the-network) (#111) |
+| `ADMIN_PORT` admits any certificate of the internal CA | `/metrics` and `/readyz` are readable by every service that reaches the port, not only by monitoring; restrict it with a network policy | [OPERATIONS.md, ADMIN_PORT and the network](OPERATIONS.md#admin_port-and-the-network) (#111) |
 | The audit trail is a log, not a tamper-evident store | events are emitted and tested; shipping them to a store the service cannot rewrite is the operator's | [SECURITY.md, Data handling](SECURITY.md#data-handling) |
 
 ## What the deployment provides

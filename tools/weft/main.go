@@ -11,6 +11,9 @@
 //	weft dlq list <topic>     print a topic's dead letters (Redis bus; REDIS_URI as the services use it)
 //	weft dlq replay <topic> (--id <id>... | --all)
 //	                          publish dead letters to the topic again and remove them from the dead letters
+//	weft trial smoke|run|compare|watch|report
+//	                          measure a service before and after it moves to weft (docs/OUTSIDE_TRIAL.md);
+//	                          local files only, nothing is sent anywhere
 //
 // Install a release with
 //
@@ -29,17 +32,22 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"go/format"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"text/template"
 	"time"
+
+	"github.com/omarmaarouf18/weft/tools/weft/internal/trial"
 )
 
 //go:embed templates/*.tmpl
@@ -77,7 +85,7 @@ func buildVersion() string {
 	return "(devel)"
 }
 
-const usage = "usage: weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>] | weft keys [kid] | weft secret | weft version | weft dlq list|replay <topic> ..."
+const usage = "usage: weft new service <name> [--module <path>] [--weft-version <vX.Y.Z>] | weft keys [kid] | weft secret | weft version | weft dlq list|replay <topic> ... | weft trial smoke|run|compare|watch|report ..."
 
 func run(args []string, root string, out io.Writer) error {
 	return runWith(args, root, out, buildVersion())
@@ -109,6 +117,15 @@ func runWith(args []string, root string, out io.Writer, version string) error {
 		return printVersion(version, out)
 	case len(args) >= 1 && args[0] == "dlq":
 		return runDLQ(context.Background(), args[1:], os.Getenv, out)
+	case len(args) >= 1 && args[0] == "trial":
+		// A watch runs for weeks: stop it cleanly on Ctrl-C and on shutdown.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := trial.Run(ctx, args[1:], out)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil // -h printed the flags
+		}
+		return err
 	}
 	return errors.New(usage)
 }

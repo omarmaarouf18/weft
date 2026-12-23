@@ -116,10 +116,10 @@ read as "not revoked" and signed-out users would be signed in again.
   with `WithInternalIdentity("api-gateway")` the same listener serves the mesh certificate to callers
   that dial that name and accepts client certificates (optional, internal CA only). Its
   `/readyz` and `/metrics` are served only on the internal `ADMIN_PORT`.
-- **`ADMIN_PORT` has no authentication.** It is kept off the public listener, but anything that can
-  reach the port can read `/metrics` and `/readyz` (service names, route and error counts, readiness of
-  each backend). It serves no write operation. Restrict who can reach it with the network, not with
-  weft: a network policy or firewall that admits only your monitoring system
+- **`ADMIN_PORT` admits any certificate of the internal CA** (mutual TLS outside dev, plain HTTP in dev
+  without TLS files). It is kept off the public listener, but every service of the CA can read `/metrics`
+  and `/readyz` (service names, route and error counts, readiness of each backend). It serves no write
+  operation. To narrow it to monitoring, restrict the network as well: a network policy or firewall
   ([OPERATIONS.md](OPERATIONS.md#admin_port-and-the-network)).
 - HTTP servers bound header time (5 s), request time (`HTTP_READ_TIMEOUT`, 60 s), header size (64 KiB),
   and bodies (1 MiB; 10 MiB under configured upload prefixes).

@@ -12,6 +12,11 @@ make up           # local stack on :8080
 bash scripts/smoke.sh
 ```
 
+## Reporting a problem
+
+Not a contributor, just hit a bug? [docs/SUPPORT.md](docs/SUPPORT.md) says where to report it and what happens
+next. The path a change takes from an idea to a supported release is [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
+
 ## Before you commit
 
 ```sh

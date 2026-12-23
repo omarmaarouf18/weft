@@ -1,0 +1,59 @@
+name: Trial finding
+description: A problem, or a question the docs did not answer, during an outside trial
+title: "trial: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One issue per finding. A question counts: if you had to ask, the docs have a gap.
+        Remove secrets, addresses and customer data. A security problem goes to a private advisory, not here.
+  - type: input
+    id: version
+    attributes:
+      label: weft version
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Step of docs/OUTSIDE_TRIAL.md
+      options: [Measuring, Moving the service to weft, Production, Upgrade, Rollback, Final report]
+    validations:
+      required: true
+  - type: input
+    id: page
+    attributes:
+      label: Page you were following
+      description: The page and section, or "none found".
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What the page made you do or expect, and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: class
+    attributes:
+      label: Which class do you think it is?
+      description: By the tests in docs/OUTSIDE_TRIAL.md. We say so in the issue if we see it differently, and why.
+      options: [weft, docs, environment, own code, not sure]
+    validations:
+      required: true
+  - type: dropdown
+    id: worker
+    attributes:
+      label: Who did the work?
+      description: Both count the same. It helps us see which pages an agent misreads.
+      options: ["A person", "An AI agent, reviewed by a person"]
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Go, Linux and CPU, how it runs, database and broker with versions.
+    validations:
+      required: true
