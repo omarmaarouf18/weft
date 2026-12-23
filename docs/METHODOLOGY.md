@@ -23,7 +23,7 @@ fix. A problem outside them is a report that may widen the limits (stage 8).
 | 4 | **Merge** | CI is green on `dev`. The part is now **Tested** | Owner |
 | 5 | **Candidate** | A release candidate runs 14 days in one of the owner's production projects ([rules](WORKFLOW.md#release-candidate-owner)). The parts it uses become **Field-tested** | Owner, on the recorded evidence |
 | 6 | **Outside trial** | Somebody else runs it in production for 30 days† on their own everything, and the criteria pass ([OUTSIDE_TRIAL.md](OUTSIDE_TRIAL.md)). The parts **they** used become **Proven** | The tester reports; the owner decides on the report |
-| 7 | **Stable release** | The go/no-go list holds ([WORKFLOW.md](WORKFLOW.md#gono-go-for-v100)); for `v1.0.0` it includes one passed outside trial† | Owner |
+| 7 | **Stable release** | The go/no-go list holds ([WORKFLOW.md](WORKFLOW.md#gono-go-for-v100)); for `v1.0.0` it includes one passed outside trial (owner, 2026-12-23) | Owner |
 | 8 | **Support** | A report from any environment ends in an answer: a fix for every similar case, or a documented limit ([SUPPORT.md](SUPPORT.md)) | Maintainer; the owner for a new environment |
 | 9 | **Retirement** | A replacement exists and the part was deprecated for at least one minor release; it is removed only in the next major ([COMPATIBILITY.md](COMPATIBILITY.md#5-deprecation)) | Owner |
 
