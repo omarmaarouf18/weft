@@ -20,7 +20,9 @@
 //	JWT_SIGNING_KEYS         "kid:base64(seed),..." Ed25519 keys, the first signs (generate: weft keys);
 //	                         other services verify with the public halves (JWT_PUBLIC_KEYS or
 //	                         JWT_JWKS_URL pointing at /internal/jwks). Random per process in dev.
-//	OTP_KEY                  keys the one-time-code hashes (32+ bytes; random per process in dev)
+//	OTP_KEY                  keys the one-time-code hashes and signs the stored refresh records
+//	                         (32+ bytes; random per process in dev)
+//	INTERNAL_CALLERS         certificate names allowed on /internal/users/ (default: no other service)
 //	ACCESS_TTL               access token lifetime (default 15m)
 //	REFRESH_TTL              refresh token lifetime (default 720h)
 //	OTP_CHANNELS             "email,phone" (default both)
@@ -91,7 +93,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 			env.Check(errors.New("config: OTP_KEY is required outside dev"))
 		} else {
 			otpSecret = randomSecret()
-			s.Log.Warn("auth: OTP_KEY unset, using a random dev key (pending codes end with the process)")
+			s.Log.Warn("auth: OTP_KEY unset, using a random dev key (pending codes and refresh tokens end with the process)")
 		}
 	}
 	senders := map[string]Sender{}
@@ -101,6 +103,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 	if slices.Contains(cfg.Channels, ChannelPhone) {
 		senders[ChannelPhone] = smsSender(s)
 	}
+	callers := internalCallers(s)
 	if err := env.Err(); err != nil {
 		return nil, err
 	}
@@ -122,7 +125,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 	}
 	a := &Auth{
 		cfg: cfg, jwt: jwtm, users: users, kv: storeKV{s.KV}, senders: senders,
-		otpKey: deriveKey(otpSecret, "otp"), log: s.Log, svc: s, signing: signing,
+		otpKey: deriveKey(otpSecret, "otp"), refreshMAC: deriveKey(otpSecret, "refresh"), callers: callers, log: s.Log, svc: s, signing: signing,
 		// A nil s.Limits (driver missing outside dev) makes these deny
 		// every request: fail closed.
 		destLimiter: ratelimit.NewRateLimiter(s.Limits, 5, 15*time.Minute, "auth:otp:dest"),
@@ -136,7 +139,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 func (a *Auth) routes(s *service.Service) {
 	jwtm := a.jwt
 	user := auth.RequireUser(jwtm, auth.UserOptions{})
-	internal := s.ServicesOnly() // any service of the internal CA, never the gateway
+	internal := s.ServicesOnly(a.callers...) // INTERNAL_CALLERS: these routes change roles and end sessions
 	s.HandleFunc("POST /auth/otp/request", a.requestOTP)
 	s.HandleFunc("POST /auth/otp/verify", a.verifyOTP)
 	s.HandleFunc("POST /auth/refresh", a.refresh)
@@ -144,11 +147,28 @@ func (a *Auth) routes(s *service.Service) {
 	s.Handle("GET /auth/me", user(http.HandlerFunc(a.me)))
 	if a.signing != nil {
 		// Public keys are not secret: the gateway can expose them to clients,
-		// and services fetch them on the internal route.
+		// and services fetch them on the internal route (any service: each one verifies tokens).
 		s.Handle("GET /auth/.well-known/jwks.json", a.signing.JWKSHandler())
-		s.Handle("GET /internal/jwks", internal(a.signing.JWKSHandler()))
+		s.Handle("GET /internal/jwks", s.ServicesOnly()(a.signing.JWKSHandler()))
 	}
 	s.Handle("GET /internal/users/{id}", internal(http.HandlerFunc(a.internalUser)))
 	s.Handle("POST /internal/users/{id}/revoke", internal(http.HandlerFunc(a.internalRevoke)))
 	s.Handle("POST /internal/users/{id}/role", internal(http.HandlerFunc(a.internalRole)))
+}
+
+// internalCallers names the services INTERNAL_CALLERS allows on /internal/users/.
+// Unset, it is this service's own name, so no other service gets in:
+// an empty list would mean any service of the internal CA.
+func internalCallers(s *service.Service) []string {
+	names := s.Env.List("INTERNAL_CALLERS")
+	if len(names) == 0 {
+		if !s.Config.Dev {
+			s.Log.Warn("INTERNAL_CALLERS unset: /internal/users/ refuses every other service")
+		}
+		return []string{s.Name}
+	}
+	if slices.Contains(names, s.Config.GatewayIdentity) {
+		s.Env.Check(errors.New("config: INTERNAL_CALLERS must not name the gateway, which carries public traffic"))
+	}
+	return names
 }

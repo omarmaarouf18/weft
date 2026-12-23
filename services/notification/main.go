@@ -13,7 +13,8 @@
 // Environment (in addition to the kit's):
 //
 //	JWT_PUBLIC_KEYS or JWT_JWKS_URL   to verify user tokens (see jwt.VerifierKeysFromEnv)
-//	WS_ORIGINS      browser origins allowed to open the WebSocket
+//	WS_ORIGINS                        browser origins allowed to open the WebSocket
+//	INTERNAL_CALLERS                  certificate names allowed on /internal/notifications (default: no other service)
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +73,8 @@ type Notifier struct {
 	st  Store
 	hub *ws.Hub
 	svc *service.Service
+	// callers names the services allowed on /internal/notifications.
+	callers []string
 }
 
 // setup wires the service. The inbox lives in db (nil: in memory, dev only).
@@ -92,6 +96,7 @@ func setup(s *service.Service, db *gomongo.Database) error {
 
 func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, error) {
 	origins := s.Env.List("WS_ORIGINS")
+	callers := internalCallers(s)
 	if err := s.Env.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -109,7 +114,7 @@ func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, e
 	}
 	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins, Logger: s.Log})
 	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
-	return &Notifier{st: st, hub: hub, svc: s}, jwtm, nil
+	return &Notifier{st: st, hub: hub, svc: s, callers: callers}, jwtm, nil
 }
 
 func (n *Notifier) routes(s *service.Service, jwtm *jwt.Manager) {
@@ -119,7 +124,7 @@ func (n *Notifier) routes(s *service.Service, jwtm *jwt.Manager) {
 	s.Handle("POST /notifications/{id}/read", user(http.HandlerFunc(n.markRead)))
 	s.Handle("POST /notifications/read-all", user(http.HandlerFunc(n.markAll)))
 	s.Handle("GET /notifications/ws", wsUser(http.HandlerFunc(n.socket)))
-	s.Handle("POST /internal/notifications", s.ServicesOnly()(http.HandlerFunc(n.internalSend)))
+	s.Handle("POST /internal/notifications", s.ServicesOnly(n.callers...)(http.HandlerFunc(n.internalSend)))
 }
 
 // deliver stores the notification and pushes it to the user's connections.
@@ -205,4 +210,21 @@ func (n *Notifier) socket(w http.ResponseWriter, r *http.Request) {
 	c := auth.ClaimsFrom(r.Context())
 	// Inbound messages are ignored: the socket is push-only.
 	_ = n.hub.Serve(w, r, ws.Identity{UserID: c.UserID, TenantID: c.TenantID, SID: c.SID}, nil)
+}
+
+// internalCallers names the services INTERNAL_CALLERS allows on /internal/notifications.
+// Unset, it is this service's own name, so no other service gets in:
+// an empty list would mean any service of the internal CA.
+func internalCallers(s *service.Service) []string {
+	names := s.Env.List("INTERNAL_CALLERS")
+	if len(names) == 0 {
+		if !s.Config.Dev {
+			s.Log.Warn("INTERNAL_CALLERS unset: /internal/notifications refuses every other service")
+		}
+		return []string{s.Name}
+	}
+	if slices.Contains(names, s.Config.GatewayIdentity) {
+		s.Env.Check(errors.New("config: INTERNAL_CALLERS must not name the gateway, which carries public traffic"))
+	}
+	return names
 }

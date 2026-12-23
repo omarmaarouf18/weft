@@ -137,7 +137,8 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
   revocation lists, so a leaked certificate is trusted until it expires
 - [ ] auth: `JWT_SIGNING_KEYS` (`weft keys`) and `OTP_KEY` (`weft secret`), mounted as files
   (`*_FILE`); every other service: `JWT_JWKS_URL` (https) or `JWT_PUBLIC_KEYS`
-- [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`)
+- [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`; for auth and
+      notification, `INTERNAL_CALLERS`)
 - [ ] Every datastore and broker behind a driver uses authentication and is reachable only from the
   internal network; drivers the service cannot run without are marked `Required()`
 - [ ] The key-value store behind revocation (Redis) has persistence on (AOF), `maxmemory-policy
@@ -188,7 +189,7 @@ at a time (named below).
 |---|---|
 | Token signing (`JWT_SIGNING_KEYS`) | 1. Generate a key (`weft keys`). Add it **second** in auth's `JWT_SIGNING_KEYS` (the old key still signs) and add its public key to every `JWT_PUBLIC_KEYS`; JWKS verifiers need nothing. 2. Move the new key **first** in auth. 3. After the longest access-token lifetime (`ACCESS_TTL`, 15 minutes by default) has passed since step 2, remove the old key from `JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS`. |
 | File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Starting from a keyring `k1:<hex>`: 1. Add `k2:<hex>` **second** (k1 still encrypts). 2. Move k2 **first**. 3. Call `Reencrypt` for every stored object (storage has no listing: go through the keys your application recorded). 4. Remove k1. Moving from one key without an id to a keyring cannot be rolled: every keyring writes a format that an instance on the bare key cannot read, so switch all instances at once (stop them, or run one) with `k2:<hex>,<old hex>`, then continue at step 3. |
-| One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Signed-in users and tokens are not affected. |
+| One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Access tokens stay valid, but refresh tokens issued before the switch are refused (the key also signs the stored refresh records), so everyone signs in again when their access token expires. |
 | Service certificates | Services read their certificate files at start, so a change takes a restart. Renewing under the same CA: issue new certificates and roll out; old and new mix freely. Changing the CA: 1. put both CAs in every `TLS_CA_PATH`; 2. issue certificates from the new CA and roll out; 3. once no certificate of the old CA is in use, remove it from `TLS_CA_PATH`. |
 
 What the tests showed about each:

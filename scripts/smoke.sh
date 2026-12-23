@@ -203,6 +203,12 @@ if [ -n "$MTLS" ]; then
 	check_service notification https://localhost:18082 /notifications POST /internal/notifications '{}' 400
 	check_service orders https://localhost:18083 "/orders/$peers_order" GET /internal/orders/none '' 404
 
+	# INTERNAL_CALLERS names caller only: another service of the same CA is
+	# refused where roles change, sessions end and notifications are sent.
+	expect "auth: a listed service reads a user" 404 "$(peer caller https://localhost:18081/internal/users/none)"
+	expect "auth: a service that is not listed" 403 "$(peer orders -X POST https://localhost:18081/internal/users/none/role -H 'Content-Type: application/json' -d '{"role":"admin"}')"
+	expect "notification: a service that is not listed" 403 "$(peer orders -X POST https://localhost:18082/internal/notifications -H 'Content-Type: application/json' -d '{}')"
+
 	# JWKS over the mTLS hop: not without a certificate, and the key is the
 	# one that signed our token.
 	expect "JWKS without a certificate" 000 "$(peer none https://localhost:18081/internal/jwks)"

@@ -126,7 +126,8 @@ Each driver reads its own variables; they apply only to services that use the dr
 | Variable | Default | Meaning |
 |---|---|---|
 | `JWT_SIGNING_KEYS` | required outside dev | `"kid:base64(seed),..."` Ed25519 keys; the first signs, all verify; random per process in dev |
-| `OTP_KEY` | required outside dev | Keys the one-time-code hashes; random per process in dev |
+| `OTP_KEY` | required outside dev | Keys the one-time-code hashes and signs the stored refresh records; random per process in dev |
+| `INTERNAL_CALLERS` | no other service | Certificate names (comma separated) allowed on `/internal/users/`: read a user, change a role, sign a user out. Never the gateway. `/internal/jwks` stays open to every service |
 | `ACCESS_TTL` | `15m` | Access-token lifetime (5 min to 24 h) |
 | `REFRESH_TTL` | `720h` | Refresh-token lifetime |
 | `OTP_CHANNELS` | `email,phone` | Sign-in channels |
@@ -146,6 +147,7 @@ Each driver reads its own variables; they apply only to services that use the dr
 |---|---|---|
 | `JWT_PUBLIC_KEYS` or `JWT_JWKS_URL` | one required | Verifies user tokens (see Access tokens) |
 | `WS_ORIGINS` | | Browser origins allowed to open the WebSocket |
+| `INTERNAL_CALLERS` | no other service | Certificate names (comma separated) allowed on `POST /internal/notifications`. Never the gateway |
 
 The ready services use the redis driver (all of them; the gateway only for rate limits) and the mongo
 driver (auth, notification), both `Required` outside dev.

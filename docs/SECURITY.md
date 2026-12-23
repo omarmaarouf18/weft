@@ -71,6 +71,9 @@ denies, brings the dependency back and checks that the same component serves aga
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
   consumed refresh token revokes the whole session** (theft detection). A refresh that fails because a
   store is unreachable answers 503 and leaves the token unspent, so the client retries with it.
+  The stored record is signed with a key only auth holds (derived from `OTP_KEY`) and bound to its token, so
+  a service that can write the shared store cannot make up a session. It can still delete revocation
+  markers there: give each service its own Redis user (ACL) where that matters.
 - One-time codes: 6 digits, HMAC'd with their own key (`OTP_KEY`), 5 minutes, single use (atomic
   take), burned after 5 wrong attempts. Each attempt is counted in the shared limits store before the
   code is compared, so parallel guesses across instances cannot compare more than 5 times per code. Wrong codes also feed a per-address lockout (5 failures in

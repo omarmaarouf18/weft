@@ -144,8 +144,9 @@ starts with no Redis, ignores `REDIS_URI`, and outside dev fails closed (see the
 | `obs.Setup()` | not needed (a no-op); add `drivers/otlp` to trace |
 
 The Redis **key layouts of everything else are unchanged** (`jwt:denylist:`, `jwt:sid:`,
-`jwt:invalidated_before:`, `auth:refresh:`, `bus:<topic>`, `ws:` channels), so existing sessions,
-revocations and streams keep working. The only exception is rate limiting: keys are now
+`jwt:invalidated_before:`, `auth:refresh:`, `bus:<topic>`, `ws:` channels), so existing access
+tokens, revocations and streams keep working. There are two exceptions. Refresh records are now signed, so
+auth refuses the ones an earlier version stored and each user signs in once more. Rate limiting keys are now
 `ratelimit:count:<prefix>:<key>` and `ratelimit:lockout:<prefix>:<key>`, so counters and lockouts start
 from zero on the first deploy.
 
@@ -165,7 +166,9 @@ Only the issuer (the `auth` service) holds a secret now. Everything else holds p
 
 2. **auth**: set `JWT_SIGNING_KEYS` (a secret; mount it with `JWT_SIGNING_KEYS_FILE`) and `OTP_KEY`.
    Both are required outside dev. `OTP_KEY` keys the one-time-code hashes; it replaces the key that was
-   derived from `JWT_SECRET`.
+   derived from `JWT_SECRET`. If your services call `/internal/users/` on auth or `/internal/notifications` on
+   notification, name them there in `INTERNAL_CALLERS` (certificate names, comma separated): any other
+   service gets 403.
 3. **every service that verifies tokens** (gateway excluded: it does not verify): set
    `JWT_JWKS_URL=https://auth:8080/internal/jwks` (fetched over mutual TLS, cached, refreshed) or
    `JWT_PUBLIC_KEYS`. Exactly one of the two; the URL must be https outside dev.
