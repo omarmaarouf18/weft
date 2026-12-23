@@ -194,7 +194,7 @@ func TestRoutesStripPrefixAndKeepNamespace(t *testing.T) {
 func TestProxyHeaders(t *testing.T) {
 	e := newEnv(t, nil)
 	e.do("GET", "/api/v1/users/me", nil,
-		"X-Internal-Token: forged", "X-Gateway-Secret: forged", "X-Real-IP: 6.6.6.6", "X-Forwarded-For: 203.0.113.9, 10.0.0.1",
+		"X-Internal-Token: forged", "X-Gateway-Secret: forged", "X-Real-IP: 6.6.6.6", "X-Forwarded-For: 10.0.0.1, 203.0.113.9",
 		"Authorization: Bearer abc", "X-Request-ID: req-123")
 	got := e.users.last(t)
 	for _, h := range []string{"X-Internal-Token", "X-Gateway-Secret"} {

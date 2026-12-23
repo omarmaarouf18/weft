@@ -33,7 +33,11 @@ func TestClientIP(t *testing.T) {
 		{"trusted CIDR 10/8", "10.1.2.3:80", "198.51.100.9", "198.51.100.9"},
 		{"just outside 172.16/12", "172.32.0.3:80", "198.51.100.9", "172.32.0.3"},
 		{"trusted with garbage XFF", "10.1.2.3:80", "not-an-ip", "10.1.2.3"},
-		{"trusted with empty first entry", "10.1.2.3:80", ", 1.2.3.4", "10.1.2.3"},
+		{"appending proxy keeps the client's own entry", "10.1.2.3:80", "1.2.3.4, 198.51.100.9", "198.51.100.9"},
+		{"nothing left of the client is read", "10.1.2.3:80", ", 1.2.3.4", "1.2.3.4"},
+		{"garbage reported by a proxy", "10.1.2.3:80", "1.2.3.4, not-an-ip", "10.1.2.3"},
+		{"zone", "10.1.2.3:80", "fe80::1%made-up", "10.1.2.3"},
+		{"every entry trusted", "10.1.2.3:80", "10.0.0.7, 172.20.0.3", "10.0.0.7"},
 		{"IPv6 client", "[2001:db8::1]:443", "", "2001:db8::1"},
 		{"IPv4-mapped peer", "[::ffff:10.1.2.3]:80", "198.51.100.9", "198.51.100.9"},
 		{"IPv6 XFF from trusted", "10.1.2.3:80", "2001:db8::7", "2001:db8::7"},
@@ -47,8 +51,16 @@ func TestClientIP(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
-	// With nobody trusted, X-Forwarded-For is never read.
+	// Some proxies add a second header line instead of extending the first.
 	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.1.2.3:80"
+	r.Header.Add("X-Forwarded-For", "1.2.3.4")
+	r.Header.Add("X-Forwarded-For", "198.51.100.9, 172.20.0.3")
+	if got := trusted.clientIP(r); got != "198.51.100.9" {
+		t.Errorf("repeated header lines: %q", got)
+	}
+	// With nobody trusted, X-Forwarded-For is never read.
+	r = httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:1"
 	r.Header.Set("X-Forwarded-For", "1.2.3.4")
 	if got := (trustedProxies)(nil).clientIP(r); got != "127.0.0.1" {

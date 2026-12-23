@@ -15,7 +15,7 @@ in #45; this page is what a correct client and a correct upstream rely on.
 |---|---|---|
 | `ROUTES` | required | `prefix=url,prefix=url`, for example `/auth/=http://auth:8443,/orders/=http://orders:8443` |
 | `API_PREFIX` | none | a prefix removed before routing, for example `/api/v1` |
-| `TRUSTED_PROXIES` | none | addresses of the proxies in front of the gateway (a TLS terminator) |
+| `TRUSTED_PROXIES` | none | addresses of every proxy in front of the gateway (a TLS terminator, and any CDN or load balancer before it) |
 | `CORS_ORIGINS` | none | the browser origins allowed, exact |
 | `RATE_LIMIT_PER_MIN` | `300` | requests per client address per minute; `0` turns it off |
 
@@ -49,11 +49,18 @@ from every client request before it is forwarded, so a backend that still trusts
 fooled through the gateway (ADR 0010).
 
 **G6. Client address.** The upstream's `X-Forwarded-For` is replaced with one address: the TCP peer,
-or, when the peer is listed in `TRUSTED_PROXIES`, the first entry of the `X-Forwarded-For` it sent if
-that entry is a valid IP address (otherwise the peer). A client's own `X-Forwarded-For` is never
-passed on. `X-Real-IP` is set to the same address, and a client's `Forwarded` header is removed, so
-no header the upstream reads a client address from can carry a forged one. The rate limit and the
-upstream see the same address.
+or, when the peer is listed in `TRUSTED_PROXIES`, the client address the proxies reported in the
+`X-Forwarded-For` it sent. That header is read from the right, over all its lines: addresses listed in
+`TRUSTED_PROXIES` are skipped and the first other one is the client, so entries a client wrote itself,
+which an appending proxy keeps on the left, are never used. When every entry is listed, the leftmost
+one is used. If the header is missing, or an entry reached this way is not a plain IP address (no port,
+no zone), the peer is used. `X-Real-IP` is set to the same address, and a client's `Forwarded` header
+is removed, so no header the upstream reads a client address from can carry a forged one. The rate
+limit and the upstream see the same address.
+
+List every proxy between the client and the gateway, and no address that clients themselves connect
+from. A missing proxy makes its address the client's; a range that also holds clients lets those
+clients choose the address that is used.
 
 **G7. What the upstream receives.** `Host` is the target's host. `X-Request-ID` is the client's when it
 is up to 64 characters of letters, digits and `-_.`, otherwise a fresh one, and the same id is on the

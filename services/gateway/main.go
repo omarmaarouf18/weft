@@ -13,8 +13,9 @@
 //
 //	ROUTES              "/auth/=http://auth:8080,/orders/=http://orders:8080"
 //	API_PREFIX          optional prefix removed before routing (for example /api/v1)
-//	TRUSTED_PROXIES     IPs or CIDR ranges of the TLS terminator in front (for
-//	                    example Caddy): "10.0.0.5,172.16.0.0/12"
+//	TRUSTED_PROXIES     IPs or CIDR ranges of every proxy in front (the TLS
+//	                    terminator, for example Caddy, and any CDN or load
+//	                    balancer before it): "10.0.0.5,172.16.0.0/12"
 //	CORS_ORIGINS        exact browser origins allowed
 //	RATE_LIMIT_PER_MIN  requests per client IP per minute (default 300)
 package main
@@ -270,24 +271,47 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 }
 
 // clientIP is the address the request came from, or, when that address is a
-// trusted proxy, the first X-Forwarded-For entry it reported.
+// trusted proxy, the client address the proxies reported in X-Forwarded-For.
+//
+// Every proxy appends the address it saw, so the header is believed from the
+// right: trusted addresses are skipped and the first other one is the client.
+// What stands left of it came from the client and is never read. When every
+// entry is trusted the leftmost one is the client. An entry that is not an IP
+// address, met before the client was found, means the peer address is used.
 func (g *Gateway) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if g.isTrusted(host) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
-				return ip.String()
+	if !g.isTrusted(host) {
+		return host
+	}
+	client := host
+	// A proxy may add its own header line instead of extending the last one.
+	lines := r.Header.Values("X-Forwarded-For")
+	for i := len(lines) - 1; i >= 0; i-- {
+		rest, more := lines[i], true
+		for more {
+			cut := strings.LastIndexByte(rest, ',')
+			entry := strings.TrimSpace(rest[cut+1:])
+			if more = cut >= 0; more {
+				rest = rest[:cut]
+			}
+			a, err := netip.ParseAddr(entry)
+			// A zone is free text: it would let one address pass as many.
+			if err != nil || a.Zone() != "" {
+				return host
+			}
+			client = a.Unmap().String()
+			if !g.isTrusted(client) {
+				return client
 			}
 		}
 	}
-	return host
+	return client
 }
 
-// isTrusted reports whether host (the peer address) falls in TRUSTED_PROXIES.
+// isTrusted reports whether host (an IP address) falls in TRUSTED_PROXIES.
 func (g *Gateway) isTrusted(host string) bool {
 	if len(g.trusted) == 0 {
 		return false
