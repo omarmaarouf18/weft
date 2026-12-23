@@ -18,8 +18,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -80,14 +82,19 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		return err
 	}
 	n.routes(s, jwtm)
-	return bus.SubscribeJSON(s.Context(), s.Bus, "notifications.send", s.Name,
-		func(ctx context.Context, r Request, _ bus.Message) error {
+	return n.consume()
+}
+
+// consume delivers what other services publish on "notifications.send".
+func (n *Notifier) consume(opts ...bus.SubscribeOption) error {
+	return bus.SubscribeJSON(n.svc.Context(), n.svc.Bus, "notifications.send", n.svc.Name,
+		func(ctx context.Context, r Request, m bus.Message) error {
 			if err := r.validate(); err != nil {
 				return bus.Permanent(err)
 			}
-			_, err := n.deliver(ctx, r)
+			_, err := n.deliver(ctx, messageID(m), r)
 			return err
-		})
+		}, opts...)
 }
 
 func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, error) {
@@ -122,12 +129,24 @@ func (n *Notifier) routes(s *service.Service, jwtm *jwt.Manager) {
 	s.Handle("POST /internal/notifications", s.ServicesOnly()(http.HandlerFunc(n.internalSend)))
 }
 
-// deliver stores the notification and pushes it to the user's connections.
-func (n *Notifier) deliver(ctx context.Context, r Request) (*Notification, error) {
-	id, err := jwt.NewUUID()
-	if err != nil {
-		return nil, err
-	}
+// messageID is the notification id for a bus message: the same for every
+// delivery of it, so a redelivery finds the notification it already stored.
+// The payload is part of it because a broker that lost its data may hand out
+// a message id again.
+func messageID(m bus.Message) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\n%s\n", m.Topic, m.ID)
+	_, _ = h.Write(m.Data)
+	u := h.Sum(nil)[:16]
+	u[6] = (u[6] & 0x0f) | 0x80 // UUID version 8: derived by our own rule
+	u[8] = (u[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:])
+}
+
+// deliver stores the notification under id and pushes it to the user's
+// connections. Delivering an id again stores nothing new; it is pushed again,
+// because the first attempt may have failed before its push.
+func (n *Notifier) deliver(ctx context.Context, id string, r Request) (*Notification, error) {
 	item := &Notification{ID: id, UserID: r.UserID, Title: r.Title, Body: r.Body, Data: r.Data, CreatedAt: time.Now().UTC()}
 	if err := n.st.Insert(ctx, item); err != nil {
 		return nil, err
@@ -150,7 +169,12 @@ func (n *Notifier) internalSend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	item, err := n.deliver(r.Context(), in)
+	id, err := jwt.NewUUID()
+	if err != nil {
+		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
+		return
+	}
+	item, err := n.deliver(r.Context(), id, in)
 	if err != nil {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
 		return

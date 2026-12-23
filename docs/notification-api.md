@@ -79,7 +79,8 @@ header, such as a native app or a server, is allowed).
 `item` is a Notification as above. It is pushed to every open socket of the recipient (on every
 instance) once the notification is stored. A client that connects later gets nothing for the past:
 it lists with `GET /notifications`. A push can be lost (a closed socket, a full send buffer), a stored
-notification cannot, so a client lists again after it reconnects. New `type` values may appear in a
+notification cannot, so a client lists again after it reconnects. A push can also repeat, with the same
+`id`: a client replaces the item it has. New `type` values may appear in a
 minor release; a client ignores a `type` it does not know.
 
 **Client to server.** Nothing: the socket is push-only and every message the client sends is ignored
