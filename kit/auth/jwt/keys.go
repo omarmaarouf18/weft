@@ -120,13 +120,13 @@ func NewSigningKeys(keys ...SigningKey) (*SigningKeys, error) {
 // signs). Errors never contain key material.
 func ParseSigningKeys(s string) (*SigningKeys, error) {
 	var keys []SigningKey
-	for _, item := range splitItems(s) {
-		id, b, err := parseItem(item)
+	for i, item := range splitItems(s) {
+		id, b, err := parseItem(i, item)
 		if err != nil {
 			return nil, err
 		}
 		if len(b) != ed25519.SeedSize {
-			return nil, fmt.Errorf("jwt: signing key %s must be a %d-byte seed", id, ed25519.SeedSize)
+			return nil, fmt.Errorf("jwt: key item %d must hold a %d-byte seed", i+1, ed25519.SeedSize)
 		}
 		keys = append(keys, SigningKey{ID: id, Private: ed25519.NewKeyFromSeed(b)})
 	}
@@ -193,10 +193,13 @@ func NewPublicKeys(keys ...PublicKey) (*PublicKeys, error) {
 // ParsePublicKeys reads "kid:base64(public key),...".
 func ParsePublicKeys(s string) (*PublicKeys, error) {
 	var keys []PublicKey
-	for _, item := range splitItems(s) {
-		id, b, err := parseItem(item)
+	for i, item := range splitItems(s) {
+		id, b, err := parseItem(i, item)
 		if err != nil {
 			return nil, err
+		}
+		if len(b) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("jwt: key item %d must hold a %d-byte public key", i+1, ed25519.PublicKeySize)
 		}
 		keys = append(keys, PublicKey{ID: id, Key: ed25519.PublicKey(b)})
 	}
@@ -225,24 +228,51 @@ type RemoteOptions struct {
 	// by the Client's mTLS certificate).
 	Header http.Header
 	// MaxAge: keys older than this are refreshed on the next verification
-	// (default 10 min). On a failed refresh the cached keys stay in use.
+	// (default 10 min). That verification waits for the refresh only
+	// briefly; on a slow or failed refresh the cached keys stay in use.
 	MaxAge time.Duration
-	// MinInterval between fetches triggered by an unknown kid (default 30 s),
-	// so forged kids cannot hammer the issuer.
+	// MinInterval between fetches (default 30 s), so forged kids cannot
+	// hammer the issuer. While no key was ever loaded, fetches are retried
+	// after at most 1 s: every request is refused until one succeeds.
 	MinInterval time.Duration
 }
 
+const (
+	// fetchTimeout bounds one JWKS fetch.
+	fetchTimeout = 5 * time.Second
+	// staleWait is how long after the start of a refresh a request with a
+	// cached but stale key still waits for it. An issuer that answers has
+	// done so by then, so a key it removed stops working at MaxAge; one that
+	// hangs costs the first requests this much instead of the whole timeout.
+	staleWait = 250 * time.Millisecond
+	// coldRetry caps MinInterval while no key was ever loaded.
+	coldRetry = time.Second
+)
+
 // RemoteKeys verifies with the issuer's JWKS, fetched on first use and
-// refreshed when stale or when a token names a new key. It fails closed:
-// with nothing cached and the issuer unreachable, verification returns
-// ErrKeysUnavailable.
+// refreshed when stale or when a token names a new key. One fetch runs at a
+// time, outside the lock and independent of the request that started it, so a
+// slow issuer never holds up requests whose key is cached. It fails closed: with nothing cached and the issuer
+// unreachable, verification returns ErrKeysUnavailable.
 type RemoteKeys struct {
-	o         RemoteOptions
-	now       func() time.Time
-	mu        sync.Mutex
+	o   RemoteOptions
+	now func() time.Time
+
+	mu        sync.Mutex // never held during a fetch
 	keys      map[string]ed25519.PublicKey
 	fetchedAt time.Time
 	lastTry   time.Time
+	lastErr   error     // of the last finished fetch
+	running   *keyFetch // nil when no fetch is running
+}
+
+// keyFetch is one running JWKS fetch.
+type keyFetch struct {
+	done    chan struct{} // closed once the result is stored in RemoteKeys
+	started time.Time     // wall clock, for staleWait
+	// retry: the fetch before this one failed, so the issuer is likely
+	// still down and requests with a cached key do not wait at all.
+	retry bool
 }
 
 // NewRemoteKeys builds a JWKS-backed verify-only key set.
@@ -271,34 +301,89 @@ func (r *RemoteKeys) verifyKey(ctx context.Context, alg, kid string) (any, error
 		return nil, ErrUnknownKey
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := r.now()
 	k, known := r.keys[kid]
 	if known && now.Sub(r.fetchedAt) < r.o.MaxAge {
+		r.mu.Unlock()
 		return k, nil
 	}
-	// Fetch when stale or when the kid is new, at most once per MinInterval
-	// whatever happens: an unreachable issuer or forged kids must not turn
-	// every request into a blocking fetch.
-	if r.lastTry.IsZero() || now.Sub(r.lastTry) >= r.o.MinInterval {
-		r.lastTry = now
-		if keys, err := r.fetch(ctx); err == nil {
-			r.keys, r.fetchedAt = keys, now
-		} else if r.keys == nil {
-			return nil, fmt.Errorf("%w: %v", ErrKeysUnavailable, err)
+	f := r.refresh(now)
+	r.mu.Unlock()
+
+	if f != nil {
+		if known {
+			f.waitStale(ctx)
+		} else {
+			select {
+			case <-f.done:
+			case <-ctx.Done():
+				// Not known yet whether the key exists: unavailable, not a bad token.
+				return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, ctx.Err())
+			}
 		}
 	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if k, ok := r.keys[kid]; ok {
 		return k, nil // possibly stale: better than failing while the issuer is down
 	}
 	if r.keys == nil {
+		if r.lastErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrKeysUnavailable, r.lastErr)
+		}
 		return nil, ErrKeysUnavailable
 	}
 	return nil, ErrUnknownKey
 }
 
+// refresh returns the running fetch, or starts one unless the last started
+// less than the minimum interval ago (then nil): an unreachable issuer or
+// forged kids must not turn every request into a fetch. r.mu is held.
+func (r *RemoteKeys) refresh(now time.Time) *keyFetch {
+	if r.running != nil {
+		return r.running
+	}
+	wait := r.o.MinInterval
+	if r.keys == nil {
+		wait = min(wait, coldRetry)
+	}
+	if !r.lastTry.IsZero() && now.Sub(r.lastTry) < wait {
+		return nil
+	}
+	f := &keyFetch{done: make(chan struct{}), started: time.Now(), retry: r.lastErr != nil}
+	r.lastTry, r.running = now, f
+	go func() {
+		// Not the request's context: the result serves every request.
+		keys, err := r.fetch(context.Background())
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err == nil {
+			r.keys, r.fetchedAt = keys, now
+		}
+		r.lastErr, r.running = err, nil
+		close(f.done)
+	}()
+	return f
+}
+
+// waitStale waits for f on behalf of a request whose key is cached.
+func (f *keyFetch) waitStale(ctx context.Context) {
+	left := staleWait - time.Since(f.started)
+	if f.retry || left <= 0 {
+		return
+	}
+	t := time.NewTimer(left)
+	defer t.Stop()
+	select {
+	case <-f.done:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
 func (r *RemoteKeys) fetch(ctx context.Context) (map[string]ed25519.PublicKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.o.URL, nil)
 	if err != nil {
@@ -386,28 +471,32 @@ func splitItems(s string) []string {
 	return out
 }
 
-func parseItem(item string) (string, []byte, error) {
+// parseItem reads item i (from 0) of a key list. Errors name the item by its
+// position only: in an item written the wrong way round ("base64:kid") the id
+// part is the key itself.
+func parseItem(i int, item string) (string, []byte, error) {
 	id, enc, ok := strings.Cut(item, ":")
 	if !ok {
-		return "", nil, errors.New("jwt: key items look like kid:base64")
+		return "", nil, fmt.Errorf("jwt: key item %d must look like kid:base64", i+1)
 	}
 	if err := validKID(id); err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("jwt: key item %d must look like kid:base64: %s", i+1, strings.TrimPrefix(err.Error(), "jwt: "))
 	}
 	b, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
-		return "", nil, fmt.Errorf("jwt: key %s is not valid base64", id)
+		return "", nil, fmt.Errorf("jwt: key item %d is not valid base64 after the key id", i+1)
 	}
 	return id, b, nil
 }
 
+// validKID never repeats id in its error: it may be misplaced key material.
 func validKID(id string) error {
 	if id == "" || len(id) > 64 {
 		return errors.New("jwt: key id must be 1-64 characters")
 	}
 	for _, c := range id {
 		if !(c == '-' || c == '_' || c == '.' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-			return fmt.Errorf("jwt: key id %q may contain only letters, digits and - _ .", id)
+			return errors.New("jwt: key id may contain only letters, digits and - _ .")
 		}
 	}
 	return nil

@@ -197,7 +197,9 @@ What the tests showed about each:
   yet rolled, and any verifier whose `JWT_PUBLIC_KEYS` lacks the new key, refuse every token the rolled
   instance signs. Removing the old key before the access-token lifetime refuses tokens that are still
   valid. A JWKS verifier caches the key set for 10 minutes, so it accepts a removed key for up to 10
-  minutes after auth stops publishing it: after a key leak, restart the JWKS verifiers as well.
+  minutes after auth stops publishing it (longer while auth is unreachable or takes more than 250 ms to
+  answer: cached keys stay in use until a refresh succeeds): after a key leak, restart the JWKS
+  verifiers as well.
   `kit/auth/jwt` `TestRunbookTokenSigningKeys`.
 - **File encryption.** Putting the new key first in one step leaves instances still on the old keyring
   unable to read the files the rolled ones write. Removing the old key before every object is

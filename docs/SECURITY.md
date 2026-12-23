@@ -42,7 +42,7 @@ secrets need not live in the process environment.
 
 | Check | When it cannot run |
 |---|---|
-| Token signature | keys unavailable (JWKS unreachable, nothing cached) → 503; cached keys keep working while the issuer is down |
+| Token signature | keys unavailable (JWKS unreachable, nothing cached) → 503, and the fetch is retried at most once a second; cached keys keep working while the issuer is down or slow, and requests that use them do not wait for it |
 | Token revocation (token, session, user) | store unreachable → request rejected (one 500 ms retry for a blip) |
 | Token revocation, store emptied (flush, failover to an empty replica) | generation marker missing → every token issued up to that moment is rejected (401, sign in again); see "Revocation store" |
 | Rate limits and lockouts | store unreachable or not configured → 429 |
