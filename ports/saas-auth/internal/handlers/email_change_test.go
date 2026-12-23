@@ -32,6 +32,7 @@ func TestEmailChange_FullLifecycleAndSecurity(t *testing.T) {
 	userA := &models.User{
 		ID:        "user_a_123",
 		Email:     "user_a@example.com",
+		Password:  testPasswordHash(t),
 		Username:  "user_a",
 		Role:      models.RoleUser,
 		TenantID:  "tenant_a",
@@ -80,7 +81,7 @@ func TestEmailChange_FullLifecycleAndSecurity(t *testing.T) {
 	}
 
 	// 3. Request change to an already registered email (User B) should fail (409 Conflict)
-	reqClash := httptest.NewRequest(http.MethodPost, "/auth/email-change/request", bytes.NewBufferString(`{"new_email":"user_b@example.com"}`))
+	reqClash := httptest.NewRequest(http.MethodPost, "/auth/email-change/request", bytes.NewBufferString(`{"new_email":"user_b@example.com","password":"`+testPassword+`"}`))
 	reqClash.Header.Set("Content-Type", "application/json")
 	reqClash.Header.Set("Authorization", "Bearer "+tokenA)
 	recClash := httptest.NewRecorder()
@@ -91,7 +92,7 @@ func TestEmailChange_FullLifecycleAndSecurity(t *testing.T) {
 
 	// 4. Request change to valid new email (Happy Path Request)
 	newEmail := "user_a_new@example.com"
-	reqBody, _ := json.Marshal(models.EmailChangeRequest{NewEmail: newEmail})
+	reqBody, _ := json.Marshal(models.EmailChangeRequest{NewEmail: newEmail, Password: testPassword})
 	reqValid := httptest.NewRequest(http.MethodPost, "/auth/email-change/request", bytes.NewReader(reqBody))
 	reqValid.Header.Set("Content-Type", "application/json")
 	reqValid.Header.Set("Authorization", "Bearer "+tokenA)
@@ -252,6 +253,7 @@ func TestEmailChange_ConcurrentConfirmRace(t *testing.T) {
 	user := &models.User{
 		ID:        "user_race_123",
 		Email:     "user_race@example.com",
+		Password:  testPasswordHash(t),
 		Username:  "user_race",
 		Role:      models.RoleUser,
 		IsActive:  true,
@@ -265,7 +267,7 @@ func TestEmailChange_ConcurrentConfirmRace(t *testing.T) {
 
 	// Step 1: Request email change to obtain dev_otp
 	newEmail := "user_race_new@example.com"
-	reqBody, _ := json.Marshal(models.EmailChangeRequest{NewEmail: newEmail})
+	reqBody, _ := json.Marshal(models.EmailChangeRequest{NewEmail: newEmail, Password: testPassword})
 	req := httptest.NewRequest(http.MethodPost, "/auth/email-change/request", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)

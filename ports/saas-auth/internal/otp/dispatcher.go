@@ -13,3 +13,20 @@ type OTPDispatcher interface {
 	// Name returns a human-readable label for logging (e.g., "MockSMS").
 	Name() string
 }
+
+// EmailChangeStage is the point an e-mail change has reached.
+type EmailChangeStage int
+
+const (
+	// EmailChangeRequested: a code went to the new address; nothing changed yet.
+	EmailChangeRequested EmailChangeStage = iota
+	// EmailChangeDone: the account now uses the new address.
+	EmailChangeDone
+)
+
+// EmailChangeNotifier is implemented by a dispatcher that can warn the previous
+// address of an account about an e-mail change. It is separate from
+// OTPDispatcher because the message carries no code.
+type EmailChangeNotifier interface {
+	NotifyEmailChange(oldEmail, newEmail string, stage EmailChangeStage) error
+}

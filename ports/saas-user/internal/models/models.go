@@ -168,6 +168,13 @@ const (
 	JobStatusEscrowReconciliationRequired JobStatus = "escrow_reconciliation_required"
 )
 
+// ValidAmount reports whether amount can be moved by a wallet operation: a
+// finite number that is not negative. A negative amount would turn every
+// deduction into a credit. Zero is allowed: a free service books at 0.
+func ValidAmount(amount float64) bool {
+	return amount >= 0 && !math.IsInf(amount, 0) // false for NaN too
+}
+
 // ValidPriceProposal checks if a proposed fare falls within the allowed [0.5 × P_system, 1.5 × P_system] bound.
 // Returns false if either suggested or proposed prices are non-positive (<= 0), preventing zero or negative fare manipulation.
 func ValidPriceProposal(suggested, proposed float64) bool {

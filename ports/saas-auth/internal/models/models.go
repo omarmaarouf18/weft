@@ -316,6 +316,7 @@ type ResetPasswordRequest struct {
 // EmailChangeRequest is the expected JSON body for POST /auth/email-change/request.
 type EmailChangeRequest struct {
 	NewEmail string `json:"new_email"`
+	Password string `json:"password"` // current password, required
 }
 
 // EmailChangeConfirmRequest is the expected JSON body for POST /auth/email-change/confirm.
