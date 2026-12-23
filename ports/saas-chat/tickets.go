@@ -106,8 +106,7 @@ func (t *Tickets) Create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if hit, retry := limited(t.chat.limits.Tickets, "ticket_create:"+caller.ID); hit {
-		tooMany(w, retry)
+	if denied(w, r, t.chat.limits.Tickets.Decide("ticket_create:"+caller.ID)) {
 		return
 	}
 	var in struct {
@@ -140,8 +139,7 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if hit, retry := limited(t.chat.limits.Tickets, "tickets_mine:"+caller.ID); hit {
-		tooMany(w, retry)
+	if denied(w, r, t.chat.limits.Tickets.Decide("tickets_mine:"+caller.ID)) {
 		return
 	}
 	p := pageFrom(r)

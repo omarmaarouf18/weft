@@ -170,10 +170,7 @@ func v2InitialStatusHistory(status models.JobStatus, at time.Time) []models.JobS
 
 func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.trackLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.trackLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -850,8 +847,7 @@ func (u *UserService) CompleteJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if u.completeJobLimiter != nil {
-			if limited, remaining := u.completeJobLimiter.CheckAndRecord(resolvedRequester); limited {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+			if denied(w, r, u.completeJobLimiter.Decide(resolvedRequester), "too many requests; retry in %.0f seconds") {
 				return
 			}
 		}
@@ -1384,10 +1380,7 @@ func (u *UserService) GetOwnerJobs(w http.ResponseWriter, r *http.Request) {
 
 	// Identity-based rate limiting (60 req/min)
 	rateKey := "jobs_owner:" + resolvedOwnerID
-	if limited, remaining := u.ownerJobsLimiter.CheckAndRecord(rateKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.ownerJobsLimiter.Decide(rateKey), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -1485,10 +1478,7 @@ func (u *UserService) GetCustomerJobs(w http.ResponseWriter, r *http.Request) {
 
 	// Identity-based rate limiting (60 req/min)
 	rateKey := "jobs_customer:" + resolvedCustomerID
-	if limited, remaining := u.customerJobsLimiter.CheckAndRecord(rateKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.customerJobsLimiter.Decide(rateKey), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -1989,10 +1979,7 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 
 	clientIP := u.clientIP(r)
 	if u.availableEmployeesLimiter != nil {
-		if limited, remaining := u.availableEmployeesLimiter.CheckAndRecord(clientIP); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many requests. Please try again in %.0f seconds.", remaining.Seconds()),
-			})
+		if denied(w, r, u.availableEmployeesLimiter.Decide(clientIP), "too many requests. Please try again in %.0f seconds.") {
 			return
 		}
 	}
@@ -3258,10 +3245,7 @@ func (u *UserService) executeJobCancellation(ctx context.Context, job *models.Jo
 
 func (u *UserService) CancelJob(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.cancelJobLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.cancelJobLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -3620,10 +3604,7 @@ func (u *UserService) notifyOwnerCancellationExpired(job *models.Job, departedID
 
 func (u *UserService) RequestCancellation(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.requestCancellationLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.requestCancellationLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -3809,10 +3790,7 @@ func (u *UserService) RequestCancellation(w http.ResponseWriter, r *http.Request
 
 func (u *UserService) RespondCancellation(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.respondCancellationLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.respondCancellationLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -4032,10 +4010,7 @@ type proposePriceRequest struct {
 
 func (u *UserService) ProposePrice(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.proposePriceLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.proposePriceLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -4206,10 +4181,7 @@ type respondPriceRequest struct {
 
 func (u *UserService) RespondPrice(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.respondPriceLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.respondPriceLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 

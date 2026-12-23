@@ -34,7 +34,7 @@ type Chat struct {
 	historyMx int64
 }
 
-// Limits are the Redis-backed rate limiters (nil disables one, dev only).
+// Limits are the Redis-backed rate limiters (a nil one denies, like one without a store).
 type Limits struct {
 	Connect   *ratelimit.RateLimiter // per IP, opening sockets
 	Subscribe *ratelimit.RateLimiter // per user, subscribe frames
@@ -42,16 +42,30 @@ type Limits struct {
 	Tickets   *ratelimit.RateLimiter // per user, ticket create/list
 }
 
-func limited(l *ratelimit.RateLimiter, key string) (bool, time.Duration) {
-	if l == nil {
-		return false, 0
+// denied answers a request a limiter did not allow and reports whether it
+// answered: 429 for a real limit hit, 503 when the limiter cannot reach its
+// store. Both deny.
+func denied(w http.ResponseWriter, r *http.Request, d ratelimit.Decision) bool {
+	if d.Outcome == ratelimit.Limited {
+		w.Header().Set("Retry-After", strconv.Itoa(int(d.Wait.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("too many requests, locked out for %.0f seconds", d.Wait.Seconds()))
+		return true
 	}
-	return l.CheckAndRecord(key)
+	return httpx.WriteDecision(w, r, d)
 }
 
-func tooMany(w http.ResponseWriter, retry time.Duration) {
-	w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-	writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("too many requests, locked out for %.0f seconds", retry.Seconds()))
+// frameDenied is denied for a WebSocket frame; what names the limited action.
+func (c *Chat) frameDenied(conn *ws.Conn, channel, what string, d ratelimit.Decision) bool {
+	switch d.Outcome {
+	case ratelimit.Allow:
+		return false
+	case ratelimit.Limited:
+		sendError(conn, channel, "rate_limited", fmt.Sprintf("%s rate limit exceeded; retry in %.0f seconds", what, d.Wait.Seconds()))
+	default:
+		c.log.Error("rate limiter unavailable, frame denied", "action", what, "error", d.Err)
+		sendError(conn, channel, "service_unavailable", "Rate limiter is temporarily unavailable. Please try again later.")
+	}
+	return true
 }
 
 // authFailure answers an identity error the way the old service did:
@@ -81,8 +95,7 @@ func socketToken(r *http.Request) (token string, viaSubprotocol bool) {
 
 // Socket upgrades GET /chat/ws.
 func (c *Chat) Socket(w http.ResponseWriter, r *http.Request) {
-	if hit, retry := limited(c.limits.Connect, httpx.GetIP(r)); hit {
-		tooMany(w, retry)
+	if denied(w, r, c.limits.Connect.Decide(httpx.GetIP(r))) {
 		return
 	}
 	token, _ := socketToken(r)
@@ -131,8 +144,7 @@ func (c *Chat) onFrame(conn *ws.Conn, caller Caller, raw []byte) {
 
 	switch f.Action {
 	case "subscribe":
-		if hit, retry := limited(c.limits.Subscribe, caller.ID); hit {
-			sendError(conn, f.Channel, "rate_limited", fmt.Sprintf("subscribe rate limit exceeded; retry in %.0f seconds", retry.Seconds()))
+		if c.frameDenied(conn, f.Channel, "subscribe", c.limits.Subscribe.Decide(caller.ID)) {
 			return
 		}
 		if !c.allowed(ctx, conn, caller, f.Channel) {
@@ -149,8 +161,7 @@ func (c *Chat) onFrame(conn *ws.Conn, caller Caller, raw []byte) {
 		if f.Content == "" {
 			return
 		}
-		if hit, retry := limited(c.limits.Message, caller.ID); hit {
-			sendError(conn, f.Channel, "rate_limited", fmt.Sprintf("message rate limit exceeded; retry in %.0f seconds", retry.Seconds()))
+		if c.frameDenied(conn, f.Channel, "message", c.limits.Message.Decide(caller.ID)) {
 			return
 		}
 		if !c.allowed(ctx, conn, caller, f.Channel) {

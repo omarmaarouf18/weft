@@ -109,8 +109,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 		// tiering for state-changing endpoints; runs post-authentication and
 		// is keyed on verified identity.
 		if u.subscriptionLimiter != nil {
-			if limited, remaining := u.subscriptionLimiter.CheckAndRecord(req.TenantID); limited {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+			if denied(w, r, u.subscriptionLimiter.Decide(req.TenantID), "too many requests; retry in %.0f seconds") {
 				return
 			}
 		}

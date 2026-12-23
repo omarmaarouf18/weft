@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -92,14 +91,8 @@ func (u *UserService) checkGeoAvailableAndLimit(w http.ResponseWriter, r *http.R
 		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, errCodeGeoUnavailable, "geo service unavailable", nil)
 		return false
 	}
-	if limiter != nil {
-		if limited, remaining := limiter.CheckAndRecord(userID); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", math.Ceil(remaining.Seconds())),
-				"code":  errCodeGeoRateLimitedClient,
-			})
-			return false
-		}
+	if limiter != nil && geoDenied(w, r, limiter.Decide(userID)) {
+		return false
 	}
 	return true
 }

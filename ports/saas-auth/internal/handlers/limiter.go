@@ -19,10 +19,14 @@ var (
 )
 
 const (
-	reviewerPrefix   = "auth:reviewer:"
-	reviewerGlobal   = "auth:reviewer:global"
-	limiterFailClose = 5 * time.Minute
-	limiterTimeout   = 2 * time.Second
+	ipPrefix       = "auth:ip"
+	emailPrefix    = "auth:email"
+	reviewerPrefix = "auth:reviewer"
+	reviewerGlobal = "global"
+	limiterTimeout = 2 * time.Second
+	// unavailableWait is the Retry-After of a 503 while the store is down, the
+	// same as the kit's.
+	unavailableWait = 30 * time.Second
 )
 
 // RateLimiter bundles the limiters of auth-service. Every one denies when the
@@ -43,8 +47,8 @@ func NewRateLimiter(store ratelimit.Store, log *slog.Logger) *RateLimiter {
 		log = slog.Default()
 	}
 	return &RateLimiter{
-		ipLimiter:      ratelimit.NewAuthRateLimiter(store, "auth:ip"),
-		emailLimiter:   ratelimit.NewAuthRateLimiter(store, "auth:email"),
+		ipLimiter:      ratelimit.NewAuthRateLimiter(store, ipPrefix),
+		emailLimiter:   ratelimit.NewAuthRateLimiter(store, emailPrefix),
 		generalLimiter: ratelimit.NewRateLimiter(store, 30, time.Minute, "auth:employees"),
 		store:          store,
 		log:            log,
@@ -52,13 +56,12 @@ func NewRateLimiter(store ratelimit.Store, log *slog.Logger) *RateLimiter {
 	}
 }
 
-// CheckAndRecord counts a hit against the general sliding window and reports
-// whether the key is limited, with the time left.
-func (rl *RateLimiter) CheckAndRecord(key string) (bool, time.Duration) {
-	if key == "" || rl == nil {
-		return false, 0
+// Count counts a hit against the general sliding window and decides about it.
+func (rl *RateLimiter) Count(key string) ratelimit.Decision {
+	if rl == nil {
+		return (*ratelimit.RateLimiter)(nil).Decide(key)
 	}
-	return rl.generalLimiter.CheckAndRecord(key)
+	return rl.generalLimiter.Decide(key)
 }
 
 func (rl *RateLimiter) getLimiter(key string) *ratelimit.AuthRateLimiter {
@@ -68,12 +71,15 @@ func (rl *RateLimiter) getLimiter(key string) *ratelimit.AuthRateLimiter {
 	return rl.ipLimiter
 }
 
-// IsLocked reports whether a key (email or IP) is locked out, and for how long.
-func (rl *RateLimiter) IsLocked(key string) (bool, time.Duration) {
-	if key == "" {
-		return false, 0
+// Check decides whether a key (email or IP) may go on: Limited while it is
+// locked out, Unavailable when the store cannot say (AuthRateLimiter.IsLocked
+// reports both as locked). It reads the lockout getLimiter(key) records.
+func (rl *RateLimiter) Check(key string) ratelimit.Decision {
+	prefix := ipPrefix
+	if strings.Contains(key, "@") {
+		prefix = emailPrefix
 	}
-	return rl.getLimiter(key).IsLocked(key)
+	return rl.locked(prefix, key)
 }
 
 // RecordFailure records a failure for a key and returns the lockout it caused.
@@ -92,21 +98,18 @@ func (rl *RateLimiter) Reset(key string) {
 	rl.getLimiter(key).Reset(key)
 }
 
-// IsReviewerLocked reports whether a reviewer key (IP or token hash) is locked out.
-func (rl *RateLimiter) IsReviewerLocked(key string) (bool, time.Duration) {
-	if key == "" {
-		return false, 0
-	}
-	return rl.locked(reviewerPrefix + key)
+// CheckReviewer decides whether a reviewer key (IP or token hash) may sign in.
+func (rl *RateLimiter) CheckReviewer(key string) ratelimit.Decision {
+	return rl.locked(reviewerPrefix, key)
 }
 
-// RecordReviewerFailure records a reviewer sign-in failure and returns the
-// lockout it caused.
-func (rl *RateLimiter) RecordReviewerFailure(key string) time.Duration {
+// RecordReviewerFailure records a reviewer sign-in failure and decides whether
+// the key is locked out by it.
+func (rl *RateLimiter) RecordReviewerFailure(key string) ratelimit.Decision {
 	if key == "" {
-		return 0
+		return ratelimit.Decision{}
 	}
-	return rl.record(reviewerPrefix+key, reviewerPolicy)
+	return rl.record(reviewerPrefix+":"+key, reviewerPolicy)
 }
 
 // ResetReviewer clears the failures and the lockout of a reviewer key.
@@ -114,11 +117,11 @@ func (rl *RateLimiter) ResetReviewer(key string) {
 	if key == "" {
 		return
 	}
-	rl.reset(reviewerPrefix + key)
+	rl.reset(reviewerPrefix + ":" + key)
 }
 
 // ResetReviewerGlobal clears the global reviewer ceiling.
-func (rl *RateLimiter) ResetReviewerGlobal() { rl.reset(reviewerGlobal) }
+func (rl *RateLimiter) ResetReviewerGlobal() { rl.reset(reviewerPrefix + ":" + reviewerGlobal) }
 
 // SetReviewerGlobalCeiling overrides the ceiling (tests and tuning): threshold
 // failures within lockout lock every reviewer sign-in for lockout.
@@ -129,46 +132,58 @@ func (rl *RateLimiter) SetReviewerGlobalCeiling(threshold int, lockout time.Dura
 	rl.globalPolicy = ratelimit.Policy{Limit: threshold - 1, Window: lockout, Lockout: lockout}
 }
 
-// IsReviewerGlobalLocked reports whether the global ceiling is engaged.
-func (rl *RateLimiter) IsReviewerGlobalLocked() (bool, time.Duration) {
-	return rl.locked(reviewerGlobal)
+// CheckReviewerGlobal decides whether the global ceiling lets a sign-in go on.
+func (rl *RateLimiter) CheckReviewerGlobal() ratelimit.Decision {
+	return rl.locked(reviewerPrefix, reviewerGlobal)
 }
 
 // RecordReviewerGlobalFailure counts a failed reviewer sign-in of any client
-// and returns the lockout when it reaches the ceiling.
-func (rl *RateLimiter) RecordReviewerGlobalFailure() time.Duration {
-	return rl.record(reviewerGlobal, rl.globalPolicy)
+// and decides whether it reached the ceiling.
+func (rl *RateLimiter) RecordReviewerGlobalFailure() ratelimit.Decision {
+	if rl == nil {
+		return unavailable(ratelimit.ErrNoStore)
+	}
+	return rl.record(reviewerPrefix+":"+reviewerGlobal, rl.globalPolicy)
 }
 
-func (rl *RateLimiter) locked(key string) (bool, time.Duration) {
+// unavailable is the decision of a limiter whose store failed: it denies.
+func unavailable(err error) ratelimit.Decision {
+	return ratelimit.Decision{Outcome: ratelimit.Unavailable, Wait: unavailableWait, Err: err}
+}
+
+func (rl *RateLimiter) locked(prefix, key string) ratelimit.Decision {
+	if key == "" {
+		return ratelimit.Decision{}
+	}
 	if rl == nil || rl.store == nil {
-		return true, limiterFailClose
+		return unavailable(ratelimit.ErrNoStore)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limiterTimeout)
 	defer cancel()
-	d, err := rl.store.Locked(ctx, key)
+	d, err := rl.store.Locked(ctx, prefix+":"+key)
 	if err != nil {
-		rl.log.Error("reviewer limiter: lockout check failed, denying", slog.Any("error", err))
-		return true, limiterFailClose
+		return unavailable(err)
 	}
-	return d > 0, d
+	if d > 0 {
+		return ratelimit.Decision{Outcome: ratelimit.Limited, Wait: d}
+	}
+	return ratelimit.Decision{}
 }
 
-func (rl *RateLimiter) record(key string, p ratelimit.Policy) time.Duration {
+func (rl *RateLimiter) record(key string, p ratelimit.Policy) ratelimit.Decision {
 	if rl == nil || rl.store == nil {
-		return limiterFailClose
+		return unavailable(ratelimit.ErrNoStore)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limiterTimeout)
 	defer cancel()
 	r, err := rl.store.Record(ctx, key, p)
 	if err != nil {
-		rl.log.Error("reviewer limiter: recording a failure failed, denying", slog.Any("error", err))
-		return limiterFailClose
+		return unavailable(err)
 	}
-	if !r.Locked {
-		return 0
+	if r.Locked {
+		return ratelimit.Decision{Outcome: ratelimit.Limited, Wait: r.RetryAfter}
 	}
-	return r.RetryAfter
+	return ratelimit.Decision{}
 }
 
 func (rl *RateLimiter) reset(key string) {

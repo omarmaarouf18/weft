@@ -56,7 +56,7 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
 | Admin routes answer 503 when auth-service cannot verify the reviewer | The original answered 401 for every failure, an outage included. An invalid reviewer token is still 401. |
 | An active user is cached for 5 seconds | Reconnect storms (every client reconnects after a deploy) cost one auth-service call per user instead of one per connection. Suspension takes effect within 5 seconds for new requests, at once for open streams (`account:events`). |
 | Open streams re-check the token's revocation on each 15-second heartbeat | The original checked only the per-user "invalidated before" marker; the port runs the kit's full check (token denylist, session, per-user marker), and fails closed when the store cannot answer: the stream ends and the client reconnects. |
-| Limiters fail closed with 503 | Same as the original's behaviour when Redis was missing, now by the kit (`ratelimit.ErrNoStore`). |
+| Limiters fail closed with 503 and `Retry-After`, when Redis is missing and when it fails | The original did so only when Redis was missing and answered 429 when a call to it failed. |
 | Revocation, JWT keys: Ed25519 only | The port verifies EdDSA tokens with `JWT_PUBLIC_KEYS` (or `JWT_JWKS_URL`). saas-core's auth-service must sign with Ed25519 before the switch; HS256 tokens are refused. The revocation markers in Redis keep their keys (`jwt:invalidated_before:`, `jwt:denylist:`, `jwt:sid:`), so the original auth-service's revocations are honoured. |
 | `ALLOWED_ORIGIN` is a list of exact origins | The original echoed one configured value (default `http://localhost:3000`, staging `*`) on the stream. The port echoes the request's `Origin` only when it is in the list. Non-browser clients (the mobile app) are unaffected. |
 | Method mismatches answer the mux's 405 | The original wrote `{"error":"use POST"}` itself. |
@@ -145,8 +145,7 @@ changed in the kit for this port):
    mapping (404/403 → unauthenticated, anything else → 503). A kit helper over `svcclient`
    (an active-user directory with a TTL) would remove both copies.
 4. **Rate-limit boilerplate.** Every handler repeats "limiter says limited, or limiter has no store
-   → 503". A `ratelimit` helper returning one of allow / limited(wait) / unavailable would remove
-   about 15 lines per port.
+   → 503". `RateLimiter.Decide` and `httpx.WriteDecision` now do this (#133), and the ports use them.
 5. **JSON body decoding.** A 1 MiB-limited `json.Decoder` helper exists in both ports; the kit's
    `MaxBytes` already caps the body, so this is only a convenience (`httpx.DecodeJSON`).
 6. **`config.Env` has no read for a secret that is not a password.** The FCM service-account JSON

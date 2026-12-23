@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"html"
 	"net/http"
 	"strings"
@@ -19,10 +18,7 @@ import (
 
 func (u *UserService) RateJob(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.rateJobLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.rateJobLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -144,10 +140,7 @@ func (u *UserService) RateJob(w http.ResponseWriter, r *http.Request) {
 
 func (u *UserService) GetRatings(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.ratingsLimiter.CheckAndRecord("get_ratings:" + ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.ratingsLimiter.Decide("get_ratings:"+ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
