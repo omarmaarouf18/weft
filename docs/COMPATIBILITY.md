@@ -220,7 +220,8 @@ Today:
 - Pub/sub channel names and payloads that cross instances, for example the revocation messages
   `{"action":"SESSION_REVOKED","sid":...}` and `{"action":"ACCOUNT_SUSPENDED","user_id":...}`.
 - The MongoDB collections and document fields the ready services write (`users` of `auth`,
-  `notifications` of `notification`).
+  `notifications` of `notification`). In `users`, `created_event_due` is present only while the user's
+  `users.created` event is still to be published.
 
 **Breaking:**
 - Renaming or re-encoding a key, stream, channel, collection, or field so that data written by an
