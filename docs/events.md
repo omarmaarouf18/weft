@@ -9,7 +9,7 @@ Two transports carry events, and they behave differently:
 | | Bus (durable) | Pub/sub (live) |
 |---|---|---|
 | Capability | `bus.Bus` (`s.Bus`, `s.Publish`, `s.Subscribe`) | `pubsub.PubSub` (`s.PubSub`) |
-| Delivery | at least once, per consumer group, redelivered after a failure | at most once, to whoever is subscribed right now |
+| Delivery | at least once, per consumer group, redelivered after a failure or a crash (not while a handler is still running) | at most once, to whoever is subscribed right now |
 | After a restart | a group continues where it stopped | nothing is replayed |
 | Used for | facts other services must act on | telling every instance to act now (disconnect a socket) |
 

@@ -534,7 +534,9 @@ func (s *Service) AdminAddr() string {
 
 // Shutdown drains and stops the service: readiness fails, the drain delay
 // passes, listeners stop accepting and wait for in-flight work, consumers
-// stop, and dependencies close.
+// stop and wait for running bus handlers, and dependencies close. When ctx
+// ends first, the handlers still running are cancelled and their messages
+// redelivered later.
 func (s *Service) Shutdown(ctx context.Context) error {
 	s.Health.Drain()
 	if s.Config.DrainDelay > 0 {
@@ -561,7 +563,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	s.cancel()
 	if s.Bus != nil {
-		if err := s.Bus.Close(); err != nil {
+		// Running handlers get what is left of ctx to finish.
+		if err := bus.Drain(ctx, s.Bus); err != nil {
 			errs = append(errs, err)
 		}
 	}

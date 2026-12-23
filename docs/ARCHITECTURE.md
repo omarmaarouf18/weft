@@ -79,7 +79,7 @@ the `otlp` driver, W3C trace context flows too and the request shows up in a tra
 
 Every service exposes `/metrics` (Prometheus text format: HTTP, gRPC and bus metrics), `/healthz`
 (liveness) and `/readyz` (readiness, including each driver's check). On shutdown, readiness fails
-first, then listeners drain, then consumers stop.
+first, then listeners drain, then consumers stop and running bus handlers finish.
 
 Spans are created through the OpenTelemetry API for HTTP, gRPC, service calls and bus messages; the
 `otlp` driver exports them to a collector.

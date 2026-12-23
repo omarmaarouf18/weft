@@ -13,3 +13,10 @@ func TestMemoryConformance(t *testing.T) {
 		return b, b
 	})
 }
+
+func TestMemoryDrainConformance(t *testing.T) {
+	bustest.RunDrain(t, func(t *testing.T) (bus.Bus, bus.Bus) {
+		b := bus.NewMemory()
+		return b, b
+	})
+}

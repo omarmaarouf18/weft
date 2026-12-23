@@ -37,6 +37,13 @@ func TestBusConformance(t *testing.T) {
 	})
 }
 
+func TestBusDrainConformance(t *testing.T) {
+	bustest.RunDrain(t, func(t *testing.T) (bus.Bus, bus.Bus) {
+		mr := miniredis.RunT(t)
+		return weftredis.NewBus(client(t, mr), weftredis.BusOptions{}), weftredis.NewBus(client(t, mr), weftredis.BusOptions{})
+	})
+}
+
 func TestKVConformance(t *testing.T) {
 	kvtest.RunGetMany(t, func(t *testing.T) kvtest.Harness {
 		mr := miniredis.RunT(t)

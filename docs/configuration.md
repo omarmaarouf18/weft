@@ -32,7 +32,7 @@ drivers stop the service.
 | `<SERVICE>_URL` | | Base URL of another service, read by `s.Client("<service>")` (`user-service` → `USER_SERVICE_URL`) |
 | `<SERVICE>_GRPC` | | Address of another service, read by `(*grpc.Driver).Dial("<service>")` from `drivers/grpc` |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
-| `SHUTDOWN_TIMEOUT` | `20s` | Graceful shutdown bound |
+| `SHUTDOWN_TIMEOUT` | `20s` | Graceful shutdown bound: `DRAIN_DELAY`, then in-flight requests, then running bus handlers. What still runs is then cancelled |
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
 
 Secrets (`*_SECRET`, `*_TOKEN`, keys) must be at least 32 bytes and not a placeholder outside dev.

@@ -150,6 +150,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   absent, atomically (idempotency keys, in-flight locks). `kv.Memory` and the Redis driver's `KV`
   (`SET NX PX`) implement it; the helper `kv.SetNX` returns `kv.ErrNoSetNX` for a store without it,
   and the opt-in suite is `kvtest.RunSetNX` (#149).
+- `bus.Drainer` (`Drain`), an optional interface of `bus.Bus` (ADR 0009): `Close` with a bound. `bus.Memory`
+  and the Redis driver implement it; the helper `bus.Drain` falls back to `Close`, and the opt-in suite is
+  `bustest.RunDrain`.
 - `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
 - `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
 - `ports/saas-chat`: saas-core's chat service on weft, with a port report in
@@ -244,6 +247,14 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - Revoked tokens became valid again after the revocation store lost its data (for example a Redis
   flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
   data fails closed (`jwt.ErrStoreReset`) instead of accepting tokens that were revoked.
+- A bus message whose handler ran longer than `ClaimIdle` (30 s by default, half of `HandlerTimeout`), or
+  that waited that long for a free handler, was delivered a second time while the first was still at
+  work. The Redis driver now renews its claim on such messages.
+- `Bus.Close` and a service's shutdown cancelled running bus handlers at once. They now stop new
+  deliveries and let the handlers finish: `Close` waits up to `HandlerTimeout`, a service up to what is
+  left of `SHUTDOWN_TIMEOUT` and then cancels them. **Handlers' contexts no longer end when the
+  subscription's context does**, so a handler that only returns when its context ends now holds
+  shutdown up to that bound.
 - The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
   files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
   listener; `TLS_*` files (outbound only) never do.
