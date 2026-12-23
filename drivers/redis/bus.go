@@ -42,12 +42,19 @@ type BusOptions struct {
 // one, the bus renews its claim every third of ClaimIdle, so no instance takes
 // it over; that stops when the process dies, or when a handler outlives its
 // HandlerTimeout.
+//
+// Every instance is a consumer of the group under a name of its own. It
+// removes that consumer when it stops, unless messages are still pending on
+// it; running instances remove what crashed ones left, an hour later.
 type Bus struct {
 	rdb      *goredis.Client
 	prefix   string
 	maxLen   int64
 	log      *slog.Logger
 	consumer string
+	// Consumers of the group with nothing pending and no sign of life for
+	// staleAfter are removed, looked for at the start and every sweepEvery.
+	staleAfter, sweepEvery time.Duration
 
 	mu     sync.Mutex
 	closed bool
@@ -73,7 +80,7 @@ func NewBus(rdb *goredis.Client, o BusOptions) *Bus {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Bus{rdb: rdb, prefix: o.Prefix, maxLen: o.MaxLen, log: o.Logger, consumer: consumerName()}
+	return &Bus{rdb: rdb, prefix: o.Prefix, maxLen: o.MaxLen, log: o.Logger, consumer: consumerName(), staleAfter: time.Hour, sweepEvery: time.Hour}
 }
 
 func consumerName() string {
@@ -389,6 +396,38 @@ func (s *redisSub) run(ctx context.Context) {
 	s.wg.Wait()
 	close(stopRenewing)
 	renewing.Wait()
+	s.removeConsumers(s.b.consumer)
+}
+
+// removeConsumersScript deletes the consumer named ARGV[2] and every consumer
+// idle for longer than ARGV[3] ms from group ARGV[1], but never one with
+// pending messages: XGROUP DELCONSUMER would drop those, and nobody would
+// receive them again. It is a script so that no message can become pending
+// between the check and the deletion. A live consumer that is deleted by
+// mistake loses nothing: Redis creates it again on its next read.
+var removeConsumersScript = goredis.NewScript(`
+local removed = 0
+for _, c in ipairs(redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[1])) do
+  local f = {}
+  for i = 1, #c, 2 do f[c[i]] = c[i + 1] end
+  if f['pending'] == 0 and (f['name'] == ARGV[2] or f['idle'] > tonumber(ARGV[3])) then
+    redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], f['name'])
+    removed = removed + 1
+  end
+end
+return removed
+`)
+
+// removeConsumers removes stale consumers of the group, and the one named
+// self if that is not empty. Leftover consumers cost memory but do no harm,
+// so a failure is only logged.
+func (s *redisSub) removeConsumers(self string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.hctx), 2*time.Second)
+	defer cancel()
+	err := removeConsumersScript.Run(ctx, s.b.rdb, []string{s.b.stream(s.topic)}, s.group, self, s.b.staleAfter.Milliseconds()).Err()
+	if err != nil && !isNoKey(err) && !strings.Contains(err.Error(), "NOGROUP") {
+		s.b.log.Warn("bus: removing old consumers failed", slog.String("topic", s.topic), slog.String("group", s.group), slog.String("error", err.Error()))
+	}
 }
 
 // hold records that this instance has the messages, so renewLoop keeps them.
@@ -531,7 +570,12 @@ func (s *redisSub) claimLoop(ctx context.Context) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	stream := s.b.stream(s.topic)
+	var swept time.Time
 	for {
+		if time.Since(swept) >= s.b.sweepEvery {
+			s.removeConsumers("")
+			swept = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return

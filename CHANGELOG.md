@@ -255,6 +255,11 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   left of `SHUTDOWN_TIMEOUT` and then cancels them. **Handlers' contexts no longer end when the
   subscription's context does**, so a handler that only returns when its context ends now holds
   shutdown up to that bound.
+- Every start of a service left one more consumer in each Redis consumer group. An instance now removes its
+  consumer when it stops, and running ones remove those of crashed instances after an hour. A
+  consumer that still has pending messages is kept until another instance has claimed them. A Redis
+  user limited by ACL needs `XINFO CONSUMERS` and `XGROUP DELCONSUMER`; without them the bus works and logs
+  a warning.
 - The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
   files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
   listener; `TLS_*` files (outbound only) never do.
