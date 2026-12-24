@@ -21,6 +21,7 @@ type testStore struct {
 	mu     sync.Mutex
 	offset time.Duration
 	fail   map[string]bool // "<op> <key prefix>", op: get, set or take
+	set    []string        // every key set, in order
 }
 
 func newTestStore() *testStore {
@@ -68,6 +69,9 @@ func (s *testStore) Set(ctx context.Context, key string, v []byte, ttl time.Dura
 	if err := s.check("set", key); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.set = append(s.set, key)
+	s.mu.Unlock()
 	return s.Store.Set(ctx, key, v, ttl)
 }
 
@@ -160,7 +164,10 @@ func TestRefreshSurvivesAnOutage(t *testing.T) {
 	}
 	check := func(t *testing.T, h *harness, setDown func(bool)) {
 		t.Helper()
-		_, refresh, _ := h.login("email", "alice@example.com")
+		_, refresh, uid := h.login("email", "alice@example.com")
+		if strings.HasPrefix(t.Name(), "TestRefreshSurvivesAnOutage/marking") {
+			refresh = unsignedToken(h, uid, "old-session") // others leave no mark
+		}
 		setDown(true)
 		for i := range 2 {
 			if code, out := h.refresh(refresh); code != 503 || out["code"] != httpx.ErrCodeUnavailable {
@@ -250,6 +257,11 @@ func TestReuseIsNotAnsweredBeforeTheSessionIsRevoked(t *testing.T) {
 		}
 		return evs[len(evs)-1].Detail
 	}
+	st.setDown("get", "jwt:sid:", true)
+	if code, _ := h.refresh(first); code != 503 {
+		t.Fatalf("reuse while the session's state is unknown: %d, want 503", code)
+	}
+	st.setDown("get", "jwt:sid:", false)
 	st.setDown("set", "jwt:sid:", true)
 	if code, _ := h.refresh(first); code != 503 {
 		t.Fatalf("reuse while the session cannot be revoked: %d, want 503", code)

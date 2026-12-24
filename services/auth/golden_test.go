@@ -18,7 +18,7 @@ import (
 // readable by every v1.x (docs/COMPATIBILITY.md, "Persisted and wire formats"): the key names and
 // JSON of the one-time-code and refresh-token records, the SHA-256 and HMAC inputs behind them, and
 // the document the user collection holds. testdata/formats.json is what v1.0 produced for the fixed
-// inputs below. If a test here fails, a format changed, which v1 does not do (a user's refresh token
+// inputs below, except the signed refresh token, a format added later. If a test here fails, a format changed, which v1 does not do (a user's refresh token
 // or pending code would stop working); if a change is ever intended, regenerate with
 //
 //	go test ./services/auth -run TestGolden -update
@@ -39,7 +39,7 @@ var goldenTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // goldenValues are the derived values and serialized records for the fixed inputs.
 func goldenValues(t *testing.T) map[string]string {
 	t.Helper()
-	a := &Auth{otpKey: deriveKey(goldenOTPSecret, "otp"), refreshMAC: deriveKey(goldenOTPSecret, "refresh")}
+	a := &Auth{otpKey: deriveKey(goldenOTPSecret, "otp"), refreshMAC: deriveKey(goldenOTPSecret, "refresh"), tokenMAC: deriveKey(goldenOTPSecret, "refresh-token")}
 	refresh := a.sealRefresh(refreshKey(goldenToken), refreshRecord{UserID: "user-1", SID: "sid-1", Client: "web", AMR: []string{"otp", "email"}, IssuedAt: goldenTime.UnixMilli()})
 	otp, err := json.Marshal(otpRecord{Hash: a.codeHash(ChannelEmail, goldenEmail, goldenCode), Attempts: 2})
 	if err != nil {
@@ -56,6 +56,7 @@ func goldenValues(t *testing.T) map[string]string {
 		"store key of a pending code":                                      otpKey(ChannelEmail, goldenEmail),
 		"store key of a refresh token (SHA-256 of the token)":              refreshKey(goldenToken),
 		"store key of a used refresh token":                                usedKey(goldenToken),
+		"refresh token of a session, lifetime 1h":                          a.signRefreshToken(goldenToken, tokenSession{SID: "sid-1", IssuedAt: goldenTime, Expires: goldenTime.Add(time.Hour)}),
 		"stored pending code (JSON)":                                       string(otp),
 		"stored refresh record (JSON)":                                     refresh,
 		"user document (users collection)":                                 bson.Raw(user).String(),
