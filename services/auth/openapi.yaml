@@ -243,7 +243,7 @@ components:
           description: JWT, lifetime ACCESS_TTL (default 15 minutes)
         refresh_token:
           type: string
-          description: Opaque; single use; lifetime REFRESH_TTL (default 30 days)
+          description: Opaque, about 180 characters; single use; lifetime REFRESH_TTL (default 30 days)
         token_type:
           type: string
           description: Always "Bearer"

@@ -139,7 +139,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 	}
 	a := &Auth{
 		cfg: cfg, jwt: jwtm, users: users, kv: storeKV{s.KV}, senders: senders,
-		otpKey: deriveKey(otpSecret, "otp"), refreshMAC: deriveKey(otpSecret, "refresh"), callers: callers, log: s.Log, svc: s, signing: signing,
+		otpKey: deriveKey(otpSecret, "otp"), refreshMAC: deriveKey(otpSecret, "refresh"), tokenMAC: deriveKey(otpSecret, "refresh-token"), callers: callers, log: s.Log, svc: s, signing: signing,
 		// A nil s.Limits (driver missing outside dev) makes these deny
 		// every request: fail closed.
 		destLimiter: ratelimit.NewRateLimiter(s.Limits, 5, 15*time.Minute, "auth:otp:dest"),

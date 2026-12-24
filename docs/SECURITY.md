@@ -71,6 +71,9 @@ denies, brings the dependency back and checks that the same component serves aga
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
   consumed refresh token revokes the whole session** (theft detection). A refresh that fails because a
   store is unreachable answers 503 and leaves the token unspent, so the client retries with it.
+  A token also carries its session id, issue time and expiry, signed by auth, so a used token is
+  recognised for as long as it could have lived without the store remembering it. That part is not a
+  secret and gives no access: only the stored record of the random part does.
   The stored record is signed with a key only auth holds (derived from `OTP_KEY`) and bound to its token, so
   a service that can write the shared store cannot make up a session. It can still delete revocation
   markers there: give each service its own Redis user (ACL) where that matters.
