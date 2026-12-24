@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	weftmongo "github.com/omarmaarouf18/weft/drivers/mongo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -78,11 +79,7 @@ func (m *MongoStore) List(ctx context.Context, userID, before string, limit int)
 	if err != nil {
 		return nil, err
 	}
-	var out []*Notification
-	if err := cur.All(ctx, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return weftmongo.All[*Notification](ctx, cur)
 }
 
 func (m *MongoStore) Unread(ctx context.Context, userID string) (int64, error) {
