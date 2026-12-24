@@ -150,6 +150,7 @@ func setup(s *service.Service) error {
 		g.limiter = ratelimit.NewRateLimiter(s.Limits, perMin, time.Minute, "gateway:ip")
 	}
 	g.proxies = map[string]*httputil.ReverseProxy{}
+	g.buffers = httpx.NewBufferPool()
 	for _, r := range routes {
 		g.proxies[r.Prefix] = g.newProxy(r)
 	}
@@ -178,6 +179,7 @@ func newTransport(s *service.Service) http.RoundTripper {
 type Gateway struct {
 	routes    []Route
 	proxies   map[string]*httputil.ReverseProxy
+	buffers   httputil.BufferPool
 	prefix    string
 	trusted   []netip.Prefix
 	origins   []string
@@ -240,6 +242,7 @@ func (g *Gateway) newProxy(rt Route) *httputil.ReverseProxy {
 	target := rt.Target
 	return &httputil.ReverseProxy{
 		Transport:     g.transport,
+		BufferPool:    g.buffers,
 		FlushInterval: -1, // stream SSE without buffering
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
