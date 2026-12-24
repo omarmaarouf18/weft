@@ -70,3 +70,45 @@ func TestConnectsToRealMongo(t *testing.T) {
 		t.Fatalf("readiness check = %q", got)
 	}
 }
+
+func TestPlaintextIsRefusedOutsideDev(t *testing.T) {
+	for name, c := range map[string]struct {
+		env     map[string]string
+		refused bool
+	}{
+		"plain":              {map[string]string{"MONGO_URI": "mongodb://app:s3cret@db:27017/app"}, true},
+		"tls=false":          {map[string]string{"MONGO_URI": "mongodb://db:27017/?tls=false"}, true},
+		"srv, tls off":       {map[string]string{"MONGO_URI": "mongodb+srv://app:s3cret@db.example.com/?tls=false"}, true},
+		"tls=true":           {map[string]string{"MONGO_URI": "mongodb://app:s3cret@db:27017/?replicaSet=rs0&tls=true"}, false},
+		"ssl=true":           {map[string]string{"MONGO_URI": "mongodb://db:27017/?ssl=true"}, false},
+		"srv":                {map[string]string{"MONGO_URI": "mongodb+srv://app:s3cret@db.example.com/app"}, false},
+		"allowed explicitly": {map[string]string{"MONGO_URI": "mongodb://db:27017", "MONGO_ALLOW_PLAINTEXT": "true"}, false},
+		"not configured":     {nil, false},
+	} {
+		m := map[string]string{"APP_ENV": "production"}
+		for k, v := range c.env {
+			m[k] = v
+		}
+		// Never nil: the TLS files are missing too.
+		_, err := service.New("orders", service.WithGetenv(envOf(m)), service.WithRegistry(obs.NewRegistry()), service.With(weftmongo.New()))
+		if err == nil {
+			t.Fatalf("%s: started", name)
+		}
+		if got := strings.Contains(err.Error(), "MONGO_URI must use TLS"); got != c.refused || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: refused = %v, want %v: %v", name, got, c.refused, err)
+		}
+	}
+}
+
+// The driver's own errors repeat parts of a URI it cannot parse.
+func TestInvalidURIErrorsHideThePassword(t *testing.T) {
+	for _, uri := range []string{
+		"mongodb://user:s3cret@db:notaport/app", "mongodb://user:s3cret%zz@db/app", "mongo//user:s3cret@db:27017",
+		"mongodb://user:s3cret@@db:27017/app", "mongodb://user:s3cret/x@db:27017",
+	} {
+		_, _, err := weftmongo.Connect(context.Background(), uri, "db")
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: err = %v", uri, err)
+		}
+	}
+}

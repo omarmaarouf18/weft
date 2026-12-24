@@ -19,6 +19,8 @@ import (
 //	GRPC_PORT          gRPC port (default 9090; read by drivers/grpc)
 //	ADMIN_PORT         probes and metrics of internet-facing services (default 9100)
 //	HTTP_READ_TIMEOUT  bound on reading one request including its body (default 60s)
+//	HTTP_WRITE_TIMEOUT close a client that accepts no data for this long (default 60s, 0 = never)
+//	HTTP_MAX_CONNECTIONS  connections open at once per listener (default 0 = no limit)
 //	TLS_CERT_PATH, TLS_KEY_PATH, TLS_CA_PATH   mTLS files (required outside dev)
 //	GATEWAY_IDENTITY                           the gateway's certificate name (default "gateway")
 //	LOG_LEVEL                                  debug | info | warn | error
@@ -32,6 +34,8 @@ type Config struct {
 	GRPCAddr        string
 	AdminAddr       string
 	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	MaxConnections  int
 	TLS             tlsx.Files
 	GatewayIdentity string
 	LogLevel        string
@@ -49,6 +53,8 @@ func LoadConfig(name string, env *config.Env) Config {
 		GRPCAddr:        ":" + env.String("GRPC_PORT", "9090"),
 		AdminAddr:       ":" + env.String("ADMIN_PORT", "9100"),
 		ReadTimeout:     env.Duration("HTTP_READ_TIMEOUT", 60*time.Second),
+		WriteTimeout:    env.Duration("HTTP_WRITE_TIMEOUT", 60*time.Second),
+		MaxConnections:  env.Int("HTTP_MAX_CONNECTIONS", 0),
 		TLS:             tlsx.Files{Cert: env.String("TLS_CERT_PATH", ""), Key: env.String("TLS_KEY_PATH", ""), CA: env.String("TLS_CA_PATH", "")},
 		GatewayIdentity: env.String("GATEWAY_IDENTITY", "gateway"),
 		LogLevel:        env.String("LOG_LEVEL", "info"),
@@ -61,6 +67,12 @@ func LoadConfig(name string, env *config.Env) Config {
 	c.DrainDelay = env.Duration("DRAIN_DELAY", def)
 	if _, err := c.TLS.Mode(); err != nil {
 		env.Check(err)
+	}
+	if c.WriteTimeout < 0 {
+		env.Check(errors.New("config: HTTP_WRITE_TIMEOUT must not be negative (0 turns it off)"))
+	}
+	if c.MaxConnections < 0 {
+		env.Check(errors.New("config: HTTP_MAX_CONNECTIONS must not be negative (0 means no limit)"))
 	}
 	checkRemoved(env)
 	return c

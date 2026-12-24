@@ -1,6 +1,7 @@
 // Package logx builds the structured logger every service uses: JSON in
 // production, readable text in dev, always tagged with the service name, and
-// with secret-looking attributes redacted.
+// with secret-looking attributes redacted, and signed tokens redacted
+// wherever they appear in a message, a string or an error.
 package logx
 
 import (
@@ -66,7 +67,28 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 		}
 	}
 	if (strings.HasSuffix(k, "uri") || strings.HasSuffix(k, "url") || strings.HasSuffix(k, "dsn")) && a.Value.Kind() == slog.KindString {
-		return slog.String(a.Key, redact.RedactURI(a.Value.String()))
+		return slog.String(a.Key, redact.Tokens(redact.RedactURI(a.Value.String())))
+	}
+	switch a.Value.Kind() {
+	case slog.KindString:
+		return slog.String(a.Key, redact.Tokens(a.Value.String()))
+	case slog.KindAny:
+		if err, ok := a.Value.Any().(error); ok && err != nil {
+			if s := errorText(err); redact.Tokens(s) != s {
+				return slog.String(a.Key, redact.Tokens(s))
+			}
+		}
 	}
 	return a
+}
+
+// errorText is err.Error(), or "" when that panics: slog itself survives
+// logging a nil pointer kept in an error, and this must not change that.
+func errorText(err error) (s string) {
+	defer func() {
+		if recover() != nil {
+			s = ""
+		}
+	}()
+	return err.Error()
 }

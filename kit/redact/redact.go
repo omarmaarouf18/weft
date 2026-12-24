@@ -10,6 +10,7 @@ package redact
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -41,7 +42,9 @@ var sensitiveQueryParams = map[string]bool{
 // may itself contain credentials.
 func RedactURI(rawURI string) string {
 	u, err := url.Parse(rawURI)
-	if err != nil {
+	if err != nil || (u.Host == "" && strings.Contains(rawURI, "@")) {
+		// Without a host, as in "mongodb//user:password@db", the password was
+		// read as part of the path.
 		return "[redacted:unparseable-uri]"
 	}
 	u.User = nil
@@ -68,4 +71,24 @@ func PreviewToken(token string) string {
 		return token
 	}
 	return token[:keep]
+}
+
+var (
+	jwtPattern    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
+	bearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/-]{16,}=*`)
+)
+
+// Tokens returns s with every signed token (a JWT, such as an access token)
+// and every "Bearer ..." credential in it replaced by "[REDACTED]". The
+// loggers of the kit run it on what they write: a key-based rule does not see
+// a token inside a message, an error or an actor id. An opaque token on its
+// own cannot be told from an id, so it is not a reason to log credentials.
+func Tokens(s string) string {
+	if strings.Contains(s, "eyJ") {
+		s = jwtPattern.ReplaceAllString(s, "[REDACTED]")
+	}
+	if strings.Contains(s, "earer") || strings.Contains(s, "EARER") {
+		s = bearerPattern.ReplaceAllString(s, "$1 [REDACTED]")
+	}
+	return s
 }

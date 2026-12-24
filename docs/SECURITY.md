@@ -49,6 +49,9 @@ secrets need not live in the process environment.
 | Service identity | no verified certificate outside dev → 401 |
 | Readiness | `/readyz` fails, the load balancer drains the instance |
 
+Limiters keyed by a client address count an IPv6 client by its /64 network, the least one customer gets, so
+moving inside it does not give a new budget (`kit/ratelimit` `TestIPv6ClientsAreLimitedByNetwork`).
+
 Each row is exercised by a test that kills the dependency under a running component, checks that it
 denies, brings the dependency back and checks that the same component serves again without a restart
 (`make outage-test`; which test proves which row: [OPERATIONS.md, Outage drills](OPERATIONS.md#outage-drills)).
@@ -122,7 +125,15 @@ read as "not revoked" and signed-out users would be signed in again.
   weft: a network policy or firewall that admits only your monitoring system
   ([OPERATIONS.md](OPERATIONS.md#admin_port-and-the-network)).
 - HTTP servers bound header time (5 s), request time (`HTTP_READ_TIMEOUT`, 60 s), header size (64 KiB),
-  and bodies (1 MiB; 10 MiB under configured upload prefixes).
+  and bodies (1 MiB; 10 MiB under configured upload prefixes; the gateway passes up to 10 MiB on every
+  route and leaves the smaller limit to the service behind it). A client that stops reading its response is
+  disconnected after `HTTP_WRITE_TIMEOUT` (60 s), and `HTTP_MAX_CONNECTIONS` can cap how many are open. On
+  HTTP/2 the write bound covers the connection, not a single stream the client has paused.
+- A route registered under `/internal/` requires a certificate of the internal CA outside dev even when
+  `ServicesOnly` was forgotten. `ServicesOnly` is still what names the callers and refuses the gateway.
+- **Redis and MongoDB use TLS outside dev**: the drivers refuse a plaintext connection unless
+  `REDIS_ALLOW_PLAINTEXT=true` or `MONGO_ALLOW_PLAINTEXT=true` says the network is trusted. A Redis URI that
+  cannot be read is refused, never used as an address, and never quoted in the error.
 
 ## Data at rest
 
@@ -137,7 +148,11 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - Client errors carry a stable code and a request id only (`httpx.WriteSafeError`).
 - Logs redact attributes whose key contains password, secret, token, authorization, cookie, otp or
-  api key, and strip credentials from URIs (`kit/logx` `TestSecretAttributesAreRedacted`).
+  api key, and strip credentials from URIs (`kit/logx` `TestSecretAttributesAreRedacted`). Signed tokens
+  (JWT) and `Bearer` credentials are also redacted anywhere in a message, string or error, and in security
+  events. An opaque token cannot be recognised: do not log one.
+- Traces never carry a query string: `drivers/otlp` hides it from the spans of requests and of service
+  calls. Path segments are recorded, so keep secrets out of paths.
 - Security events go through `httpx.Auditor` as structured log lines (`"msg":"security_event"`),
   optionally shipped to a sink. The log line is always written; shipping is queued and never slows a
   request, and what does not fit is counted (`Auditor.Dropped`). auth writes these `event_type`s, and
@@ -190,4 +205,8 @@ Exact origin allowlist (`WS_ORIGINS`), 64 KiB frames, ping/pong deadlines, a bou
 
 `go.sum` pins modules; `tools/versions.env` pins gate tools; Actions are pinned by SHA; images run as
 non-root on distroless with a read-only root filesystem, no capabilities and `no-new-privileges` in
-compose; release images carry build provenance attestations.
+compose; the runtime base image is pinned by digest; images carry an SBOM, and stable release images build
+provenance attestations. The daily upgrade job tests dependencies in a job without write access; the job
+that opens the pull request accepts only the change recorded before those tests ran, and only version and
+checksum lines in it (`scripts/check-upgrade-patch.sh`). Publishing images or a release by hand waits for the
+review of the `release` environment.

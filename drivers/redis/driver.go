@@ -16,12 +16,15 @@
 // Environment: REDIS_URI, or Sentinel with REDIS_SENTINEL_ADDRS
 // (comma-separated), REDIS_SENTINEL_MASTER_NAME (default "mymaster"),
 // REDIS_PASSWORD (falls back to the URI password) and
-// REDIS_SENTINEL_PASSWORD.
+// REDIS_SENTINEL_PASSWORD. Outside dev the connection must use TLS
+// (rediss://; with Sentinel, REDIS_URI=rediss://... says so) unless
+// REDIS_ALLOW_PLAINTEXT=true accepts a network you trust.
 package redis
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -109,6 +112,18 @@ func (d *Driver) Configure(env *config.Env, cfg service.Config) {
 	}
 	if d.required && !cfg.Dev && d.client == nil && !d.configured() {
 		env.Check(errors.New("config: REDIS_URI is required outside dev"))
+	}
+	if d.client != nil || !d.configured() {
+		return
+	}
+	if d.conn.URI != "" {
+		if _, err := parseURI(d.conn.URI); err != nil {
+			env.Check(fmt.Errorf("config: %w", err))
+			return
+		}
+	}
+	if allow := env.Bool("REDIS_ALLOW_PLAINTEXT", false); !cfg.Dev && !allow && !d.conn.encrypted() {
+		env.Check(errors.New("config: REDIS_URI must use TLS (rediss://) outside dev; set REDIS_ALLOW_PLAINTEXT=true only for a network you trust"))
 	}
 }
 

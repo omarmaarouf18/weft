@@ -1,5 +1,8 @@
 # Local stack: docker compose -f deploy/docker-compose.yml --env-file deploy/.env up --build
-# Production needs APP_ENV=production, real secrets, and mTLS files for every
+# Its Redis and MongoDB have no password and no TLS: they are reachable only on
+# the compose network. Do not publish their ports or use them for real data.
+# Production needs APP_ENV=production, datastores with TLS and authentication
+# (docs/OPERATIONS.md, Production checklist), real secrets, and mTLS files for every
 # service (TLS_CERT_PATH / TLS_KEY_PATH / TLS_CA_PATH); the kit refuses to
 # start otherwise.
 

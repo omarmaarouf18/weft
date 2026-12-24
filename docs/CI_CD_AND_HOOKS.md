@@ -64,7 +64,7 @@ gives the gateway a public TLS certificate: a plain public listener next to TLS 
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
 | `consumer-test.yml` | nightly cron, pull requests touching the script or a `go.mod`, workflow_dispatch (version or ref) | clean-room consumer test: a fresh module outside the repo `go get`s kit and each driver, builds and runs a minimal service (`scripts/consumer-test.sh`, docs/WORKFLOW.md "Consumer test"); `release-stable.yml` runs the same script before the tags (the commit) and after them (the tags) |
 | `codeql.yml` | push to dev/main, pull requests, weekly cron | CodeQL analysis of the Go modules (built per `go.work` module, `security-extended` queries) and of the workflows; results under Security → Code scanning. GitHub's "default setup" must stay off, because it cannot coexist with this workflow |
-| `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now |
+| `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now. The change is recorded and checksummed before the gate runs dependency code; the job that holds the App token verifies the checksum and `scripts/check-upgrade-patch.sh` (version and checksum lines only) before it applies anything |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
@@ -117,6 +117,10 @@ Reusable `workflow_call` with `tag` and `flavor` inputs, plus manual `workflow_d
 `:latest` is only set for `flavor: stable`, and `flavor: stable` is rejected for a tag containing
 `-`. `release.yml` computes the flavor from the pushed tag and calls this workflow as a job.
 
+A run a person starts, of this workflow or of `release.yml`, waits for the review of the `release`
+environment, because it publishes whatever tag and flavor they type. Runs that `ci.yml` and
+`release-stable.yml` dispatch (`github-actions[bot]`) do not.
+
 ## Rulesets (Branch/Tag Protection)
 
 Rulesets are stored as code under `.github/rulesets/*.json` and applied idempotently by
@@ -127,7 +131,7 @@ that adds the ruleset files).
 |---|---|---|
 | `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`, no force pushes, no deletion |
 | `main.json` | `main` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
-| `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
+| `tags.json` | `v*`, `kit/v*`, `drivers/*/v*`, `tools/weft/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
 Bypass actors are `RepositoryRole:Admin` (actor_id 5) plus, on `main.json` and `tags.json`, the weft
 GitHub App (`actor_type: Integration`). The App's numeric ID is not stored in the repository:

@@ -30,8 +30,8 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 | S | A client sends the removed shared-secret headers to a backend that still trusts them | `X-Internal-Token` and `X-Gateway-Secret` are deleted from every request | `services/gateway` `TestSecretHeadersCannotBeSmuggled`, `TestGatewayGuarantees` (G5) |
 | E | A client reaches a service-to-service route | `/internal/` refused in any case and position, encoded dots and slashes and backslashes refused | `services/gateway` `TestHostilePaths`, `TestGatewayGuarantees` (G3, G4) |
 | T | Request smuggling slips a second request past the gateway's checks | conflicting or malformed framing refused | `services/gateway` `TestRequestSmuggling` |
-| D | Request flood | per-address limit counted in the shared store, so it holds across instances; store down → 429 | `services/gateway` `TestGatewayGuarantees` (G8), `TestOutageRateLimitDeniesAtTheGatewayAndRecovers` |
-| D | Oversize or slow requests hold connections and memory | header time 5 s, header size 64 KiB, body 1 MiB | `services/gateway` `TestOversizeRequests`; `kit/service` `TestSlowHeadersAreCut`, `TestBodyLimit` |
+| D | Request flood | per-address limit counted in the shared store, so it holds across instances; an IPv6 client counts by its /64; store down → 429 | `services/gateway` `TestGatewayGuarantees` (G8), `TestOutageRateLimitDeniesAtTheGatewayAndRecovers`; `kit/ratelimit` `TestIPv6ClientsAreLimitedByNetwork` |
+| D | Oversize or slow requests hold connections and memory | header time 5 s, header size 64 KiB, body 1 MiB (10 MiB at the gateway and on upload routes); a client that stops reading is cut after 60 s; optional cap on open connections | `services/gateway` `TestOversizeRequests`; `kit/service` `TestSlowHeadersAreCut`, `TestBodyLimit`, `TestClientThatStopsReadingIsDisconnected`, `TestMaxConnections` |
 | S | Another site's page calls the API with the user's browser | exact CORS allowlist | `services/gateway` `TestHostileOrigins` |
 | S | Another site's page opens a WebSocket as the user | exact origin allowlist (`WS_ORIGINS`), through the gateway too | `kit/ws` `TestOriginPolicy`; `services/gateway` `TestWebSocketOriginThroughTheGateway` |
 | I | Probes and metrics are reachable from the internet | `/readyz` and `/metrics` only on the internal `ADMIN_PORT` | `kit/service` `TestPublicListenerKeepsMetricsInternal` |
@@ -42,14 +42,15 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 |---|---|---|---|
 | S | Something on the internal network calls a service's public routes directly, skipping the gateway | mutual TLS; public routes accept only the certificate named `GATEWAY_IDENTITY` | `kit/service` `TestBehindGateway` |
 | T, I | Internal traffic is read or changed in transit | mutual TLS 1.2+ with the internal CA; production refuses plain or server-only TLS | `kit/tlsx` `TestTLSUtil_FailureModes`; `kit/service` `TestProductionRefusesUnsafeConfig` |
-| E | A route is mounted without an identity check, or a request arrives without a certificate | `ServicesOnly` and `BehindGateway` refuse callers without a verified certificate outside dev; options built by hand refuse them unless set explicitly | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates` |
+| T, I | Traffic to Redis or MongoDB, passwords included, is read or changed in transit | outside dev the drivers refuse a connection without TLS unless it is allowed explicitly | `drivers/redis`, `drivers/mongo` `TestPlaintextIsRefusedOutsideDev`; `drivers/redis` `TestSentinelFollowsTheWholeURI` |
+| E | A route is mounted without an identity check, or a request arrives without a certificate | `ServicesOnly` and `BehindGateway` refuse callers without a verified certificate outside dev; options built by hand refuse them unless set explicitly; a route under `/internal/` needs a certificate even without `ServicesOnly` | `kit/auth` `TestServicesOnlyFailsClosedByDefault`, `TestFromGatewayWithoutCertificates`; `kit/service` `TestInternalRouteNeedsACertificateOnAPublicListener` |
 
 ## Service → service
 
 | | Threat | Control | Test |
 |---|---|---|---|
 | E | A compromised service calls internal routes that are not meant for it, or the gateway calls an internal route | each internal route names the services allowed to call it, read from the caller's certificate; the gateway is never one | `kit/service` `TestServiceIdentityFromCertificates`; `kit/auth` `TestServicesOnlyFailsClosedByDefault` |
-| E | The same over gRPC | the same rule in the gRPC interceptors | `drivers/grpc/grpcx` `TestCallerIdentityFromCertificates` |
+| E | The same over gRPC | the same rule in the gRPC interceptors; `AllowServices` names the callers | `drivers/grpc/grpcx` `TestCallerIdentityFromCertificates`; `drivers/grpc` `TestAllowServicesIsEnforced` |
 | S | A compromised service mints tokens | only auth holds private keys; every other service has a verify-only key set (`ErrCannotSign`) | `kit/auth/jwt` `TestEd25519IssueAndVerifyWithKeyID` |
 | S | A service client is pointed at another host through a crafted path | `svcclient` refuses absolute URLs as paths | `kit/svcclient` `TestRejectsAbsolutePaths` |
 | D | A peer answers with an endless body | responses are capped (`ErrResponseTooLarge`) | `kit/svcclient` `TestResponseOverTheCapReturnsErrResponseTooLarge` |
