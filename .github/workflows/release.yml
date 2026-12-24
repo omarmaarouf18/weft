@@ -28,6 +28,8 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    # As in images.yml: started by a person, it waits for a review.
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && 'release' || '' }}
     timeout-minutes: 10
     env:
       TAG: ${{ inputs.tag || github.ref_name }}

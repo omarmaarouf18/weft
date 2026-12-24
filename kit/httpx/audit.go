@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/omarmaarouf18/weft/kit/redact"
 )
 
 // SecurityEvent is one security-relevant event (login failure, lockout,
@@ -93,7 +95,9 @@ func NewAuditor(service string, opts ...AuditorOption) *Auditor {
 	return a
 }
 
-// Emit records one security event.
+// Emit records one security event. A signed token or a "Bearer ..." credential
+// passed by mistake (as the actor, or in the detail) is replaced by
+// "[REDACTED]" in the log line and in what the Sink gets.
 func (a *Auditor) Emit(ctx context.Context, eventType, actorID, tenantID, detail, clientIP string) {
 	if a == nil {
 		return
@@ -102,9 +106,9 @@ func (a *Auditor) Emit(ctx context.Context, eventType, actorID, tenantID, detail
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 		EventType: eventType,
 		Service:   a.service,
-		ActorID:   actorID,
-		TenantID:  tenantID,
-		Detail:    detail,
+		ActorID:   redact.Tokens(actorID),
+		TenantID:  redact.Tokens(tenantID),
+		Detail:    redact.Tokens(detail),
 		ClientIP:  clientIP,
 	}
 	a.logger.LogAttrs(ctx, slog.LevelInfo, "security_event",

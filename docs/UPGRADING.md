@@ -98,6 +98,13 @@ func setup(s *service.Service, db *gomongo.Database) error {
 }
 ```
 
+**Redis and MongoDB need TLS outside dev (breaking).** A production service whose `REDIS_URI` is not
+`rediss://`, or whose `MONGO_URI` has neither `tls=true` nor `mongodb+srv://`, does not start any more. Either
+turn TLS on in the datastore and in the URI, or, for a network you trust, set `REDIS_ALLOW_PLAINTEXT=true`
+and `MONGO_ALLOW_PLAINTEXT=true` before you deploy. `-check-env` (step 7) reports it without connecting. With
+Sentinel, `REDIS_URI` now also gives the user, the database and TLS, not only the password: remove a database
+number or user from it that you do not mean.
+
 `Required()` keeps the old meaning of `RequireMongo`/`RequireRedis`: the URI is mandatory outside dev.
 Imports are `github.com/omarmaarouf18/weft/drivers/redis` and `.../drivers/mongo`.
 
@@ -311,4 +318,6 @@ The compiler finds the rest. Tests written for v0.1.0 need these changes:
 | Public routes of a service answer 401 behind the gateway | the gateway's certificate name differs from `GATEWAY_IDENTITY` |
 | Every request denied by rate limits after an upgrade | no `ratelimit.Store`: the service passes no Redis driver (step 3) |
 | `jwt: revocation store not configured` | no `kv.Store`: add `redis.New(...)` to `service.With` |
+| Service stops at start-up with `REDIS_URI must use TLS` or `MONGO_URI must use TLS` | step 3: turn TLS on, or allow plaintext explicitly |
+| `REDIS_URI is not valid` | the URI has a typo; earlier versions tried to connect to it as an address |
 | `REDIS_URI` set but nothing connects | the service does not pass the Redis driver (step 3) |

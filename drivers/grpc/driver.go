@@ -30,16 +30,38 @@ import (
 
 // Driver is the gRPC driver. Build it with New and pass it to service.With.
 type Driver struct {
-	mu   sync.Mutex
-	addr string
-	s    *service.Service
-	srv  *grpcx.Server
-	ln   net.Listener
-	done chan struct{}
+	mu    sync.Mutex
+	addr  string
+	allow *[]string // AllowServices; a pointer keeps Driver comparable (v1 API)
+	s     *service.Service
+	srv   *grpcx.Server
+	ln    net.Listener
+	done  chan struct{}
 }
 
 // New returns the gRPC driver.
 func New() *Driver { return &Driver{} }
+
+// AllowServices names the only services (certificate names) that may call
+// this server; without it any service of the internal CA may, except the
+// gateway. It is what Service.ServicesOnly(allow...) is for HTTP routes. Call
+// it before Server; it returns d so it can follow New:
+//
+//	g := grpc.New().AllowServices("billing", "shipping")
+//
+// Outside dev only: in dev a caller without a certificate is let through.
+func (d *Driver) AllowServices(names ...string) *Driver {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.srv != nil {
+		panic("grpc: AllowServices called after Server: the server was already built without it")
+	}
+	if d.allow == nil {
+		d.allow = new([]string)
+	}
+	*d.allow = append(*d.allow, names...)
+	return d
+}
 
 // Name implements service.Driver.
 func (d *Driver) Name() string { return "grpc" }
@@ -67,9 +89,13 @@ func (d *Driver) Server() *grpcx.Server {
 	}
 	if d.srv == nil {
 		s := d.s
+		var allow []string
+		if d.allow != nil {
+			allow = *d.allow
+		}
 		d.srv = grpcx.NewServer(grpcx.ServerOptions{
 			Service: s.Name, TLS: s.ServerTLS,
-			RequireCertificate: !s.Config.Dev, DenyServices: []string{s.Config.GatewayIdentity},
+			RequireCertificate: !s.Config.Dev, AllowServices: allow, DenyServices: []string{s.Config.GatewayIdentity},
 			Logger: s.Log, Registry: s.Metrics,
 		})
 	}

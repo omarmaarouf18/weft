@@ -13,7 +13,9 @@
 // store types.
 //
 // Environment: MONGO_URI, MONGO_DATABASE (default: the service name with
-// "-" replaced by "_").
+// "-" replaced by "_"). Outside dev the connection must use TLS (tls=true
+// or mongodb+srv://) unless MONGO_ALLOW_PLAINTEXT=true accepts a network you
+// trust.
 package mongo
 
 import (
@@ -78,6 +80,24 @@ func (d *Driver) Configure(env *config.Env, cfg service.Config) {
 	if d.required && !cfg.Dev && d.uri == "" {
 		env.Check(errors.New("config: MONGO_URI is required outside dev"))
 	}
+	if allow := env.Bool("MONGO_ALLOW_PLAINTEXT", false); !cfg.Dev && !allow && d.uri != "" && !encrypted(d.uri) {
+		env.Check(errors.New("config: MONGO_URI must use TLS (tls=true, or mongodb+srv://) outside dev; set MONGO_ALLOW_PLAINTEXT=true only for a network you trust"))
+	}
+}
+
+// encrypted reports whether uri asks for TLS: tls=true (or its old name
+// ssl), which mongodb+srv:// turns on by itself. It only reads the text, so
+// -check-env needs no DNS lookup.
+func encrypted(uri string) bool {
+	_, query, _ := strings.Cut(uri, "?")
+	on := strings.HasPrefix(strings.ToLower(uri), "mongodb+srv://")
+	for _, kv := range strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' }) {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(k, "tls") || strings.EqualFold(k, "ssl") {
+			on = strings.EqualFold(v, "true")
+		}
+	}
+	return on
 }
 
 // Open implements service.Driver.

@@ -150,7 +150,8 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`; for auth and
       notification, `INTERNAL_CALLERS`)
 - [ ] Every datastore and broker behind a driver uses authentication and is reachable only from the
-  internal network; drivers the service cannot run without are marked `Required()`
+  internal network; Redis and MongoDB over TLS (`rediss://`, `tls=true`), or `REDIS_ALLOW_PLAINTEXT=true` /
+  `MONGO_ALLOW_PLAINTEXT=true` as a decision about a network you trust; drivers the service cannot run without are marked `Required()`
 - [ ] The key-value store behind revocation (Redis) has persistence on (AOF), `maxmemory-policy
   noeviction`, and only a caught-up replica is promoted. If it is emptied anyway, everyone is signed
   out and the log shows "revocation store has no generation marker"
@@ -160,6 +161,7 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] The gateway's rate limit is per client address only: if users share addresses, raise
   `RATE_LIMIT_PER_MIN`, and put per-route or per-user limits at the edge or in the service
   ([gateway.md, G8](gateway.md))
+- [ ] `HTTP_MAX_CONNECTIONS` on the gateway fits its memory and file limits, or the edge proxy caps connections
 - [ ] Redis is monitored for evictions and the persistence and eviction settings are checked
   ([below](#checking-the-revocation-store))
 - [ ] auth: `EMAIL_PROVIDER=resend` (+ key, from) and/or `SMS_PROVIDER=webhook` (+ https URL)

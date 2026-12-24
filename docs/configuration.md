@@ -14,8 +14,8 @@ content (without the trailing newline) is the value. Mount secrets that way (Doc
 Kubernetes secret volumes) instead of putting them in the environment. Setting both is an error.
 
 `APP_ENV=local` or `APP_ENV=test` is **dev**. Any other value, including unset or a typo, is
-**production**, where plain HTTP between services, missing mTLS, weak secrets and missing `Required`
-drivers stop the service.
+**production**, where plain HTTP between services, missing mTLS, Redis or MongoDB without TLS, weak secrets
+and missing `Required` drivers stop the service.
 
 ## Every service
 
@@ -26,6 +26,8 @@ drivers stop the service.
 | `GRPC_PORT` | `9090` | gRPC listener of `drivers/grpc`, opened only when the service calls `Server()` |
 | `ADMIN_PORT` | `9100` | Probes and metrics of an internet-facing service (`PublicListener`); keep internal |
 | `HTTP_READ_TIMEOUT` | `60s` | Bound on reading one request, body included |
+| `HTTP_WRITE_TIMEOUT` | `60s` | A client that accepts no data for this long is disconnected; it does not bound a response that keeps moving. `0` turns it off |
+| `HTTP_MAX_CONNECTIONS` | `0` | Connections open at once on the HTTP listener, WebSockets included; more wait. `0` = no limit. `ADMIN_PORT` is never limited, but a service without one answers its probes on this listener |
 | `TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH` | | Mutual TLS files; required outside dev |
 | `PUBLIC_TLS_CERT_PATH`, `PUBLIC_TLS_KEY_PATH` | | TLS of a `PublicListener` (else plain, behind a terminator) |
 | `GATEWAY_IDENTITY` | `gateway` | Certificate name of the gateway; `BehindGateway` services accept public routes only from it |
@@ -94,12 +96,14 @@ Each driver reads its own variables; they apply only to services that use the dr
 
 | Driver | Variable | Default | Meaning |
 |---|---|---|---|
-| redis | `REDIS_URI` | | `redis://[:password@]host:port/db` |
-| redis | `REDIS_SENTINEL_ADDRS` | | Comma-separated Sentinel addresses (failover mode) |
+| redis | `REDIS_URI` | | `rediss://[user:password@]host:port/db` (TLS), `redis://...` or `host:port` (plaintext). Anything else is refused |
+| redis | `REDIS_SENTINEL_ADDRS` | | Comma-separated Sentinel addresses (failover mode). `REDIS_URI` then gives the user, password, database and TLS (its host is not used) |
 | redis | `REDIS_SENTINEL_MASTER_NAME` | `mymaster` | Sentinel master |
 | redis | `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD` | URI password | Sentinel credentials |
-| mongo | `MONGO_URI` | | Connection string |
+| redis | `REDIS_ALLOW_PLAINTEXT` | `false` | `true` allows a connection without TLS outside dev, for a network you trust |
+| mongo | `MONGO_URI` | | Connection string; outside dev with `tls=true` or `mongodb+srv://` |
 | mongo | `MONGO_DATABASE` | service name, `-` → `_` | Database |
+| mongo | `MONGO_ALLOW_PLAINTEXT` | `false` | `true` allows a connection without TLS outside dev, for a network you trust |
 | otlp | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | | Full URL of the traces endpoint, or |
 | otlp | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Base URL; `/v1/traces` is appended |
 | otlp | `OTEL_EXPORTER_OTLP_HEADERS` | | `key=value,...` on every export (API keys) |
@@ -122,7 +126,7 @@ Each driver reads its own variables; they apply only to services that use the dr
 | `ROUTES` | required | `"/auth/=http://auth:8080,/orders/=http://orders:8080"`; the longest prefix wins |
 | `API_PREFIX` | | Public prefix removed before routing (for example `/api/v1`) |
 | `CORS_ORIGINS` | | Allowed browser origins |
-| `RATE_LIMIT_PER_MIN` | `300` | Requests per IP per minute (`0` disables) |
+| `RATE_LIMIT_PER_MIN` | `300` | Requests per IP per minute (an IPv6 client counts by its /64; `0` disables) |
 | `TRUSTED_PROXIES` | | IPs or CIDR ranges (`10.0.0.0/8,172.16.0.0/12`) of every proxy in front, whose `X-Forwarded-For` is believed; the client is the rightmost address not listed ([gateway.md, G6](gateway.md)); an invalid entry fails startup |
 
 ### auth

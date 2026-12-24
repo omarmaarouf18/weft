@@ -328,10 +328,28 @@ func twoIdentities(env *config.Env, cfg Config, external *tls.Config, name strin
 func (s *Service) Context() context.Context { return s.ctx }
 
 // Handle registers h for a ServeMux pattern such as "GET /orders/{id}".
-func (s *Service) Handle(pattern string, h http.Handler) { s.mux.Handle(pattern, h) }
+//
+// Outside dev a pattern under /internal/ also requires a caller with a
+// certificate from the internal CA, even when ServicesOnly was forgotten: on
+// a PublicListener such a route would otherwise answer the internet. It is a
+// floor, not a replacement: only ServicesOnly refuses the gateway and names
+// the services that may call.
+func (s *Service) Handle(pattern string, h http.Handler) {
+	if !s.Config.Dev && internalPattern(pattern) {
+		h = auth.ServicesOnly(auth.ServiceOptions{})(h)
+	}
+	s.mux.Handle(pattern, h)
+}
 
-// HandleFunc registers f for pattern.
-func (s *Service) HandleFunc(pattern string, f http.HandlerFunc) { s.mux.HandleFunc(pattern, f) }
+// HandleFunc registers f for pattern, as Handle does.
+func (s *Service) HandleFunc(pattern string, f http.HandlerFunc) { s.Handle(pattern, f) }
+
+// internalPattern reports whether a ServeMux pattern ("[METHOD ][HOST]/PATH")
+// is under /internal/.
+func internalPattern(pattern string) bool {
+	i := strings.Index(pattern, "/")
+	return i >= 0 && strings.HasPrefix(pattern[i:], "/internal/")
+}
 
 // Use appends middleware that wraps every route (after the kit's own).
 func (s *Service) Use(mw ...httpx.Middleware) { s.middleware = append(s.middleware, mw...) }
@@ -417,6 +435,7 @@ func (s *Service) newHTTPServer(h http.Handler, tlsCfg *tls.Config) *http.Server
 		ReadHeaderTimeout: 5 * time.Second,
 		// Bounds slow uploads (slowloris on the body). WebSocket and SSE
 		// connections are unaffected once hijacked or streaming responses.
+		// Clients that stop reading the response are bounded by guard.
 		ReadTimeout:    s.Config.ReadTimeout,
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 64 << 10,
@@ -431,6 +450,7 @@ func (s *Service) Start() error {
 	if err != nil {
 		return fmt.Errorf("service: listen %s: %w", s.Config.HTTPAddr, err)
 	}
+	ln = guard(ln, s.Config.WriteTimeout, s.Config.MaxConnections)
 	s.httpLn = ln
 	s.httpSrv = s.newHTTPServer(s.Handler(), s.ServerTLS)
 	s.wg.Add(1)
@@ -468,6 +488,7 @@ func (s *Service) Start() error {
 			_ = s.httpSrv.Close()
 			return fmt.Errorf("service: listen %s: %w", s.Config.AdminAddr, err)
 		}
+		al = guard(al, s.Config.WriteTimeout, 0) // never refuse a probe
 		s.adminLn = al
 		s.adminSrv = s.newHTTPServer(s.AdminHandler(), internalTLS)
 		s.wg.Add(1)

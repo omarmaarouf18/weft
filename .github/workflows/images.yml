@@ -38,6 +38,12 @@ jobs:
   image:
     name: ${{ matrix.service.name }}
     runs-on: ubuntu-latest
+    # A run a person starts, here or through release.yml, publishes whatever
+    # tag and flavor they type (:latest included), so it waits for the review
+    # of the 'release' environment. The runs ci.yml and release-stable.yml
+    # start come from github-actions[bot] and need none: a stable release was
+    # reviewed there already.
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && 'release' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -158,6 +164,7 @@ jobs:
           build-args: |
             PKG=${{ matrix.service.pkg }}
           push: true
+          sbom: true
           tags: ${{ steps.meta_beta.outputs.tags }}${{ steps.meta_prerelease.outputs.tags }}${{ steps.meta_stable.outputs.tags }}${{ steps.meta_main.outputs.tags }}
           labels: ${{ steps.meta_beta.outputs.labels }}${{ steps.meta_prerelease.outputs.labels }}${{ steps.meta_stable.outputs.labels }}${{ steps.meta_main.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service.name }}

@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -143,5 +144,73 @@ func TestNewInstallsTracingHooks(t *testing.T) {
 	}
 	if _, ok := obs.Transport(http.DefaultTransport).(*http.Transport); ok {
 		t.Fatal("obs.Transport is not wrapped after otlp.New")
+	}
+}
+
+// Query strings carry one-time tokens, signed links and personal data: none
+// of it may reach the tracing backend, and the handler and the server called
+// must still get the real URL.
+func TestSpansNeverCarryTheQuery(t *testing.T) {
+	weftotlp.New()
+	rec := tracetest.NewSpanRecorder()
+	old := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	defer otel.SetTracerProvider(old)
+
+	var upstream []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upstream = append(upstream, r.RequestURI) }))
+	defer up.Close()
+	client := &http.Client{Transport: obs.Transport(nil)}
+	var seen string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /verify/{id}", func(w http.ResponseWriter, r *http.Request) {
+		seen = r.URL.String() + " " + r.URL.Query().Get("ticket")
+		if err := r.ParseMultipartForm(1); err != nil {
+			t.Error(err)
+		}
+		for _, path := range []string{"/signed?ticket=s3cret-out", "/plain"} { // the second must not inherit any other URL
+			req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, up.URL+path, nil)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res.Body.Close()
+			if got := res.Request.URL.String(); got != up.URL+path {
+				t.Errorf("response's request URL = %s", got)
+			}
+		}
+	})
+	h := obs.NewHTTPMetrics(obs.NewRegistry()).Middleware("orders")(mux)
+	body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\ndata\r\n--b--\r\n"
+	r := httptest.NewRequest(http.MethodPost, "/verify/7?ticket=s3cret-in", strings.NewReader(body))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+
+	if w.Code != http.StatusOK || seen != "/verify/7?ticket=s3cret-in s3cret-in" {
+		t.Fatalf("code %d, handler saw %q", w.Code, seen)
+	}
+	if r.MultipartForm == nil || r.URL.RawQuery != "ticket=s3cret-in" {
+		t.Errorf("net/http's request changed: form %v, url %v", r.MultipartForm, r.URL)
+	}
+	if len(upstream) != 2 || upstream[0] != "/signed?ticket=s3cret-out" || upstream[1] != "/plain" {
+		t.Errorf("upstream got %q", upstream)
+	}
+	spans := rec.Ended()
+	if len(spans) != 3 {
+		t.Fatalf("%d spans, want 3", len(spans))
+	}
+	var names []string
+	for _, sp := range spans {
+		names = append(names, sp.Name())
+		for _, a := range sp.Attributes() {
+			if strings.Contains(a.Value.Emit(), "s3cret") || strings.Contains(a.Value.Emit(), "ticket") || a.Key == "url.query" {
+				t.Errorf("span %s records %s=%s", sp.Name(), a.Key, a.Value.Emit())
+			}
+		}
+	}
+	if names[2] != "POST /verify/{id}" {
+		t.Errorf("span names %q, want the route pattern last", names)
 	}
 }
