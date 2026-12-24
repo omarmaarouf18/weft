@@ -1,4 +1,4 @@
-// Package redis is the Redis driver for weft services. One connection
+// Package redis is the Redis driver for weft services. One client
 // provides every capability of the kit:
 //
 //   - bus.Bus on Redis Streams consumer groups (durable, at least once)
@@ -16,12 +16,15 @@
 // Environment: REDIS_URI, or Sentinel with REDIS_SENTINEL_ADDRS
 // (comma-separated), REDIS_SENTINEL_MASTER_NAME (default "mymaster"),
 // REDIS_PASSWORD (falls back to the URI password) and
-// REDIS_SENTINEL_PASSWORD.
+// REDIS_SENTINEL_PASSWORD. Outside dev the connection must use TLS
+// (rediss://; with Sentinel, REDIS_URI=rediss://... says so) unless
+// REDIS_ALLOW_PLAINTEXT=true accepts a network you trust.
 package redis
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -110,6 +113,18 @@ func (d *Driver) Configure(env *config.Env, cfg service.Config) {
 	if d.required && !cfg.Dev && d.client == nil && !d.configured() {
 		env.Check(errors.New("config: REDIS_URI is required outside dev"))
 	}
+	if d.client != nil || !d.configured() {
+		return
+	}
+	if d.conn.URI != "" {
+		if _, err := parseURI(d.conn.URI); err != nil {
+			env.Check(fmt.Errorf("config: %w", err))
+			return
+		}
+	}
+	if allow := env.Bool("REDIS_ALLOW_PLAINTEXT", false); !cfg.Dev && !allow && !d.conn.encrypted() {
+		env.Check(errors.New("config: REDIS_URI must use TLS (rediss://) outside dev; set REDIS_ALLOW_PLAINTEXT=true only for a network you trust"))
+	}
 }
 
 func (d *Driver) configured() bool { return d.conn.URI != "" || len(d.conn.SentinelAddrs) > 0 }
@@ -135,6 +150,13 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 	var caps service.Capabilities
 	if d.provide[CapBus] {
 		b := NewBus(rdb, BusOptions{Logger: s.Log, MaxLen: d.maxLen})
+		if d.client == nil && len(d.conn.SentinelAddrs) > 0 {
+			readers, err := b.openReaders(ctx, d.conn)
+			if err != nil {
+				return err
+			}
+			s.OnShutdown(func(context.Context) error { return readers.Close() })
+		}
 		caps.Bus = b
 		if s.Metrics != nil {
 			wctx, stop := context.WithCancel(context.WithoutCancel(ctx))

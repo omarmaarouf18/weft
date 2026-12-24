@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	weftmongo "github.com/omarmaarouf18/weft/drivers/mongo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -27,6 +28,8 @@ type Notification struct {
 
 // Store persists notifications.
 type Store interface {
+	// Insert stores n. If n.ID is stored already (a redelivered message),
+	// nothing is written and n becomes the stored item.
 	Insert(ctx context.Context, n *Notification) error
 	// List returns the newest items first, older than the item `before`
 	// when it is set.
@@ -55,7 +58,15 @@ func NewMongoStore(ctx context.Context, db *mongo.Database) (*MongoStore, error)
 
 func (m *MongoStore) Insert(ctx context.Context, n *Notification) error {
 	_, err := m.c.InsertOne(ctx, n)
-	return err
+	if !mongo.IsDuplicateKeyError(err) { // _id is the only unique index
+		return err
+	}
+	var stored Notification
+	if err := m.c.FindOne(ctx, bson.M{"_id": n.ID}).Decode(&stored); err != nil {
+		return err
+	}
+	*n = stored
+	return nil
 }
 
 func (m *MongoStore) List(ctx context.Context, userID, before string, limit int) ([]*Notification, error) {
@@ -78,11 +89,7 @@ func (m *MongoStore) List(ctx context.Context, userID, before string, limit int)
 	if err != nil {
 		return nil, err
 	}
-	var out []*Notification
-	if err := cur.All(ctx, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return weftmongo.All[*Notification](ctx, cur)
 }
 
 func (m *MongoStore) Unread(ctx context.Context, userID string) (int64, error) {
@@ -117,6 +124,12 @@ func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
 func (s *MemoryStore) Insert(_ context.Context, n *Notification) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == n.ID {
+			*n = *it
+			return nil
+		}
+	}
 	cp := *n
 	s.items = append(s.items, &cp)
 	return nil

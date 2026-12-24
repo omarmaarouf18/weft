@@ -14,6 +14,7 @@ import (
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
 	"github.com/omarmaarouf18/weft/kit/config"
+	"github.com/omarmaarouf18/weft/kit/kv"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/service"
 )
@@ -30,12 +31,15 @@ func (c *capture) Send(_ context.Context, dest, code string, _ time.Duration) er
 	return nil
 }
 
+// code waits for the code sent to dest and takes it: the service sends after
+// it has answered, so a code left here would be mistaken for the next one.
 func (c *capture) code(t *testing.T, dest string) string {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		c.mu.Lock()
 		v := c.codes[dest]
+		delete(c.codes, dest)
 		c.mu.Unlock()
 		if v != "" {
 			return v
@@ -59,11 +63,21 @@ func newHarness(t *testing.T) *harness {
 
 // newHarnessEnv starts an auth service configured by env.
 func newHarnessEnv(t *testing.T, env map[string]string) *harness {
+	return newHarnessStore(t, env, nil)
+}
+
+// newHarnessStore is newHarnessEnv on the key-value store st (nil: the dev
+// stand-in), so a test can move its clock or make it fail.
+func newHarnessStore(t *testing.T, env map[string]string, st kv.Store) *harness {
+	t.Helper()
 	s, err := service.New("auth", service.WithGetenv(func(k string) string { return env[k] }), service.WithRegistry(obs.NewRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if st != nil {
+		s.KV = st
+	}
 	a, err := build(s, nil)
 	if err != nil {
 		t.Fatal(err)

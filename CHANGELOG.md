@@ -114,6 +114,13 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   the in-memory store and the Redis driver (one `MGET`) implement it, and a store without it is read
   marker by marker as before.
 
+**Gateway client address**
+- Behind a proxy listed in `TRUSTED_PROXIES`, the gateway (and `ports/saas-gateway` with
+  `TRUSTED_PROXY_IPS`) now takes the client address from the right of `X-Forwarded-For`: the first
+  address that is not listed, not the first entry. A deployment with more than one proxy in front (for
+  example a CDN before the TLS terminator) must list all of them, or the nearest unlisted proxy is
+  seen as the client ([gateway.md, G6](docs/gateway.md)).
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
@@ -150,6 +157,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   absent, atomically (idempotency keys, in-flight locks). `kv.Memory` and the Redis driver's `KV`
   (`SET NX PX`) implement it; the helper `kv.SetNX` returns `kv.ErrNoSetNX` for a store without it,
   and the opt-in suite is `kvtest.RunSetNX` (#149).
+- `bus.Drainer` (`Drain`), an optional interface of `bus.Bus` (ADR 0009): `Close` with a bound. `bus.Memory`
+  and the Redis driver implement it; the helper `bus.Drain` falls back to `Close`, and the opt-in suite is
+  `bustest.RunDrain`.
 - `httpx.Page`, `PageFrom`, `PageResult`, `WritePage`: pagination helpers (WEFT-5).
 - `ws.Options.Subprotocols`, `ws.NewHubContext` (returns the subscription error) (WEFT-1).
 - `ports/saas-chat`: saas-core's chat service on weft, with a port report in
@@ -176,7 +186,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   to existing storage volumes. `-check-env` of every port reports the service's own variables too.
   `ports/saas-chat` refuses users auth-service marks inactive, and outside dev the published development
   encryption key. In `ports/saas-user` a location update cannot pass the 3 s minimum while the previous
-  one is being recorded.
+  one is being recorded. When the limiter store is down the ports still deny, with 503 and `Retry-After`
+  instead of the 429 of the originals.
 - `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
   `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
   `service.WithConfigCheck` (a service's own settings are checked at start-up and by `-check-env`)
@@ -244,11 +255,27 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 - Revoked tokens became valid again after the revocation store lost its data (for example a Redis
   flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
   data fails closed (`jwt.ErrStoreReset`) instead of accepting tokens that were revoked.
+- A bus message whose handler ran longer than `ClaimIdle` (30 s by default, half of `HandlerTimeout`), or
+  that waited that long for a free handler, was delivered a second time while the first was still at
+  work. The Redis driver now renews its claim on such messages.
+- `Bus.Close` and a service's shutdown cancelled running bus handlers at once. They now stop new
+  deliveries and let the handlers finish: `Close` waits up to `HandlerTimeout`, a service up to what is
+  left of `SHUTDOWN_TIMEOUT` and then cancels them. **Handlers' contexts no longer end when the
+  subscription's context does**, so a handler that only returns when its context ends now holds
+  shutdown up to that bound.
+- Every start of a service left one more consumer in each Redis consumer group. An instance now removes its
+  consumer when it stops, and running ones remove those of crashed instances after an hour. A
+  consumer that still has pending messages is kept until another instance has claimed them. A Redis
+  user limited by ACL needs `XINFO CONSUMERS` and `XGROUP DELCONSUMER`; without them the bus works and logs
+  a warning.
 - The container health check (`/app -healthcheck`) of a gateway with a plain public listener and `TLS_*`
   files set now probes over HTTP instead of failing. Only `PUBLIC_TLS_CERT_PATH` selects TLS on a public
   listener; `TLS_*` files (outbound only) never do.
 - `svcclient`: a negative `MaxRetries` now means no retries (one attempt); before, GET and HEAD returned a
   nil response with a nil error. The retry loop always makes at least one attempt (#148).
+- `services/notification`: a `notifications.send` message that was delivered again (for example because the
+  first write timed out after it was stored) created a second notification. The id now derives from
+  the message, so it stays one.
 
 ### Build, release and tooling
 

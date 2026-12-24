@@ -75,7 +75,8 @@ func setup(s *service.Service, db *gomongo.Database) error {
 	user := auth.RequireUser(jwtm, auth.UserOptions{})
 	s.Handle("POST /orders", user(http.HandlerFunc(h.create)))
 	s.Handle("GET /orders/{id}", user(http.HandlerFunc(h.get)))
-	s.Handle("GET /internal/orders/{id}", s.ServicesOnly()(http.HandlerFunc(h.internalGet)))
+	// Name the services that may call: with no name, any service of the CA may.
+	s.Handle("GET /internal/orders/{id}", s.ServicesOnly(s.Env.List("INTERNAL_CALLERS", "billing")...)(http.HandlerFunc(h.internalGet)))
 
 	return bus.SubscribeJSON(s.Context(), s.Bus, "users.deleted", s.Name,
 		func(ctx context.Context, ev UserDeleted, _ bus.Message) error {

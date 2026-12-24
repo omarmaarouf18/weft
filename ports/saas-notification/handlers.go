@@ -51,21 +51,6 @@ type Notify struct {
 // retry formats a wait the way the original service did: whole seconds.
 func retry(d time.Duration) string { return fmt.Sprintf("%.0f", d.Seconds()) }
 
-// rate evaluates a limiter. A limiter without a usable store cannot decide:
-// it denies and the caller answers 503; a real limit hit keeps its 429.
-func rate(l *ratelimit.RateLimiter, key string) (limited bool, wait time.Duration, unavailable bool) {
-	limited, wait, err := l.CheckAndRecordDetailed(key)
-	if err != nil {
-		return false, 0, true
-	}
-	return limited, wait, false
-}
-
-func writeUnavailable(w http.ResponseWriter, r *http.Request, err error) {
-	httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable,
-		"rate limiter unavailable, please try again later", err)
-}
-
 func writeJSON(w http.ResponseWriter, status int, v any) { httpx.WriteJSON(w, status, v) }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
@@ -126,14 +111,15 @@ func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limited, wait, unavailable := rate(n.limits.Stream, "sse:"+p.TenantID)
-	if unavailable {
-		writeUnavailable(w, r, ratelimit.ErrNoStore)
+	// A limiter that cannot reach its store denies with 503; a real limit hit
+	// keeps the 429 body clients know. The same goes for the limiters below.
+	d := n.limits.Stream.Decide("sse:" + p.TenantID)
+	if d.Outcome == ratelimit.Limited {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "too many requests", "message": "stream registration limit exceeded; retry in " + retry(d.Wait) + " seconds"})
 		return
 	}
-	if limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": "too many requests", "message": "stream registration limit exceeded; retry in " + retry(wait) + " seconds"})
+	if httpx.WriteDecision(w, r, d) {
 		return
 	}
 	if !n.acquire(p.TenantID) {
@@ -229,13 +215,12 @@ type sendRequest struct {
 // Send persists a notification and delivers it to the matching streams,
 // the other instances and the recipients' phones.
 func (n *Notify) Send(w http.ResponseWriter, r *http.Request) {
-	limited, wait, unavailable := rate(n.limits.Send, httpx.GetIP(r))
-	if unavailable {
-		writeUnavailable(w, r, ratelimit.ErrNoStore)
+	d := n.limits.Send.Decide(httpx.GetIP(r))
+	if d.Outcome == ratelimit.Limited {
+		writeErr(w, http.StatusTooManyRequests, "too many requests, locked out for "+retry(d.Wait)+" seconds")
 		return
 	}
-	if limited {
-		writeErr(w, http.StatusTooManyRequests, "too many requests, locked out for "+retry(wait)+" seconds")
+	if httpx.WriteDecision(w, r, d) {
 		return
 	}
 	var req sendRequest

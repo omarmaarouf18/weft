@@ -16,7 +16,7 @@ frame below against the real handlers and fail when this page, the spec and the 
 | Route | Caller | Credential |
 |---|---|---|
 | `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `GET /notifications/ws` | an end user, through the gateway | access token: `Authorization: Bearer <token>` (the WebSocket route also accepts `?token=<token>`, for browsers that cannot set headers) |
-| `POST /internal/notifications` | another service | the caller's certificate (ADR 0007). Not reachable through the gateway |
+| `POST /internal/notifications` | a service named in `INTERNAL_CALLERS` (default: none) | the caller's certificate (ADR 0007). Not reachable through the gateway |
 | topic `notifications.send` | any service that can publish on the bus | see [events.md](events.md) |
 
 A notification belongs to the user it was sent to. A user reads and marks only their own; another
@@ -79,7 +79,8 @@ header, such as a native app or a server, is allowed).
 `item` is a Notification as above. It is pushed to every open socket of the recipient (on every
 instance) once the notification is stored. A client that connects later gets nothing for the past:
 it lists with `GET /notifications`. A push can be lost (a closed socket, a full send buffer), a stored
-notification cannot, so a client lists again after it reconnects. New `type` values may appear in a
+notification cannot, so a client lists again after it reconnects. A push can also repeat, with the same
+`id`: a client replaces the item it has. New `type` values may appear in a
 minor release; a client ignores a `type` it does not know.
 
 **Client to server.** Nothing: the socket is push-only and every message the client sends is ignored

@@ -102,6 +102,9 @@ func internalTransport(tlsCfg *tls.Config) *http.Transport {
 	return t
 }
 
+// proxyBuffers is shared by the proxies of every route.
+var proxyBuffers = httpx.NewBufferPool()
+
 // routeHandler proxies one route: it strips the API prefix, removes the
 // client's copy of the removed shared-secret headers and reports one client
 // address.
@@ -115,6 +118,7 @@ func (g *Gateway) routeHandler(rt Route) http.Handler {
 	g.breakers = append(g.breakers, transport)
 	proxy := &httputil.ReverseProxy{
 		Transport:     transport,
+		BufferPool:    proxyBuffers,
 		FlushInterval: -1, // stream SSE without buffering
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(rt.Target)

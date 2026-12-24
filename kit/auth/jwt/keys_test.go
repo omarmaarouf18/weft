@@ -3,10 +3,13 @@ package jwt
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -174,6 +177,41 @@ func TestKeyFormats(t *testing.T) {
 	}
 }
 
+// TestKeyErrorsNeverPrintTheKey: not even for an item written the wrong way
+// round, with the key where the key id belongs.
+func TestKeyErrorsNeverPrintTheKey(t *testing.T) {
+	seed := testKey.Private.Seed()
+	good := mustKey(t, "good").String()
+	for name, enc := range map[string]string{
+		"base64":           base64.StdEncoding.EncodeToString(seed),
+		"base64, unpadded": base64.RawStdEncoding.EncodeToString(seed),
+		"base64url":        base64.RawURLEncoding.EncodeToString(seed),
+		"hex":              hex.EncodeToString(seed),
+	} {
+		for _, id := range []string{"test-1", "abcd", "k"} { // "abcd" is valid base64 itself
+			for _, item := range []string{enc + ":" + id, enc, id + ":" + enc + "!", enc + ":" + enc} {
+				for _, list := range []string{item, good + "," + item} {
+					_, errS := ParseSigningKeys(list)
+					_, errP := ParsePublicKeys(list)
+					e := config.FromMap(map[string]string{"APP_ENV": "production", "JWT_SIGNING_KEYS": list})
+					SigningKeysFromEnv(e, EnvOptions{})
+					for who, err := range map[string]error{"signing": errS, "public": errP, "env": e.Err()} {
+						if err == nil {
+							t.Errorf("%s: %s: accepted a malformed item", name, who)
+						} else if strings.Contains(err.Error(), enc[:8]) {
+							t.Errorf("%s: %s: the error prints the key: %v", name, who, err)
+						}
+					}
+				}
+			}
+		}
+	}
+	// The position says which item to fix.
+	if _, err := ParseSigningKeys(good + ",oops"); err == nil || !strings.Contains(err.Error(), "item 2") {
+		t.Errorf("err = %v, want it to name item 2", err)
+	}
+}
+
 func mustKey(t *testing.T, id string) SigningKey {
 	t.Helper()
 	k, err := GenerateSigningKey(id)
@@ -268,6 +306,159 @@ func TestRemoteKeysFailClosedWithoutCache(t *testing.T) {
 	_, err := manager(t, rk).Verify(context.Background(), tok)
 	if !errors.Is(err, ErrKeysUnavailable) || errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("err = %v, want ErrKeysUnavailable (a 503, not a bad token)", err)
+	}
+}
+
+// slowIssuer is a JWKS server that answers only when told to.
+type slowIssuer struct {
+	*jwksServer
+	hang    atomic.Bool
+	release chan struct{} // close: hanging fetches are answered
+	fail    chan struct{} // close: hanging fetches get a 503
+	entered chan struct{}
+}
+
+func newSlowIssuer(t *testing.T, sk *SigningKeys) *slowIssuer {
+	s := &slowIssuer{jwksServer: &jwksServer{}, release: make(chan struct{}), fail: make(chan struct{}), entered: make(chan struct{}, 100)}
+	s.body.Store(sk.JWKS())
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.calls.Add(1)
+		if s.hang.Load() {
+			s.entered <- struct{}{}
+			select {
+			case <-s.release:
+			case <-s.fail:
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write(s.body.Load().([]byte))
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// TestFetchIsSharedAndOutlivesItsRequest: the fetch serves every waiting
+// request, so it does not depend on the one that started it.
+func TestFetchIsSharedAndOutlivesItsRequest(t *testing.T) {
+	sk := testKeys(t)
+	j := newSlowIssuer(t, sk)
+	j.hang.Store(true)
+	rk, _ := NewRemoteKeys(RemoteOptions{URL: j.srv.URL})
+	verifier := manager(t, rk)
+	tok, _ := manager(t, sk).Issue(Subject{UserID: "u1"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { _, err := verifier.Verify(ctx, tok); first <- err }()
+	<-j.entered
+	cancel()
+	if err := <-first; !errors.Is(err, ErrKeysUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled request: %v", err)
+	}
+	second := make(chan error, 1)
+	go func() { _, err := verifier.Verify(context.Background(), tok); second <- err }()
+	close(j.release)
+	if err := <-second; err != nil {
+		t.Fatalf("the request that joined the fetch: %v", err)
+	}
+	if n := j.calls.Load(); n != 1 {
+		t.Errorf("%d fetches, want the second request to share the first one's", n)
+	}
+}
+
+// TestColdStartRetriesSoon: with no key loaded everything is refused, so the
+// next fetch comes after a second, not after MinInterval, and not on every
+// request.
+func TestColdStartRetriesSoon(t *testing.T) {
+	sk := testKeys(t)
+	j := newJWKSServer(t, sk)
+	j.down.Store(true)
+	rk, _ := NewRemoteKeys(RemoteOptions{URL: j.srv.URL})
+	clock := time.Unix(1_700_000_000, 0)
+	rk.now = func() time.Time { return clock }
+	verifier := manager(t, rk)
+	tok, _ := manager(t, sk).Issue(Subject{UserID: "u1"})
+	for i := 0; i < 5; i++ {
+		if _, err := verifier.Verify(context.Background(), tok); !errors.Is(err, ErrKeysUnavailable) {
+			t.Fatalf("no keys: %v", err)
+		}
+	}
+	if n := j.calls.Load(); n != 1 {
+		t.Errorf("%d fetches within a second, want 1", n)
+	}
+	j.down.Store(false)
+	clock = clock.Add(coldRetry)
+	if _, err := verifier.Verify(context.Background(), tok); err != nil {
+		t.Errorf("a second after the issuer came up: %v", err)
+	}
+}
+
+// TestHungIssuerDoesNotDelayCachedKeys: a refresh held the lock while the
+// issuer hung, and every request waited up to 5 s behind it.
+func TestHungIssuerDoesNotDelayCachedKeys(t *testing.T) {
+	sk := testKeys(t)
+	j := newSlowIssuer(t, sk)
+	rk, _ := NewRemoteKeys(RemoteOptions{URL: j.srv.URL})
+	var offset atomic.Int64
+	base := time.Now()
+	rk.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	ctx := context.Background()
+	if _, err := rk.verifyKey(ctx, "EdDSA", testKey.ID); err != nil {
+		t.Fatal(err)
+	}
+	j.hang.Store(true)
+	offset.Add(int64(11 * time.Minute)) // stale
+
+	// The burst that meets the hung refresh waits staleWait, together.
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if _, err := rk.verifyKey(ctx, "EdDSA", testKey.ID); err != nil {
+				t.Errorf("cached key while the issuer hangs: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if d := time.Since(start); d > staleWait+time.Second {
+		t.Fatalf("50 requests took %v", d)
+	}
+	// From then on nothing waits, even though the fetch still runs.
+	start = time.Now()
+	for range 100 {
+		if _, err := rk.verifyKey(ctx, "EdDSA", testKey.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > staleWait/2 {
+		t.Errorf("100 requests after the first wait took %v", d)
+	}
+	// An unknown key id has to wait for the answer, on its own.
+	unknown, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := rk.verifyKey(unknown, "EdDSA", "nope"); !errors.Is(err, ErrKeysUnavailable) {
+		t.Errorf("unknown kid during a refresh: %v", err)
+	}
+	if n := j.calls.Load(); n != 2 {
+		t.Errorf("%d fetches, want 2 (first use, one refresh)", n)
+	}
+
+	// The refresh fails. The next one is not waited for at all.
+	rk.mu.Lock()
+	f := rk.running
+	rk.mu.Unlock()
+	close(j.fail)
+	<-f.done
+	offset.Add(int64(time.Minute))
+	start = time.Now()
+	if _, err := rk.verifyKey(ctx, "EdDSA", testKey.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > staleWait/2 {
+		t.Errorf("waited %v for an issuer known to be down", d)
 	}
 }
 

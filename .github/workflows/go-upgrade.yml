@@ -19,7 +19,10 @@
 #
 # Least-privilege split: `evaluate` runs with contents:read; only `open-pr`
 # receives write permissions and runs only when evaluation passes and dry_run is
-# false.
+# false. `evaluate` runs the code of every dependency (their packages are built
+# into the tests), so what it hands over is data, not something to trust:
+# `open-pr` checks the change's checksum, taken before that code ran, and
+# scripts/check-upgrade-patch.sh accepts only the lines an upgrade writes.
 #
 # Opening the PR uses a short-lived installation token for the weft GitHub App
 # (repository variable WEFT_APP_CLIENT_ID, secret WEFT_APP_PRIVATE_KEY; see
@@ -75,6 +78,7 @@ jobs:
       candidate: ${{ steps.select.outputs.candidate }}
       osv_ids: ${{ steps.scan.outputs.osv_ids }}
       base_sha: ${{ steps.base.outputs.sha }}
+      patch_sha256: ${{ steps.change.outputs.sha256 }}
       passed: ${{ steps.run.outputs.passed }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
     steps:
@@ -207,11 +211,17 @@ jobs:
 
       # The exact change that was evaluated; open-pr applies this file, it does
       # not recompute the change.
+      # The checksum becomes a job output here, before the gate runs any
+      # dependency's code, and the check fails early what open-pr would refuse.
       - name: Save the change
+        id: change
         if: steps.select.outputs.should_run == 'true'
         run: |
-          git diff > "${{ runner.temp }}/go-upgrade/upgrade.patch"
+          patch="${{ runner.temp }}/go-upgrade/upgrade.patch"
+          git diff > "$patch"
           git diff --stat
+          bash scripts/check-upgrade-patch.sh "$patch"
+          echo "sha256=$(sha256sum "$patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Run upgrade gate
         id: run
@@ -305,9 +315,13 @@ jobs:
           CANDIDATE: ${{ needs.evaluate.outputs.candidate }}
           OSV_IDS: ${{ needs.evaluate.outputs.osv_ids }}
           AUTO_MERGE: ${{ vars.AUTO_MERGE_UPGRADES }}
+          PATCH_SHA256: ${{ needs.evaluate.outputs.patch_sha256 }}
         run: |
           set -euo pipefail
           work="${{ runner.temp }}/go-upgrade"
+          # Before anything from the artifact is applied or run.
+          echo "$PATCH_SHA256  $work/upgrade.patch" | sha256sum --check --strict
+          bash scripts/check-upgrade-patch.sh "$work/upgrade.patch"
           if [ "$MODE" = "security" ]; then
             # One rolling branch: a re-run rebuilds it from the current dev tip,
             # so it is never behind and never piles up next to an older fix.

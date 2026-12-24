@@ -46,7 +46,7 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 - Body limits: 1 MiB, 10 MiB for service photo uploads.
 - Same limiter budgets per action (20/min for booking and negotiation, 10/min for cancellation, rating,
   deposits and tickets, 60/min for the read routes), and the same minimum of 3 s between location updates
-  of one job; a limiter that cannot reach its store denies (fail closed), an idempotency store that cannot
+  of one job; a limiter that cannot reach its store denies (fail closed, with 503), an idempotency store that cannot
   be reached proceeds without deduplication (fail open, as the original did).
 
 ## Intentional changes
@@ -58,9 +58,12 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 | Tokens are verified with Ed25519 public keys only (`JWT_PUBLIC_KEYS` or `JWT_JWKS_URL`); HS256 and `JWT_SECRET` are not supported | The kit refuses `JWT_SECRET` (ADR 0010). The auth port signs Ed25519 only. |
 | `PHOTO_SIGNING_SECRET` (required) signs the photo links instead of `JWT_SECRET` | `JWT_SECRET` must be unset. Copy the old value to keep existing links valid. |
 | The location throttle and idempotency keys use the kit's limiter and key-value store, not a Redis Lua script and `SET NX` | The kit has no atomic set-if-absent ([#149](https://github.com/omarmaarouf18/weft/issues/149)). The behaviour is the same (one in-flight update per job, 3 s minimum, first request owns an idempotency key, duplicates get 409 or a replay for 24 h) but the Redis key names differ: an original instance and a ported one running side by side do not see each other's reservations. Move traffic in one step, not by weighted routing. |
+| A limiter that cannot reach its store answers 503 with `Retry-After: 30` | The original answered 429 "too many requests", which blames the client. The request is still denied; the 429 for a real limit is unchanged. The location throttle still answers 500 when its store fails, as in the original. |
 | `ALLOW_TEST_PAYMENT_BYPASS` is refused outside `APP_ENV=local\|test`; the published development `DOCUMENT_ENCRYPTION_KEY` is refused outside dev | The original refused the bypass only with `APP_ENV=production` (and the development key only in production); the port refuses both for anything but local and test, as the kit does for its own relaxations. saas-core's staging stack runs `APP_ENV=local`, so it is not affected. |
 | All logging goes through `internal/logsafe` (CR/LF stripped from every argument) | Log injection (CodeQL). |
 | Security events go through the kit's auditor (a JSON line per event); CloudWatch shipping is dropped | The kit has no CloudWatch client. The container's log driver does the shipping. |
+| Amounts must be finite and not negative: a proposed price is checked before booking and again on accept, and every wallet operation refuses anything else (`ErrInvalidAmount`) | A negative price credited the customer's wallet when the job was booked. The store check covers prices that were saved before the fix. |
+| `GET /users/employees/available` gives customers approximate positions: the same JSON shape, coordinates rounded to 0.01 degrees (about 1 km), no `employee_id` or `active_job_id`, times to the minute | The original gave every signed-in customer each courier's identity and exact live position. Owners, employees and services see what they saw before. |
 | MongoDB is required | The original fell back to memory when `MONGO_URI` was unset. |
 | Database name from `MONGO_DATABASE` (not `USER_MONGO_DATABASE`) | The kit's convention. The default would be `user_service`, an empty database: set `MONGO_DATABASE=user_db` (the overlay does). |
 | The command-line flags `--count-unfunded-digital-jobs`, `--count-stuck-cod-reconciliation-jobs` and `--repair-stuck-cod-reconciliation-jobs [--confirm]` are not in the binary | They are one-off operations, not part of the service. The store functions behind them (`CountUnfundedDigitalJobsAt`, `CountStuckCODReconciliationJobsAt`, `RepairStuckCODReconciliationJobsAt`) are kept and tested, so a small `cmd/` can be added; until then run them from the original repository against the same database. |

@@ -2,9 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -74,14 +72,8 @@ func (u *UserService) QuoteJob(w http.ResponseWriter, r *http.Request) {
 		resolvedUserID = uid
 	}
 
-	if limiter := u.quoteRateLimiter(); limiter != nil {
-		if limited, remaining := limiter.CheckAndRecord(resolvedUserID); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", math.Ceil(remaining.Seconds())),
-				"code":  errCodeGeoRateLimitedClient,
-			})
-			return
-		}
+	if limiter := u.quoteRateLimiter(); limiter != nil && geoDenied(w, r, limiter.Decide(resolvedUserID)) {
+		return
 	}
 
 	if strings.TrimSpace(req.ServiceID) == "" {

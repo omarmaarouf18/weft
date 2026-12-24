@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -136,21 +137,30 @@ func dlqClient(ctx context.Context, getenv func(string) string) (goredis.Univers
 		if master == "" {
 			master = "mymaster"
 		}
-		password := getenv("REDIS_PASSWORD")
-		if password == "" && uri != "" {
-			if po, err := goredis.ParseURL(uri); err == nil {
-				password = po.Password
+		from := &goredis.Options{}
+		if uri != "" {
+			var err error
+			if from, err = parseRedisURI(uri); err != nil {
+				return nil, err
 			}
 		}
+		password := getenv("REDIS_PASSWORD")
+		if password == "" {
+			password = from.Password
+		}
+		if from.TLSConfig != nil {
+			from.TLSConfig.ServerName = "" // verify each address Sentinel names, not the URI's host
+		}
 		rdb = goredis.NewFailoverClient(&goredis.FailoverOptions{MasterName: master, SentinelAddrs: sentinels,
-			Password: password, SentinelPassword: getenv("REDIS_SENTINEL_PASSWORD")})
+			Username: from.Username, Password: password, DB: from.DB, TLSConfig: from.TLSConfig,
+			SentinelPassword: getenv("REDIS_SENTINEL_PASSWORD")})
 	} else {
 		if uri == "" {
 			return nil, errors.New("set REDIS_URI (or REDIS_SENTINEL_ADDRS) to the Redis the services use")
 		}
-		opts, err := goredis.ParseURL(uri)
+		opts, err := parseRedisURI(uri)
 		if err != nil {
-			opts = &goredis.Options{Addr: uri}
+			return nil, err
 		}
 		rdb = goredis.NewClient(opts)
 	}
@@ -161,6 +171,22 @@ func dlqClient(ctx context.Context, getenv func(string) string) (goredis.Univers
 		return nil, fmt.Errorf("redis: ping: %w", err)
 	}
 	return rdb, nil
+}
+
+// parseRedisURI follows drivers/redis: a Redis URI or a bare host:port. The
+// error never quotes the value, which holds the password.
+func parseRedisURI(uri string) (*goredis.Options, error) {
+	if opts, err := goredis.ParseURL(uri); err == nil {
+		return opts, nil
+	}
+	_, port, err := net.SplitHostPort(uri)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if err != nil || strings.ContainsAny(uri, "/@?#% ") {
+		return nil, errors.New("REDIS_URI is not valid: want redis://[user:password@]host:port/db (rediss:// for TLS) or host:port")
+	}
+	return &goredis.Options{Addr: uri}, nil
 }
 
 func splitComma(s string) []string {

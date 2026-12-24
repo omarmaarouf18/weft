@@ -14,7 +14,7 @@ internet ──TLS (edge or PUBLIC_TLS_*)──▶ gateway ──mTLS──▶ s
 
 | Boundary | Control | Where |
 |---|---|---|
-| Internet → gateway | TLS at the edge; per-IP rate limit; CORS allowlist; `/internal/`, encoded-slash and backslash paths refused; client `X-Forwarded-For` trusted only from `TRUSTED_PROXIES`, and `X-Real-IP` set to the same address | `services/gateway` |
+| Internet → gateway | TLS at the edge; per-IP rate limit; CORS allowlist; `/internal/`, encoded-slash and backslash paths refused; client `X-Forwarded-For` trusted only from `TRUSTED_PROXIES` and read from the right past them, and `X-Real-IP` set to the same address | `services/gateway` |
 | Gateway → service | Mutual TLS; public routes accept only the certificate named `GATEWAY_IDENTITY` (`service.BehindGateway`) | `kit/service`, `kit/auth` |
 | Service → service | Mutual TLS; internal routes name the services allowed to call (`s.ServicesOnly("billing")`), never the gateway; gRPC applies the same rule | `kit/auth`, `drivers/grpc/grpcx` |
 | End user → data | Access token verified in each service with the issuer's public keys; ownership checked; other users' resources answer 404 | services |
@@ -42,12 +42,15 @@ secrets need not live in the process environment.
 
 | Check | When it cannot run |
 |---|---|
-| Token signature | keys unavailable (JWKS unreachable, nothing cached) → 503; cached keys keep working while the issuer is down |
+| Token signature | keys unavailable (JWKS unreachable, nothing cached) → 503, and the fetch is retried at most once a second; cached keys keep working while the issuer is down or slow, and requests that use them do not wait for it |
 | Token revocation (token, session, user) | store unreachable → request rejected (one 500 ms retry for a blip) |
 | Token revocation, store emptied (flush, failover to an empty replica) | generation marker missing → every token issued up to that moment is rejected (401, sign in again); see "Revocation store" |
 | Rate limits and lockouts | store unreachable or not configured → 429 |
 | Service identity | no verified certificate outside dev → 401 |
 | Readiness | `/readyz` fails, the load balancer drains the instance |
+
+Limiters keyed by a client address count an IPv6 client by its /64 network, the least one customer gets, so
+moving inside it does not give a new budget (`kit/ratelimit` `TestIPv6ClientsAreLimitedByNetwork`).
 
 Each row is exercised by a test that kills the dependency under a running component, checks that it
 denies, brings the dependency back and checks that the same component serves again without a restart
@@ -66,17 +69,27 @@ denies, brings the dependency back and checks that the same component serves aga
 - **Algorithm pinning**: every key set accepts EdDSA only, so `alg: none` and HS/EdDSA confusion fail.
   The legacy HS256 mode (`JWT_ALGORITHM=HS256` with a shared `JWT_SECRET`) is removed (ADR 0010);
   setting either variable stops the service at start-up.
-- Access tokens: 15 minutes by default (5 min to 24 h), issuer checked when configured. Claims:
+- Access tokens: 15 minutes by default (5 min to 24 h), issuer written and checked when `JWT_ISSUER` is set (give each environment its own). Claims:
   `user_id`, `role`, optional `tenant_id`, `sid` (session), `amr`.
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
-  consumed refresh token revokes the whole session** (theft detection).
+  consumed refresh token revokes the whole session** (theft detection). A refresh that fails because a
+  store is unreachable answers 503 and leaves the token unspent, so the client retries with it.
+  A token also carries its session id, issue time and expiry, signed by auth, so a used token is
+  recognised for as long as it could have lived without the store remembering it. That part is not a
+  secret and gives no access: only the stored record of the random part does.
+  The stored record is signed with a key only auth holds (derived from `OTP_KEY`) and bound to its token, so
+  a service that can write the shared store cannot make up a session. It can still delete revocation
+  markers there: give each service its own Redis user (ACL) where that matters.
 - One-time codes: 6 digits, HMAC'd with their own key (`OTP_KEY`), 5 minutes, single use (atomic
   take), burned after 5 wrong attempts. Each attempt is counted in the shared limits store before the
   code is compared, so parallel guesses across instances cannot compare more than 5 times per code. Wrong codes also feed a per-address lockout (5 failures in
   24 h lock 30 s, doubling to 5 min). Requests are limited per address (5 / 15 min) and per IP
-  (30 / 15 min). The response never reveals whether an address has an account.
+  (30 / 15 min), and an IP may try 60 codes in 15 min over all addresses. `OTP_TTL` and `OTP_MAX_ATTEMPTS`
+  cannot be set above 15 minutes and 10. The response never reveals whether an address has an account.
 - Logout revokes the session; `/internal/users/{id}/revoke` signs a user out everywhere; role changes
-  revoke existing tokens so the new role applies at once. Revocation markers live in the shared
+  revoke existing tokens so the new role applies at once, and answer 503 when that fails, so the caller
+  retries. A session or user revocation is remembered for at least 8 days and, in auth, longer than
+  `REFRESH_TTL`; an issuer with refresh tokens of its own sets `jwt.Options.SessionTTL`. Revocation markers live in the shared
   `kv.Store`; each revocation is published on `account:events` (`pubsub`), and WebSocket hubs on every
   instance close the affected connections.
 
@@ -122,7 +135,15 @@ read as "not revoked" and signed-out users would be signed in again.
   weft: a network policy or firewall that admits only your monitoring system
   ([OPERATIONS.md](OPERATIONS.md#admin_port-and-the-network)).
 - HTTP servers bound header time (5 s), request time (`HTTP_READ_TIMEOUT`, 60 s), header size (64 KiB),
-  and bodies (1 MiB; 10 MiB under configured upload prefixes).
+  and bodies (1 MiB; 10 MiB under configured upload prefixes; the gateway passes up to 10 MiB on every
+  route and leaves the smaller limit to the service behind it). A client that stops reading its response is
+  disconnected after `HTTP_WRITE_TIMEOUT` (60 s), and `HTTP_MAX_CONNECTIONS` can cap how many are open. On
+  HTTP/2 the write bound covers the connection, not a single stream the client has paused.
+- A route registered under `/internal/` requires a certificate of the internal CA outside dev even when
+  `ServicesOnly` was forgotten. `ServicesOnly` is still what names the callers and refuses the gateway.
+- **Redis and MongoDB use TLS outside dev**: the drivers refuse a plaintext connection unless
+  `REDIS_ALLOW_PLAINTEXT=true` or `MONGO_ALLOW_PLAINTEXT=true` says the network is trusted. A Redis URI that
+  cannot be read is refused, never used as an address, and never quoted in the error.
 
 ## Data at rest
 
@@ -137,7 +158,11 @@ read as "not revoked" and signed-out users would be signed in again.
 
 - Client errors carry a stable code and a request id only (`httpx.WriteSafeError`).
 - Logs redact attributes whose key contains password, secret, token, authorization, cookie, otp or
-  api key, and strip credentials from URIs (`kit/logx` `TestSecretAttributesAreRedacted`).
+  api key, and strip credentials from URIs (`kit/logx` `TestSecretAttributesAreRedacted`). Signed tokens
+  (JWT) and `Bearer` credentials are also redacted anywhere in a message, string or error, and in security
+  events. An opaque token cannot be recognised: do not log one.
+- Traces never carry a query string: `drivers/otlp` hides it from the spans of requests and of service
+  calls. Path segments are recorded, so keep secrets out of paths.
 - Security events go through `httpx.Auditor` as structured log lines (`"msg":"security_event"`),
   optionally shipped to a sink. The log line is always written; shipping is queued and never slows a
   request, and what does not fit is counted (`Auditor.Dropped`). auth writes these `event_type`s, and
@@ -147,8 +172,8 @@ read as "not revoked" and signed-out users would be signed in again.
   |---|---|---|---|
   | `login_success` | a code was accepted | the user | channel |
   | `otp_verify_failed` | a wrong, expired or spent code | | channel |
-  | `otp_rate_limited` | too many code requests for an address or from an address | | channel |
-  | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked` |
+  | `otp_rate_limited` | too many code requests for an address, or too many requests or tries from one client | | channel |
+  | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked`, or `session not revoked` when the store failed (the client got 503) |
   | `logout` | the user signed out | the user | |
   | `user_revoked` | another service signed the user out everywhere | the user | |
   | `role_changed` | another service changed the user's role | the user | the new role |
@@ -190,4 +215,8 @@ Exact origin allowlist (`WS_ORIGINS`), 64 KiB frames, ping/pong deadlines, a bou
 
 `go.sum` pins modules; `tools/versions.env` pins gate tools; Actions are pinned by SHA; images run as
 non-root on distroless with a read-only root filesystem, no capabilities and `no-new-privileges` in
-compose; release images carry build provenance attestations.
+compose; the runtime base image is pinned by digest; images carry an SBOM, and stable release images build
+provenance attestations. The daily upgrade job tests dependencies in a job without write access; the job
+that opens the pull request accepts only the change recorded before those tests ran, and only version and
+checksum lines in it (`scripts/check-upgrade-patch.sh`). Publishing images or a release by hand waits for the
+review of the `release` environment.

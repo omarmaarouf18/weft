@@ -61,10 +61,7 @@ func (u *UserService) GetWallet(w http.ResponseWriter, r *http.Request) {
 
 func (u *UserService) WalletDeposit(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.depositLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.depositLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -128,10 +125,7 @@ func (u *UserService) WalletDeposit(w http.ResponseWriter, r *http.Request) {
 	// somehow defeated, this catches repeated abuse against the same wallet.
 	// Mirrors how auth-service locks on both client IP and email independently.
 	tenantKey := "tenant:" + req.TenantID
-	if limited, remaining := u.depositLimiter.CheckAndRecord(tenantKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many deposit requests for this tenant, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.depositLimiter.Decide(tenantKey), "too many deposit requests for this tenant, locked out for %.0f seconds") {
 		return
 	}
 
@@ -180,10 +174,7 @@ func (u *UserService) WalletDeposit(w http.ResponseWriter, r *http.Request) {
 
 func (u *UserService) GetLedger(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.ledgerIPLimiter.CheckAndRecord("get_ledger_ip:" + ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.ledgerIPLimiter.Decide("get_ledger_ip:"+ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -216,10 +207,7 @@ func (u *UserService) GetLedger(w http.ResponseWriter, r *http.Request) {
 	tenantID = resolvedTenantID
 
 	tenantKey := "ledger_tenant:" + tenantID
-	if limited, remaining := u.ledgerLimiter.CheckAndRecord(tenantKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many ledger requests for this tenant, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.ledgerLimiter.Decide(tenantKey), "too many ledger requests for this tenant, locked out for %.0f seconds") {
 		return
 	}
 
@@ -285,8 +273,7 @@ func (u *UserService) RequestPayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.payoutLimiter != nil {
-		if limited, remaining := u.payoutLimiter.CheckAndRecord(resolvedTenantID); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+		if denied(w, r, u.payoutLimiter.Decide(resolvedTenantID), "too many requests; retry in %.0f seconds") {
 			return
 		}
 	}
@@ -417,8 +404,7 @@ func (u *UserService) GetPayoutRequests(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if u.payoutLimiter != nil {
-		if limited, remaining := u.payoutLimiter.CheckAndRecord(resolvedTenantID); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+		if denied(w, r, u.payoutLimiter.Decide(resolvedTenantID), "too many requests; retry in %.0f seconds") {
 			return
 		}
 	}

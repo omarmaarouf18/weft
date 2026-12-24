@@ -9,7 +9,7 @@ Two transports carry events, and they behave differently:
 | | Bus (durable) | Pub/sub (live) |
 |---|---|---|
 | Capability | `bus.Bus` (`s.Bus`, `s.Publish`, `s.Subscribe`) | `pubsub.PubSub` (`s.PubSub`) |
-| Delivery | at least once, per consumer group, redelivered after a failure | at most once, to whoever is subscribed right now |
+| Delivery | at least once, per consumer group, redelivered after a failure or a crash (not while a handler is still running) | at most once, to whoever is subscribed right now |
 | After a restart | a group continues where it stopped | nothing is replayed |
 | Used for | facts other services must act on | telling every instance to act now (disconnect a socket) |
 
@@ -35,7 +35,8 @@ Two transports carry events, and they behave differently:
 | Producer | `services/auth`, when a one-time-code sign-in creates a user (not on later sign-ins) |
 | Consumers | none inside weft. Your services subscribe with their own consumer group |
 | Payload | a flat JSON object of strings |
-| Delivery | at least once; publishing is best effort: a failure is logged and the sign-in still succeeds |
+| Delivery | at least once, and it can be late: the sign-in succeeds while the bus is unreachable, and the event is kept with the user and published afterwards (tried again after about a minute) |
+| Message key | the user id. A repeated event has a new `bus.Message.ID`, so deduplicate on the key or `user_id` |
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -49,7 +50,8 @@ Example (committed as `services/auth/testdata/users.created.json`):
 {"user_id":"7f9c2d3e-1a4b-4c5d-8e6f-0a1b2c3d4e5f","email":"alice@example.com","phone":""}
 ```
 
-Test: `TestUsersCreatedPayload` in `services/auth`.
+Tests: `TestUsersCreatedPayload`, `TestUsersCreatedSurvivesABusOutage` and `TestUsersCreatedSurvivesACrash` in
+`services/auth`.
 
 ### `notifications.send`
 
@@ -58,7 +60,7 @@ Test: `TestUsersCreatedPayload` in `services/auth`.
 | Producer | any service; the same input as `POST /internal/notifications` |
 | Consumer | `services/notification` (group `notification`): validates, stores in the user's inbox, pushes to the user's sockets |
 | Payload | a JSON object |
-| Delivery | at least once. An invalid payload is dead-lettered at once (`bus.Permanent`); a storage failure is retried up to `MaxDeliveries` (5), then dead-lettered |
+| Delivery | at least once. An invalid payload is dead-lettered at once (`bus.Permanent`); a storage failure is retried up to `MaxDeliveries` (5), then dead-lettered. A redelivered message stays one notification with one id (its live push may repeat). Publishing the event again, or `weft dlq replay`, is a new message |
 
 | Field | Type | Required | Rule |
 |---|---|---|---|
@@ -74,7 +76,8 @@ Example (committed as `services/notification/testdata/notifications.send.json`):
 ```
 
 Tests: `TestNotificationsSendContract` (the fixture and the fixture plus an unknown field are
-delivered) and `TestNotificationsSendInvalidIsDeadLettered` in `services/notification`.
+delivered), `TestNotificationsSendInvalidIsDeadLettered` and `TestRedeliveredMessageIsStoredOnce` in
+`services/notification`.
 
 ## Pub/sub channels
 

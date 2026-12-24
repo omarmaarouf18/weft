@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // resendEndpoint is Resend's send-email API.
@@ -67,18 +68,51 @@ func stripLineBreaks(s string) string {
 // Dispatch emails the code to destination. The address and the code are not
 // logged; the message id Resend returns is.
 func (r *ResendDispatcher) Dispatch(destination, code string) error {
-	dest, code, from := stripLineBreaks(destination), stripLineBreaks(code), stripLineBreaks(r.fromEmail)
+	dest, code := stripLineBreaks(destination), stripLineBreaks(code)
 	if dest == "" {
 		return fmt.Errorf("resend: destination email is required")
 	}
 	if code == "" {
 		return fmt.Errorf("resend: OTP code is required")
 	}
-	body, err := json.Marshal(resendRequest{
-		From: from, To: []string{dest}, Subject: "Your Waddify verification code",
+	return r.send("otp email dispatched", resendRequest{
+		To: []string{dest}, Subject: "Your Waddify verification code",
 		HTML: fmt.Sprintf("<p>Your verification code is: <strong>%s</strong>. It expires in 5 minutes.</p><p>If you did not request this code, you can safely ignore this email — no account changes will be made.</p>", html.EscapeString(code)),
 		Text: fmt.Sprintf("Your verification code is: %s. It expires in 5 minutes. If you did not request this code, you can safely ignore this email — no account changes will be made.", code),
 	})
+}
+
+// NotifyEmailChange warns oldEmail about a change to newEmail, which is shown
+// masked: the reader may no longer be the owner of the mailbox.
+func (r *ResendDispatcher) NotifyEmailChange(oldEmail, newEmail string, stage EmailChangeStage) error {
+	dest := stripLineBreaks(oldEmail)
+	if dest == "" {
+		return fmt.Errorf("resend: destination email is required")
+	}
+	subject := "Your Waddify email address is about to change"
+	text := fmt.Sprintf("Someone signed in to your account asked to change its email address to %s. If this was not you, reset your password now: it signs out every device and stops the change.", maskEmail(newEmail))
+	if stage == EmailChangeDone {
+		subject = "Your Waddify email address was changed"
+		text = fmt.Sprintf("The email address of your account was changed to %s. If this was not you, contact support right away.", maskEmail(newEmail))
+	}
+	return r.send("email change notice dispatched", resendRequest{
+		To: []string{dest}, Subject: subject, HTML: "<p>" + html.EscapeString(text) + "</p>", Text: text,
+	})
+}
+
+// maskEmail keeps the first letter and the domain: a***@example.com.
+func maskEmail(email string) string {
+	local, domain, ok := strings.Cut(stripLineBreaks(email), "@")
+	if !ok || local == "" {
+		return "a new address"
+	}
+	first, _ := utf8.DecodeRuneInString(local)
+	return string(first) + "***@" + domain
+}
+
+func (r *ResendDispatcher) send(logMsg string, m resendRequest) error {
+	m.From = stripLineBreaks(r.fromEmail)
+	body, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("resend email dispatch failed: %w", err)
 	}
@@ -104,6 +138,6 @@ func (r *ResendDispatcher) Dispatch(destination, code string) error {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(raw, &sent)
-	r.log.Info("otp email dispatched", slog.String("id", stripLineBreaks(sent.ID)))
+	r.log.Info(logMsg, slog.String("id", stripLineBreaks(sent.ID)))
 	return nil
 }

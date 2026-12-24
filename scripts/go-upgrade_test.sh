@@ -171,6 +171,46 @@ sed -i "s/^go ${kit_floor_before//./\\.}\$/go $MAJ.$((MIN + 1)).0/" "$REPO_COPY/
 assert_fails "check-versions.sh must reject library module go directive drift" bash "$REPO_COPY/scripts/check-versions.sh"
 echo "OK"
 
+# What apply writes, and what a dependency fix adds, passes the check open-pr
+# runs before it applies the change; anything else does not.
+echo "== test 2b: check-upgrade-patch"
+PATCHES="$TMP/patches"
+mkdir -p "$PATCHES"
+REPO_PATCH="$TMP/repo-patch"
+copy_repo "$REPO_PATCH"
+(cd "$REPO_PATCH" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm base)
+bash "$REPO_PATCH/scripts/go-upgrade.sh" apply "$V_APPLY" >/dev/null
+printf 'example.com/dep v1.2.3 h1:%s=\nexample.com/dep v1.2.3/go.mod h1:%s=\n' "$(printf 'A%.0s' {1..43})" "$(printf 'B%.0s' {1..43})" >>"$REPO_PATCH/kit/go.sum"
+printf '\nrequire example.com/dep v1.2.3\n' >>"$REPO_PATCH/kit/go.mod"
+git -C "$REPO_PATCH" diff >"$PATCHES/good"
+check_patch() { bash "$ROOT/scripts/check-upgrade-patch.sh" "$1"; }
+assert_contains "$(check_patch "$PATCHES/good")" "upgrade patch: OK" "an upgrade passes"
+git -C "$REPO_PATCH" checkout -q .
+refused() { # refused <what> <shell that changes the copy>
+	(cd "$REPO_PATCH" && eval "$2" && git add -A -N && git diff HEAD >"$PATCHES/bad")
+	[ -s "$PATCHES/bad" ] || { echo "FAIL: '$1' changed nothing" >&2; exit 1; }
+	assert_fails "check-upgrade-patch.sh must refuse $1" check_patch "$PATCHES/bad"
+	git -C "$REPO_PATCH" reset -q --hard && git -C "$REPO_PATCH" clean -qfd
+}
+refused "a changed script" 'echo "true" >>scripts/check-versions.sh'
+refused "a new workflow" 'echo "on: push" >.github/workflows/new.yml'
+refused "another line of a workflow" "sed -i 's/^name: CI.*/name: other/;s/contents: read/contents: write/' .github/workflows/ci.yml"
+refused "a go-version line with more on it" "sed -i \"s/go-version: '\$GO_VERSION'/go-version: '\$GO_VERSION' # x/\" .github/workflows/ci.yml"
+refused "shell in versions.env" 'sed -i "s/^GO_VERSION=.*/GO_VERSION=\$(true)/" tools/versions.env'
+refused "another tool version" 'sed -i "s/^GITLEAKS_VERSION=.*/GITLEAKS_VERSION=v0.0.1/" tools/versions.env'
+refused "a replace directive" 'printf "\nreplace example.com/a => example.com/b v1.0.0\n" >>kit/go.mod'
+refused "another base image" 'sed -i "s/^FROM golang:/FROM example.com\/golang:/" Dockerfile'
+refused "a build step" 'echo "RUN true" >>Dockerfile'
+refused "a mode change" 'chmod 755 kit/go.mod'
+refused "a deleted file" 'rm kit/go.sum'
+refused "a renamed file" 'git mv kit/go.sum kit/go2.sum'
+refused "Go source" 'echo "// x" >>kit/redact/redact.go'
+: >"$PATCHES/empty"
+assert_fails "check-upgrade-patch.sh must refuse an empty patch" check_patch "$PATCHES/empty"
+head -n 12 "$PATCHES/good" | head -c 400 >"$PATCHES/cut"
+assert_fails "check-upgrade-patch.sh must refuse a patch that is cut short" check_patch "$PATCHES/cut"
+echo "OK"
+
 echo "== test 3: bench-compare (pass, noise p>=0.05, 8% ok, 15% fail, custom threshold, package named)"
 HAVE_BENCHSTAT=1
 if out="$(bash "$ROOT/scripts/install-tools.sh" benchstat 2>/dev/null)"; then

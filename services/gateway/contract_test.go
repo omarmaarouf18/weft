@@ -200,9 +200,13 @@ func TestGatewayGuarantees(t *testing.T) {
 			t.Errorf("an untrusted peer's X-Forwarded-For must be replaced by the peer address; upstream saw %q", got)
 		}
 		trusted := newRig(t, map[string]string{"TRUSTED_PROXIES": "127.0.0.1"}, orders, nil)
-		send(t, "GET", trusted.url+"/orders/1", "X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+		send(t, "GET", trusted.url+"/orders/1", "X-Forwarded-For", "6.6.6.6, 203.0.113.7")
 		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "203.0.113.7" {
-			t.Errorf("a trusted proxy's first entry must be used alone; upstream saw %q", got)
+			t.Errorf("the entry the trusted proxy added must be used alone; upstream saw %q", got)
+		}
+		send(t, "GET", trusted.url+"/orders/1", "X-Forwarded-For", "6.6.6.6, 203.0.113.7, 127.0.0.1")
+		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "203.0.113.7" {
+			t.Errorf("trusted addresses are skipped from the right; upstream saw %q", got)
 		}
 		// A CIDR range trusts every proxy address inside it (#144).
 		ranged := newRig(t, map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8, 127.0.0.0/8"}, orders, nil)
@@ -212,7 +216,7 @@ func TestGatewayGuarantees(t *testing.T) {
 		}
 		send(t, "GET", trusted.url+"/orders/1", "X-Forwarded-For", "not-an-ip")
 		if got := trusted.last().hdr.Get("X-Forwarded-For"); got != "127.0.0.1" {
-			t.Errorf("an invalid first entry falls back to the peer; upstream saw %q", got)
+			t.Errorf("an invalid entry falls back to the peer; upstream saw %q", got)
 		}
 		// Other client-address headers cannot carry a forged address either.
 		send(t, "GET", untrusted.url+"/orders/1", "X-Real-IP", "6.6.6.6", "Forwarded", "for=6.6.6.6")

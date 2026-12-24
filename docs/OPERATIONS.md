@@ -50,8 +50,10 @@ gRPC and protobuf (about 11.6 MiB of binary) are linked only into a service that
 
 - Liveness: `GET /healthz` (or `/app -healthcheck` inside the container).
 - Readiness: `GET /readyz` runs every driver's check (connection ping) with a 2 s bound each. During shutdown it fails
-  first, then `DRAIN_DELAY` (5 s) passes, then listeners stop and in-flight requests finish within
-  `SHUTDOWN_TIMEOUT` (20 s).
+  first, then `DRAIN_DELAY` (5 s) passes, then listeners stop and in-flight requests finish, then
+  bus consumers stop and running bus handlers finish, all within `SHUTDOWN_TIMEOUT` (20 s, drain delay
+  included). A handler still running at that point is cancelled and its message redelivered to another
+  instance. Give the container a few seconds more than `SHUTDOWN_TIMEOUT` before it is killed.
 
 ## Metrics (Prometheus text format)
 
@@ -77,13 +79,21 @@ group the service subscribes to:
 
 - `bus_consumer_pending`: messages delivered to the group and not yet acknowledged (in a handler,
   waiting for a retry, or left by a stopped instance until another claims them). It should stay
-  near the handler concurrency; steady growth means handlers fail or hang.
+  within a few times the handler concurrency; steady growth means handlers fail or hang.
 - `bus_consumer_lag`: messages in the stream not yet delivered to the group. Alert when it keeps
   growing, and well before it nears the stream cap (see below). `-1` means Redis cannot count it:
   the server is older than Redis 7, or entries the group had not read were trimmed or deleted,
   which on Redis 7 means the group lost messages. Alert on `-1` there.
 - `bus_stream_length`: entries in `bus:<topic>`, at most about the cap.
 - `bus_dead_letters`: entries in `bus:<topic>:dlq`. Any increase needs a look (below).
+
+### Consumers
+
+Every running instance is one consumer in its Redis consumer group, named `<host>-<pid>-<random>`. It
+removes itself when it stops; the consumers of crashed instances are removed by running ones after
+an hour, so `XINFO CONSUMERS bus:<topic> <group>` lists about as many as there are instances. A consumer
+that still has pending messages is never removed: another instance claims those first. If the Redis
+user is limited by ACL, allow `XINFO CONSUMERS` and `XGROUP DELCONSUMER`.
 
 ### Bus retention
 
@@ -137,9 +147,11 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
   revocation lists, so a leaked certificate is trusted until it expires
 - [ ] auth: `JWT_SIGNING_KEYS` (`weft keys`) and `OTP_KEY` (`weft secret`), mounted as files
   (`*_FILE`); every other service: `JWT_JWKS_URL` (https) or `JWT_PUBLIC_KEYS`
-- [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`)
+- [ ] Internal routes allow only the services that need them (`s.ServicesOnly("billing")`; for auth and
+      notification, `INTERNAL_CALLERS`)
 - [ ] Every datastore and broker behind a driver uses authentication and is reachable only from the
-  internal network; drivers the service cannot run without are marked `Required()`
+  internal network; Redis and MongoDB over TLS (`rediss://`, `tls=true`), or `REDIS_ALLOW_PLAINTEXT=true` /
+  `MONGO_ALLOW_PLAINTEXT=true` as a decision about a network you trust; drivers the service cannot run without are marked `Required()`
 - [ ] The key-value store behind revocation (Redis) has persistence on (AOF), `maxmemory-policy
   noeviction`, and only a caught-up replica is promoted. If it is emptied anyway, everyone is signed
   out and the log shows "revocation store has no generation marker"
@@ -149,6 +161,7 @@ JSON on stdout in production (text in dev), one line per event, tagged with `ser
 - [ ] The gateway's rate limit is per client address only: if users share addresses, raise
   `RATE_LIMIT_PER_MIN`, and put per-route or per-user limits at the edge or in the service
   ([gateway.md, G8](gateway.md))
+- [ ] `HTTP_MAX_CONNECTIONS` on the gateway fits its memory and file limits, or the edge proxy caps connections
 - [ ] Redis is monitored for evictions and the persistence and eviction settings are checked
   ([below](#checking-the-revocation-store))
 - [ ] auth: `EMAIL_PROVIDER=resend` (+ key, from) and/or `SMS_PROVIDER=webhook` (+ https URL)
@@ -188,7 +201,7 @@ at a time (named below).
 |---|---|
 | Token signing (`JWT_SIGNING_KEYS`) | 1. Generate a key (`weft keys`). Add it **second** in auth's `JWT_SIGNING_KEYS` (the old key still signs) and add its public key to every `JWT_PUBLIC_KEYS`; JWKS verifiers need nothing. 2. Move the new key **first** in auth. 3. After the longest access-token lifetime (`ACCESS_TTL`, 15 minutes by default) has passed since step 2, remove the old key from `JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS`. |
 | File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Starting from a keyring `k1:<hex>`: 1. Add `k2:<hex>` **second** (k1 still encrypts). 2. Move k2 **first**. 3. Call `Reencrypt` for every stored object (storage has no listing: go through the keys your application recorded). 4. Remove k1. Moving from one key without an id to a keyring cannot be rolled: every keyring writes a format that an instance on the bare key cannot read, so switch all instances at once (stop them, or run one) with `k2:<hex>,<old hex>`, then continue at step 3. |
-| One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Signed-in users and tokens are not affected. |
+| One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Access tokens stay valid, but refresh tokens issued before the switch are refused (the key also signs refresh tokens and their stored records), so everyone signs in again when their access token expires. |
 | Service certificates | Services read their certificate files at start, so a change takes a restart. Renewing under the same CA: issue new certificates and roll out; old and new mix freely. Changing the CA: 1. put both CAs in every `TLS_CA_PATH`; 2. issue certificates from the new CA and roll out; 3. once no certificate of the old CA is in use, remove it from `TLS_CA_PATH`. |
 
 What the tests showed about each:
@@ -197,7 +210,9 @@ What the tests showed about each:
   yet rolled, and any verifier whose `JWT_PUBLIC_KEYS` lacks the new key, refuse every token the rolled
   instance signs. Removing the old key before the access-token lifetime refuses tokens that are still
   valid. A JWKS verifier caches the key set for 10 minutes, so it accepts a removed key for up to 10
-  minutes after auth stops publishing it: after a key leak, restart the JWKS verifiers as well.
+  minutes after auth stops publishing it (longer while auth is unreachable or takes more than 250 ms to
+  answer: cached keys stay in use until a refresh succeeds): after a key leak, restart the JWKS
+  verifiers as well.
   `kit/auth/jwt` `TestRunbookTokenSigningKeys`.
 - **File encryption.** Putting the new key first in one step leaves instances still on the old keyring
   unable to read the files the rolled ones write. Removing the old key before every object is

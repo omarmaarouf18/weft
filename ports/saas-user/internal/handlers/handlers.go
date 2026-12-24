@@ -625,6 +625,31 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	httpx.WriteJSON(w, status, data)
 }
 
+// denied answers a request a limiter did not allow and reports whether it
+// answered. A limited caller gets 429 with limitedMsg, whose one verb takes
+// the seconds to wait. A limiter that cannot reach its store denies too, with
+// 503 and Retry-After: the caller did nothing wrong.
+func denied(w http.ResponseWriter, r *http.Request, d ratelimit.Decision, limitedMsg string) bool {
+	if d.Outcome == ratelimit.Limited {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf(limitedMsg, d.Wait.Seconds())})
+		return true
+	}
+	return httpx.WriteDecision(w, r, d)
+}
+
+// geoDenied is denied for the routes that use the geo service, whose 429
+// carries a code the client knows.
+func geoDenied(w http.ResponseWriter, r *http.Request, d ratelimit.Decision) bool {
+	if d.Outcome == ratelimit.Limited {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", math.Ceil(d.Wait.Seconds())),
+			"code":  errCodeGeoRateLimitedClient,
+		})
+		return true
+	}
+	return httpx.WriteDecision(w, r, d)
+}
+
 func generateID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {

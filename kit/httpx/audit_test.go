@@ -141,3 +141,23 @@ func TestAuditWithoutSinkHasNoQueue(t *testing.T) {
 	}
 	b.Close(context.Background())
 }
+
+// The audit trail is kept for long and shipped off the host: a token passed
+// as the actor or in the detail must reach neither the line nor the sink.
+func TestAuditRedactsTokens(t *testing.T) {
+	const jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1MSJ9.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+	var out bytes.Buffer
+	var shipped SecurityEvent
+	a := NewAuditor("auth", WithAuditOutput(&out), WithSink(SinkFunc(func(_ context.Context, ev SecurityEvent) error {
+		shipped = ev
+		return nil
+	})))
+	a.Emit(context.Background(), "refused", jwt, "tenant-1", "Bearer "+jwt, "203.0.113.7")
+	a.Close(context.Background())
+	if strings.Contains(out.String(), "c2lnbmF0") || !strings.Contains(out.String(), "tenant-1") {
+		t.Fatalf("line = %s", out.String())
+	}
+	if shipped.ActorID != "[REDACTED]" || shipped.Detail != "Bearer [REDACTED]" || shipped.ClientIP != "203.0.113.7" {
+		t.Fatalf("shipped %+v", shipped)
+	}
+}

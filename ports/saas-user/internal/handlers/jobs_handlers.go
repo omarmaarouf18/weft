@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -170,10 +172,7 @@ func v2InitialStatusHistory(status models.JobStatus, at time.Time) []models.JobS
 
 func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.trackLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.trackLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -496,10 +495,21 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 			offeredIDs = []string{candidate.EmployeeID}
 		}
 
+		// The bounds are the ones of the direct path and of propose-price. The
+		// courier is not known yet, but the fare depends on the trip only, so
+		// it can be checked here, before a courier is offered the job. Only
+		// transport jobs negotiate; elsewhere the field is ignored.
 		var proposedPrice *float64
 		var proposedBy string
-		if req.ProposedPrice != nil {
+		if req.ProposedPrice != nil && svc.Category == "transport" {
 			pp := roundMoney(*req.ProposedPrice)
+			if !models.ValidPriceProposal(u.priceTrip(ctx, svc, req.Location, *req.Destination).Price, pp) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error":   "invalid_proposed_price",
+					"message": "proposed_price must be between 50% and 150% of the suggested price",
+				})
+				return
+			}
 			proposedPrice = &pp
 			proposedBy = "customer"
 		}
@@ -850,8 +860,7 @@ func (u *UserService) CompleteJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if u.completeJobLimiter != nil {
-			if limited, remaining := u.completeJobLimiter.CheckAndRecord(resolvedRequester); limited {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+			if denied(w, r, u.completeJobLimiter.Decide(resolvedRequester), "too many requests; retry in %.0f seconds") {
 				return
 			}
 		}
@@ -1384,10 +1393,7 @@ func (u *UserService) GetOwnerJobs(w http.ResponseWriter, r *http.Request) {
 
 	// Identity-based rate limiting (60 req/min)
 	rateKey := "jobs_owner:" + resolvedOwnerID
-	if limited, remaining := u.ownerJobsLimiter.CheckAndRecord(rateKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.ownerJobsLimiter.Decide(rateKey), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -1485,10 +1491,7 @@ func (u *UserService) GetCustomerJobs(w http.ResponseWriter, r *http.Request) {
 
 	// Identity-based rate limiting (60 req/min)
 	rateKey := "jobs_customer:" + resolvedCustomerID
-	if limited, remaining := u.customerJobsLimiter.CheckAndRecord(rateKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.customerJobsLimiter.Decide(rateKey), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -1989,10 +1992,7 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 
 	clientIP := u.clientIP(r)
 	if u.availableEmployeesLimiter != nil {
-		if limited, remaining := u.availableEmployeesLimiter.CheckAndRecord(clientIP); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many requests. Please try again in %.0f seconds.", remaining.Seconds()),
-			})
+		if denied(w, r, u.availableEmployeesLimiter.Decide(clientIP), "too many requests. Please try again in %.0f seconds.") {
 			return
 		}
 	}
@@ -2000,6 +2000,9 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 	isInternal := u.isInternal(r)
 
 	var targetTenantID string
+	// A customer may name any tenant, so a customer only learns roughly where
+	// couriers are, never which courier.
+	coarse := false
 
 	if isInternal {
 		targetTenantID = r.URL.Query().Get("tenant_id")
@@ -2077,6 +2080,7 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			targetTenantID = clientTenantID
+			coarse = true
 
 		default:
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "access denied: invalid role"})
@@ -2093,12 +2097,34 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 	if locations == nil {
 		locations = []models.EmployeeLocation{}
 	}
+	if coarse {
+		locations = coarseLocations(locations)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"count":     len(locations),
 		"tenant_id": targetTenantID,
 		"employees": locations,
 	})
+}
+
+// coarseLocations is what a customer sees of a tenant's available couriers:
+// the same list shape without courier and job ids, positions rounded to 0.01
+// degree (about 1 km) and times to the minute. The result is ordered by
+// position, so the order does not tell couriers apart between two calls.
+func coarseLocations(in []models.EmployeeLocation) []models.EmployeeLocation {
+	round := func(deg float64) float64 { return math.Round(deg*100) / 100 }
+	out := make([]models.EmployeeLocation, len(in))
+	for i, l := range in {
+		out[i] = models.EmployeeLocation{
+			TenantID: l.TenantID, Latitude: round(l.Latitude), Longitude: round(l.Longitude),
+			UpdatedAt: l.UpdatedAt.Truncate(time.Minute),
+		}
+	}
+	slices.SortFunc(out, func(a, b models.EmployeeLocation) int {
+		return cmp.Or(cmp.Compare(a.Latitude, b.Latitude), cmp.Compare(a.Longitude, b.Longitude), a.UpdatedAt.Compare(b.UpdatedAt))
+	})
+	return out
 }
 
 type jobOfferActionRequest struct {
@@ -3258,10 +3284,7 @@ func (u *UserService) executeJobCancellation(ctx context.Context, job *models.Jo
 
 func (u *UserService) CancelJob(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.cancelJobLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.cancelJobLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -3620,10 +3643,7 @@ func (u *UserService) notifyOwnerCancellationExpired(job *models.Job, departedID
 
 func (u *UserService) RequestCancellation(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.requestCancellationLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.requestCancellationLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -3809,10 +3829,7 @@ func (u *UserService) RequestCancellation(w http.ResponseWriter, r *http.Request
 
 func (u *UserService) RespondCancellation(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.respondCancellationLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.respondCancellationLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -4032,10 +4049,7 @@ type proposePriceRequest struct {
 
 func (u *UserService) ProposePrice(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.proposePriceLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.proposePriceLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -4206,10 +4220,7 @@ type respondPriceRequest struct {
 
 func (u *UserService) RespondPrice(w http.ResponseWriter, r *http.Request) {
 	ip := u.clientIP(r)
-	if limited, remaining := u.respondPriceLimiter.CheckAndRecord(ip); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.respondPriceLimiter.Decide(ip), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -4341,6 +4352,15 @@ func (u *UserService) RespondPrice(w http.ResponseWriter, r *http.Request) {
 			activePrice = *job.ProposedPrice
 		}
 		activePrice = roundMoney(activePrice)
+		// Jobs stored before bookings checked the proposal can carry any
+		// amount; none of them may be agreed.
+		if !models.ValidAmount(activePrice) || (job.ProposedPrice != nil && activePrice == 0) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error":   "invalid_proposed_price",
+				"message": "the proposed price is not a valid amount; decline it",
+			})
+			return
+		}
 
 		// Lock escrow for non-COD negotiable transport jobs
 		if job.PaymentMethod != "cod" {

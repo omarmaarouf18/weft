@@ -156,6 +156,13 @@ func TestRealBusConformance(t *testing.T) {
 	})
 }
 
+func TestRealBusDrainConformance(t *testing.T) {
+	bustest.RunDrain(t, func(t *testing.T) (bus.Bus, bus.Bus) {
+		realRedis(t)
+		return weftredis.NewBus(realClient(t, nil), weftredis.BusOptions{}), weftredis.NewBus(realClient(t, nil), weftredis.BusOptions{})
+	})
+}
+
 func TestRealKVConformance(t *testing.T) {
 	kvtest.Run(t, func(t *testing.T) kvtest.Harness {
 		rdb := realRedis(t)

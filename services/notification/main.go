@@ -13,14 +13,18 @@
 // Environment (in addition to the kit's):
 //
 //	JWT_PUBLIC_KEYS or JWT_JWKS_URL   to verify user tokens (see jwt.VerifierKeysFromEnv)
-//	WS_ORIGINS      browser origins allowed to open the WebSocket
+//	WS_ORIGINS                        browser origins allowed to open the WebSocket
+//	INTERNAL_CALLERS                  certificate names allowed on /internal/notifications (default: no other service)
 package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +75,8 @@ type Notifier struct {
 	st  Store
 	hub *ws.Hub
 	svc *service.Service
+	// callers names the services allowed on /internal/notifications.
+	callers []string
 }
 
 // setup wires the service. The inbox lives in db (nil: in memory, dev only).
@@ -80,18 +86,24 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		return err
 	}
 	n.routes(s, jwtm)
-	return bus.SubscribeJSON(s.Context(), s.Bus, "notifications.send", s.Name,
-		func(ctx context.Context, r Request, _ bus.Message) error {
+	return n.consume()
+}
+
+// consume delivers what other services publish on "notifications.send".
+func (n *Notifier) consume(opts ...bus.SubscribeOption) error {
+	return bus.SubscribeJSON(n.svc.Context(), n.svc.Bus, "notifications.send", n.svc.Name,
+		func(ctx context.Context, r Request, m bus.Message) error {
 			if err := r.validate(); err != nil {
 				return bus.Permanent(err)
 			}
-			_, err := n.deliver(ctx, r)
+			_, err := n.deliver(ctx, messageID(m), r)
 			return err
-		})
+		}, opts...)
 }
 
 func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, error) {
 	origins := s.Env.List("WS_ORIGINS")
+	callers := internalCallers(s)
 	if err := s.Env.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -109,7 +121,7 @@ func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, e
 	}
 	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins, Logger: s.Log})
 	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
-	return &Notifier{st: st, hub: hub, svc: s}, jwtm, nil
+	return &Notifier{st: st, hub: hub, svc: s, callers: callers}, jwtm, nil
 }
 
 func (n *Notifier) routes(s *service.Service, jwtm *jwt.Manager) {
@@ -119,15 +131,27 @@ func (n *Notifier) routes(s *service.Service, jwtm *jwt.Manager) {
 	s.Handle("POST /notifications/{id}/read", user(http.HandlerFunc(n.markRead)))
 	s.Handle("POST /notifications/read-all", user(http.HandlerFunc(n.markAll)))
 	s.Handle("GET /notifications/ws", wsUser(http.HandlerFunc(n.socket)))
-	s.Handle("POST /internal/notifications", s.ServicesOnly()(http.HandlerFunc(n.internalSend)))
+	s.Handle("POST /internal/notifications", s.ServicesOnly(n.callers...)(http.HandlerFunc(n.internalSend)))
 }
 
-// deliver stores the notification and pushes it to the user's connections.
-func (n *Notifier) deliver(ctx context.Context, r Request) (*Notification, error) {
-	id, err := jwt.NewUUID()
-	if err != nil {
-		return nil, err
-	}
+// messageID is the notification id for a bus message: the same for every
+// delivery of it, so a redelivery finds the notification it already stored.
+// The payload is part of it because a broker that lost its data may hand out
+// a message id again.
+func messageID(m bus.Message) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\n%s\n", m.Topic, m.ID)
+	_, _ = h.Write(m.Data)
+	u := h.Sum(nil)[:16]
+	u[6] = (u[6] & 0x0f) | 0x80 // UUID version 8: derived by our own rule
+	u[8] = (u[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:])
+}
+
+// deliver stores the notification under id and pushes it to the user's
+// connections. Delivering an id again stores nothing new; it is pushed again,
+// because the first attempt may have failed before its push.
+func (n *Notifier) deliver(ctx context.Context, id string, r Request) (*Notification, error) {
 	item := &Notification{ID: id, UserID: r.UserID, Title: r.Title, Body: r.Body, Data: r.Data, CreatedAt: time.Now().UTC()}
 	if err := n.st.Insert(ctx, item); err != nil {
 		return nil, err
@@ -150,7 +174,12 @@ func (n *Notifier) internalSend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	item, err := n.deliver(r.Context(), in)
+	id, err := jwt.NewUUID()
+	if err != nil {
+		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
+		return
+	}
+	item, err := n.deliver(r.Context(), id, in)
 	if err != nil {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
 		return
@@ -205,4 +234,21 @@ func (n *Notifier) socket(w http.ResponseWriter, r *http.Request) {
 	c := auth.ClaimsFrom(r.Context())
 	// Inbound messages are ignored: the socket is push-only.
 	_ = n.hub.Serve(w, r, ws.Identity{UserID: c.UserID, TenantID: c.TenantID, SID: c.SID}, nil)
+}
+
+// internalCallers names the services INTERNAL_CALLERS allows on /internal/notifications.
+// Unset, it is this service's own name, so no other service gets in:
+// an empty list would mean any service of the internal CA.
+func internalCallers(s *service.Service) []string {
+	names := s.Env.List("INTERNAL_CALLERS")
+	if len(names) == 0 {
+		if !s.Config.Dev {
+			s.Log.Warn("INTERNAL_CALLERS unset: /internal/notifications refuses every other service")
+		}
+		return []string{s.Name}
+	}
+	if slices.Contains(names, s.Config.GatewayIdentity) {
+		s.Env.Check(errors.New("config: INTERNAL_CALLERS must not name the gateway, which carries public traffic"))
+	}
+	return names
 }

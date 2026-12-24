@@ -38,17 +38,29 @@ type BusOptions struct {
 
 // Bus is a bus.Bus on Redis Streams consumer groups: durable, shared by
 // every instance, with redelivery of failed and abandoned messages and a
-// dead-letter stream per topic.
+// dead-letter stream per topic. While a message waits for a handler or is in
+// one, the bus renews its claim every third of ClaimIdle, so no instance takes
+// it over; that stops when the process dies, or when a handler outlives its
+// HandlerTimeout.
+//
+// Every instance is a consumer of the group under a name of its own. It
+// removes that consumer when it stops, unless messages are still pending on
+// it; running instances remove what crashed ones left, an hour later.
 type Bus struct {
 	rdb      *goredis.Client
+	readers  *goredis.Client // for blocking reads, or nil (see reader)
 	prefix   string
 	maxLen   int64
 	log      *slog.Logger
 	consumer string
+	// Consumers of the group with nothing pending and no sign of life for
+	// staleAfter are removed, looked for at the start and every sweepEvery.
+	staleAfter, sweepEvery time.Duration
 
 	mu     sync.Mutex
 	closed bool
-	cancel []context.CancelFunc
+	stop   []context.CancelFunc // end consumption
+	abort  []context.CancelFunc // cancel running handlers
 	subs   map[subKey]bool
 	// noLag is set once the server is known to predate Redis 7, which
 	// reports no lag (go-redis then reads it as 0).
@@ -69,7 +81,7 @@ func NewBus(rdb *goredis.Client, o BusOptions) *Bus {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Bus{rdb: rdb, prefix: o.Prefix, maxLen: o.MaxLen, log: o.Logger, consumer: consumerName()}
+	return &Bus{rdb: rdb, prefix: o.Prefix, maxLen: o.MaxLen, log: o.Logger, consumer: consumerName(), staleAfter: time.Hour, sweepEvery: time.Hour}
 }
 
 func consumerName() string {
@@ -129,32 +141,58 @@ func (b *Bus) Subscribe(ctx context.Context, topic, group string, h bus.Handler,
 		b.mu.Unlock()
 		return errors.New("bus: closed")
 	}
-	cctx, cancel := context.WithCancel(ctx)
-	b.cancel = append(b.cancel, cancel)
+	cctx, stop := context.WithCancel(ctx)
+	hctx, abort := context.WithCancel(context.WithoutCancel(ctx))
+	b.stop, b.abort = append(b.stop, stop), append(b.abort, abort)
 	if b.subs == nil {
 		b.subs = map[subKey]bool{}
 	}
 	b.subs[subKey{topic, group}] = true
+	b.wg.Add(1)
 	b.mu.Unlock()
 
-	sub := &redisSub{b: b, topic: topic, group: group, h: h, o: so, sem: make(chan struct{}, so.Concurrency)}
-	b.wg.Add(2)
-	go func() { defer b.wg.Done(); sub.readLoop(cctx) }()
-	go func() { defer b.wg.Done(); sub.claimLoop(cctx) }()
+	sub := &redisSub{b: b, topic: topic, group: group, h: h, o: so, hctx: hctx, sem: make(chan struct{}, so.Concurrency), held: map[*lease]struct{}{}}
+	go func() { defer b.wg.Done(); sub.run(cctx) }()
 	return nil
 }
 
+var _ bus.Drainer = (*Bus)(nil)
+
+// abortGrace is how long Drain waits for handlers to return after it
+// cancelled them, and for a blocked read to end.
+const abortGrace = 3 * time.Second
+
 // Close implements bus.Bus.
-func (b *Bus) Close() error {
+func (b *Bus) Close() error { return b.Drain(context.Background()) }
+
+// Drain implements bus.Drainer.
+func (b *Bus) Drain(ctx context.Context) error {
 	b.mu.Lock()
 	b.closed = true
-	for _, c := range b.cancel {
-		c()
+	for _, stop := range b.stop {
+		stop()
 	}
-	b.cancel = nil
+	abort := b.abort
 	b.mu.Unlock()
-	b.wg.Wait()
-	return nil
+
+	done := make(chan struct{})
+	go func() { b.wg.Wait(); close(done) }()
+	var err error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		err = fmt.Errorf("bus: drain cut short: %w", ctx.Err())
+	}
+	for _, cancel := range abort {
+		cancel()
+	}
+	if err != nil {
+		select {
+		case <-done:
+		case <-time.After(abortGrace):
+		}
+	}
+	return err
 }
 
 // DeadLetters implements bus.Bus.
@@ -324,15 +362,178 @@ type redisSub struct {
 	group string
 	h     bus.Handler
 	o     bus.SubscribeConfig
+	hctx  context.Context // parent of every handler's context; outlives consumption
 	sem   chan struct{}
-	wg    sync.WaitGroup
+	wg    sync.WaitGroup // running handlers
+
+	mu   sync.Mutex
+	held map[*lease]struct{}
+}
+
+// lease is this instance's claim to one message, from the moment it is
+// fetched until its handler is done. It expires, so that handlers which
+// ignore their context and hang do not keep messages from other instances.
+type lease struct {
+	id      string
+	renewed time.Time // when Redis last reset the message's idle time
+	expires time.Time // no renewal after this
+}
+
+// queueTimeouts bounds, in HandlerTimeouts, how long a fetched message may
+// wait for a handler. readLoop and claimLoop each queue at most Concurrency
+// messages, so the last one starts within two unless handlers hang.
+const queueTimeouts = 3
+
+// run consumes until ctx ends, then waits for the running handlers.
+func (s *redisSub) run(ctx context.Context) {
+	stopRenewing := make(chan struct{})
+	var renewing, loops sync.WaitGroup
+	renewing.Add(1)
+	go func() { defer renewing.Done(); s.renewLoop(stopRenewing) }()
+	loops.Add(2)
+	go func() { defer loops.Done(); s.readLoop(ctx) }()
+	go func() { defer loops.Done(); s.claimLoop(ctx) }()
+	loops.Wait()
+	s.wg.Wait()
+	close(stopRenewing)
+	renewing.Wait()
+	s.removeConsumers(s.b.consumer)
+}
+
+// removeConsumersScript deletes the consumer named ARGV[2] and every consumer
+// idle for longer than ARGV[3] ms from group ARGV[1], but never one with
+// pending messages: XGROUP DELCONSUMER would drop those, and nobody would
+// receive them again. It is a script so that no message can become pending
+// between the check and the deletion. A live consumer that is deleted by
+// mistake loses nothing: Redis creates it again on its next read.
+var removeConsumersScript = goredis.NewScript(`
+local removed = 0
+for _, c in ipairs(redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[1])) do
+  local f = {}
+  for i = 1, #c, 2 do f[c[i]] = c[i + 1] end
+  if f['pending'] == 0 and (f['name'] == ARGV[2] or f['idle'] > tonumber(ARGV[3])) then
+    redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], f['name'])
+    removed = removed + 1
+  end
+end
+return removed
+`)
+
+// removeConsumers removes stale consumers of the group, and the one named
+// self if that is not empty. Leftover consumers cost memory but do no harm,
+// so a failure is only logged.
+func (s *redisSub) removeConsumers(self string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.hctx), 2*time.Second)
+	defer cancel()
+	err := removeConsumersScript.Run(ctx, s.b.rdb, []string{s.b.stream(s.topic)}, s.group, self, s.b.staleAfter.Milliseconds()).Err()
+	if err != nil && !isNoKey(err) && !strings.Contains(err.Error(), "NOGROUP") {
+		s.b.log.Warn("bus: removing old consumers failed", slog.String("topic", s.topic), slog.String("group", s.group), slog.String("error", err.Error()))
+	}
+}
+
+// hold records that this instance has the messages, so renewLoop keeps them.
+func (s *redisSub) hold(msgs []goredis.XMessage) []*lease {
+	now := time.Now()
+	out := make([]*lease, len(msgs))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, e := range msgs {
+		out[i] = &lease{id: e.ID, renewed: now, expires: now.Add(queueTimeouts * s.o.HandlerTimeout)}
+		s.held[out[i]] = struct{}{}
+	}
+	return out
+}
+
+// start marks l as in a handler. It reports false when the claim was not
+// renewed in time while the message was queued: another instance may be
+// handling it by now, and if none is, it is redelivered.
+func (s *redisSub) start(l *lease) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l.expires = now.Add(s.o.HandlerTimeout)
+	return now.Sub(l.renewed) < s.o.ClaimIdle
+}
+
+func (s *redisSub) release(l *lease) {
+	s.mu.Lock()
+	delete(s.held, l)
+	s.mu.Unlock()
+}
+
+// renewHeld reports whether this instance already has message id queued or in
+// a handler, and if so counts the claim that returned it as a renewal.
+func (s *redisSub) renewHeld(id string) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for l := range s.held {
+		if l.id == id && now.Before(l.expires) {
+			l.renewed = now
+			return true
+		}
+	}
+	return false
+}
+
+// renewLoop resets the idle time of the held messages in Redis, well before
+// it reaches ClaimIdle, so that no claimLoop takes a message whose handler is
+// still busy. It sends nothing while no message is held for that long.
+func (s *redisSub) renewLoop(stop <-chan struct{}) {
+	t := time.NewTicker(max(s.o.ClaimIdle/3, 10*time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			s.renew()
+		}
+	}
+}
+
+func (s *redisSub) renew() {
+	now := time.Now()
+	var due []*lease
+	var ids []string
+	s.mu.Lock()
+	for l := range s.held {
+		// Past ClaimIdle without a renewal (Redis was unreachable) another
+		// instance may have the message: claiming it back would take it from
+		// a running handler. If it is still ours, claimLoop finds it.
+		if now.Before(l.expires) && now.Sub(l.renewed) < s.o.ClaimIdle {
+			due = append(due, l)
+			ids = append(ids, l.id)
+		}
+	}
+	s.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.hctx), 5*time.Second)
+	defer cancel()
+	// JUSTID leaves the delivery count alone.
+	err := s.b.rdb.XClaimJustID(ctx, &goredis.XClaimArgs{
+		Stream: s.b.stream(s.topic), Group: s.group, Consumer: s.b.consumer, Messages: ids,
+	}).Err()
+	if err != nil {
+		s.b.log.Warn("bus: renewing claims failed, messages may be handled twice", slog.String("topic", s.topic), slog.String("group", s.group),
+			slog.Int("messages", len(ids)), slog.String("error", err.Error()))
+		return
+	}
+	s.mu.Lock()
+	for _, l := range due {
+		l.renewed = now
+	}
+	s.mu.Unlock()
 }
 
 func (s *redisSub) readLoop(ctx context.Context) {
-	defer s.wg.Wait()
 	stream := s.b.stream(s.topic)
+	rdb, done := s.b.reader()
+	defer done()
 	for ctx.Err() == nil {
-		res, err := s.b.rdb.XReadGroup(ctx, &goredis.XReadGroupArgs{
+		res, err := rdb.XReadGroup(ctx, &goredis.XReadGroupArgs{
 			Group:    s.group,
 			Consumer: s.b.consumer,
 			Streams:  []string{stream, ">"},
@@ -353,15 +554,17 @@ func (s *redisSub) readLoop(ctx context.Context) {
 			continue
 		}
 		for _, st := range res {
-			for _, e := range st.Messages {
-				s.dispatch(ctx, e, 1)
+			for i, l := range s.hold(st.Messages) {
+				s.dispatch(ctx, st.Messages[i], l, 1)
 			}
 		}
 	}
 }
 
 // claimLoop takes over messages that stayed pending longer than claimIdle:
-// failed attempts (left unacknowledged) and messages of crashed instances.
+// failed attempts (left unacknowledged) and messages of crashed instances. It
+// takes no more at a time than it has handlers for, so the rest stay free for
+// the other instances.
 func (s *redisSub) claimLoop(ctx context.Context) {
 	tick := s.o.ClaimIdle / 2
 	if tick < 50*time.Millisecond {
@@ -370,7 +573,12 @@ func (s *redisSub) claimLoop(ctx context.Context) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	stream := s.b.stream(s.topic)
+	var swept time.Time
 	for {
+		if time.Since(swept) >= s.b.sweepEvery {
+			s.removeConsumers("")
+			swept = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -380,7 +588,7 @@ func (s *redisSub) claimLoop(ctx context.Context) {
 		for ctx.Err() == nil {
 			msgs, next, err := s.b.rdb.XAutoClaim(ctx, &goredis.XAutoClaimArgs{
 				Stream: stream, Group: s.group, Consumer: s.b.consumer,
-				MinIdle: s.o.ClaimIdle, Start: start, Count: 50,
+				MinIdle: s.o.ClaimIdle, Start: start, Count: int64(s.o.Concurrency),
 			}).Result()
 			if err != nil {
 				if ctx.Err() == nil && !errors.Is(err, goredis.Nil) {
@@ -388,15 +596,24 @@ func (s *redisSub) claimLoop(ctx context.Context) {
 				}
 				break
 			}
+			// Hold the whole batch first: the later ones wait for a handler.
+			fresh := msgs[:0]
 			for _, e := range msgs {
+				if !s.renewHeld(e.ID) {
+					fresh = append(fresh, e)
+				}
+			}
+			for i, l := range s.hold(fresh) {
+				e := fresh[i]
 				attempt := s.deliveries(ctx, e.ID)
 				if attempt > s.o.MaxDeliveries {
 					s.deadLetter(ctx, e, attempt-1, "max deliveries exceeded")
+					s.release(l)
 					continue
 				}
-				s.dispatch(ctx, e, attempt)
+				s.dispatch(ctx, e, l, attempt)
 			}
-			if next == "0-0" || next == "" || len(msgs) == 0 {
+			if next == "0-0" || next == "" {
 				break
 			}
 			start = next
@@ -416,20 +633,29 @@ func (s *redisSub) deliveries(ctx context.Context, id string) int {
 	return int(p[0].RetryCount)
 }
 
-func (s *redisSub) dispatch(ctx context.Context, e goredis.XMessage, attempt int) {
+// dispatch runs the handler on e once one is free. After ctx ends, or when the
+// claim was lost while waiting, it starts nothing: the message stays pending
+// and is claimed like an abandoned one.
+func (s *redisSub) dispatch(ctx context.Context, e goredis.XMessage, l *lease, attempt int) {
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
+		s.release(l)
+		return
+	}
+	if ctx.Err() != nil || !s.start(l) {
+		<-s.sem
+		s.release(l)
 		return
 	}
 	s.wg.Add(1)
 	go func() {
-		defer func() { <-s.sem; s.wg.Done() }()
+		defer func() { s.release(l); <-s.sem; s.wg.Done() }()
 		m := decode(s.topic, e)
 		m.Attempt = attempt
-		err := s.call(ctx, m)
-		// Acks and dead-lettering must survive shutdown of the read loop.
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := s.call(m)
+		// Acks and dead-lettering must survive a cancelled handler.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(s.hctx), 5*time.Second)
 		defer cancel()
 		switch {
 		case err == nil:
@@ -447,13 +673,13 @@ func (s *redisSub) dispatch(ctx context.Context, e goredis.XMessage, attempt int
 	}()
 }
 
-func (s *redisSub) call(ctx context.Context, m bus.Message) (err error) {
+func (s *redisSub) call(m bus.Message) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("bus: handler panic: %v", r)
 		}
 	}()
-	hctx, cancel := context.WithTimeout(bus.ExtractTrace(ctx, m.Headers), s.o.HandlerTimeout)
+	hctx, cancel := context.WithTimeout(bus.ExtractTrace(s.hctx, m.Headers), s.o.HandlerTimeout)
 	defer cancel()
 	return s.h(hctx, m)
 }

@@ -3,6 +3,7 @@ package logx
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -78,5 +79,41 @@ func TestProductionLogsAreJSONWithTheService(t *testing.T) {
 	}
 	if line["msg"] != "shown" || line["service"] != "gateway" {
 		t.Fatalf("line = %v", line)
+	}
+}
+
+// TestTokensAreRedactedAnywhere: a token whose attribute is not named like a
+// secret is still caught, in the message, in a string and in an error.
+func TestTokensAreRedactedAnywhere(t *testing.T) {
+	const jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1MSJ9.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+	for _, dev := range []bool{false, true} {
+		var out bytes.Buffer
+		l := New(Options{Dev: dev, Output: &out})
+		l.Info("refused "+jwt, slog.String("actor", jwt), slog.Any("error", errors.New("verify "+jwt+": expired")),
+			slog.String("header", "Bearer opaque-credential-0123456789"), slog.String("callback_url", "https://x.test/cb/"+jwt),
+			slog.Group("req", slog.String("path", "/ws/"+jwt)), slog.String("user_id", "u1"), slog.Any("cause", errors.New("plain")))
+		s := out.String()
+		if strings.Contains(s, "c2lnbmF0") || strings.Contains(s, "opaque-credential") {
+			t.Fatalf("dev=%v: a token was logged: %s", dev, s)
+		}
+		for _, keep := range []string{"refused [REDACTED]", "expired", "Bearer [REDACTED]", "/ws/[REDACTED]", "u1", "plain"} {
+			if !strings.Contains(s, keep) {
+				t.Errorf("dev=%v: %q is missing: %s", dev, keep, s)
+			}
+		}
+	}
+}
+
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
+// TestLoggingANilErrorPointerDoesNotPanic: slog prints it, so must New's logger.
+func TestLoggingANilErrorPointerDoesNotPanic(t *testing.T) {
+	var out bytes.Buffer
+	var e *ptrError
+	New(Options{Output: &out}).Info("x", slog.Any("error", e))
+	if !strings.Contains(out.String(), `"msg":"x"`) {
+		t.Fatalf("line = %s", out.String())
 	}
 }

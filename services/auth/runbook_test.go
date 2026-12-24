@@ -11,7 +11,8 @@ import (
 // codes: OTP_KEY is replaced and auth redeployed, one instance at a time.
 // The two instances share what production shares (the key-value store of
 // pending codes and the users), and the signing keys stay the same.
-// Signed-in users stay signed in; a code pending at the switch, or entered
+// Access tokens stay valid until they expire, but a refresh token from before
+// the switch is refused: the key also signs the stored refresh records. A code pending at the switch, or entered
 // at the other version during the rollout, is refused and a new one
 // works.
 func TestRunbookOTPKey(t *testing.T) {
@@ -23,7 +24,7 @@ func TestRunbookOTPKey(t *testing.T) {
 		return map[string]string{"APP_ENV": "test", "OTP_KEY": otpKey, "JWT_SIGNING_KEYS": sk.String()}
 	}
 	oldInstance := newHarnessEnv(t, env(randomSecret()))
-	access, _, _ := oldInstance.login("email", "signed-in@example.com")
+	access, refresh, _ := oldInstance.login("email", "signed-in@example.com")
 	pending := requestCode(t, oldInstance, "pending@example.com")
 
 	// One instance rolls to the new OTP_KEY.
@@ -32,6 +33,9 @@ func TestRunbookOTPKey(t *testing.T) {
 
 	if st, out := newInstance.do("GET", "/auth/me", access, nil); st != http.StatusOK {
 		t.Fatalf("a user signed in before the rotation: /auth/me = %d %v", st, out)
+	}
+	if st, _ := newInstance.do("POST", "/auth/refresh", "", map[string]string{"refresh_token": refresh}); st != http.StatusUnauthorized {
+		t.Fatalf("a refresh token from before the rotation: %d, want 401", st)
 	}
 	if st := verifyCode(newInstance, "pending@example.com", pending); st != http.StatusUnauthorized {
 		t.Fatalf("a code issued under the old key, at the new instance: %d, want 401", st)

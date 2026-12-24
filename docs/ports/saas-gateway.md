@@ -71,9 +71,10 @@ The saving is smaller than the chat port's (−49 %) on purpose: a gateway is al
 | `ALLOWED_ORIGIN="*"` is refused outside dev | The original accepted it in every environment. Staging has used it, so the overlay sets exact origins (the e2e suite's `http://localhost:8080` included). |
 | CORS `Access-Control-Allow-Headers` is `Content-Type, Authorization, X-Reviewer-Token, X-App-Version, X-Request-ID` | `X-Forwarded-For` and `X-Internal-Token` are gone: a browser has no reason to send them, and the second is dropped anyway. `X-App-Version` is new so a web client can send it. `Access-Control-Allow-Origin` is set only for allowed origins, and the Allow headers only on `OPTIONS`. |
 | `/admin/*` is exempt from the version gate | The original gated `/admin/version`: with enforcement on and no `X-App-Version` header the reviewer console got 426 and could not reach the one switch that turns enforcement off. |
-| The version policy is cached for `VERSION_CACHE_TTL` (default 5 s) | The original read MongoDB on every request (a `FindOne` before every proxied call). The instance that saves a change sees it at once; another instance within 5 s. `0` restores the original behaviour. |
-| One client address in `X-Forwarded-For` and `X-Real-IP` | The original forwarded the whole chain and, for an untrusted peer, wrote `RemoteAddr` with its port into the header. `TRUSTED_PROXY_IPS` keeps IPs and CIDR ranges and now refuses garbage at startup. |
+| The version policy is cached for `VERSION_CACHE_TTL` (default 5 s) | The original read MongoDB on every request (a `FindOne` before every proxied call). The instance that saves a change sees it at once; another instance on the first requests after 5 s: the gate answers from the policy it has and reads MongoDB in the background, so a slow or unreachable database never delays the API (the original waited for each read, up to its timeout). `0` reads on every request, as the original did, until a read fails. The admin routes always read MongoDB, so a partial update never starts from a cached policy. |
+| One client address in `X-Forwarded-For` and `X-Real-IP` | The original forwarded the whole chain and, for an untrusted peer, wrote `RemoteAddr` with its port into the header. `TRUSTED_PROXY_IPS` keeps IPs and CIDR ranges and now refuses garbage at startup. Behind a trusted proxy the client is the rightmost address not in that list, not the first one, so list every proxy in front. |
 | Paths with `%2x` escapes or a backslash answer 404 | The ready gateway's hardening (#99); the original forwarded them. |
+| An outage of the limiter store answers 503 with `Retry-After: 30` | The original answered 429 "too many requests", which blames the client for our outage. The request is still denied; the 429 for a real limit is unchanged. saas-core's mobile app keeps sharing the courier's location after a 429 but stops on any other error (`employee_location_provider.dart`), so during an outage a courier has to start sharing again: let the app treat 503 like 429 before this gateway serves production. |
 | Auth-service failures on reviewer verification: 5xx → 503, unreachable → 502, other statuses → 401 | The original answered 401 "invalid reviewer token" for a 5xx. |
 | `ADMIN_API_TOKEN` must pass the kit's secret-strength rule outside dev | Same rule as every kit secret. |
 | The transport ignores `HTTP_PROXY`/`HTTPS_PROXY` | Internal traffic must not leave the mesh because a container has a proxy variable (found when a smoke test on a machine with a proxy sent a dial through it). |
@@ -129,7 +130,8 @@ The saving is smaller than the chat port's (−49 %) on purpose: a gateway is al
   off; path guard; backend down → 502 without leaking the address; upstream 5xx passed through; an
   unbuffered stream; CORS (preflight allowed and refused, echo only for allowed origins, wildcard only
   in dev); body limits for ordinary and upload paths; the 300/min and 100/min limiters, their
-  isolation from each other, loopback exemption and the 429 body; the whole version gate (off,
+  isolation from each other, loopback exemption, the 429 body and the 503 when the
+  limiter store is down; the whole version gate (off,
   missing, malformed, below, at and above the minimum, the bypass list, the console still reachable
   while enforcing); the admin version-config endpoint (credentials, validation, revision); the
   reviewer endpoint (verification outcomes including 429 passthrough and outages, reason rules,

@@ -33,27 +33,27 @@ func TestReviewerLimiterThirdFailureLocksFiveMinutesAndRestarts(t *testing.T) {
 	rl := NewRateLimiter(ratelimit.NewMemoryStore(ratelimit.MemoryStoreOptions{Now: func() time.Time { return now }}), quiet)
 
 	for i := 1; i <= 2; i++ {
-		if d := rl.RecordReviewerFailure("c1"); d != 0 {
-			t.Fatalf("failure %d locked for %v", i, d)
+		if d := rl.RecordReviewerFailure("c1"); !d.Allowed() {
+			t.Fatalf("failure %d = %+v", i, d)
 		}
 	}
-	if d := rl.RecordReviewerFailure("c1"); d != 5*time.Minute {
-		t.Fatalf("third failure locked for %v, want 5m", d)
+	if d := rl.RecordReviewerFailure("c1"); d.Outcome != ratelimit.Limited || d.Wait != 5*time.Minute {
+		t.Fatalf("third failure = %+v, want locked for 5m", d)
 	}
-	if locked, _ := rl.IsReviewerLocked("c1"); !locked {
+	if rl.CheckReviewer("c1").Allowed() {
 		t.Fatal("client is not locked after the lockout")
 	}
-	if locked, _ := rl.IsReviewerLocked("c2"); locked {
+	if !rl.CheckReviewer("c2").Allowed() {
 		t.Fatal("another client is locked")
 	}
 	now = now.Add(5*time.Minute + time.Second)
-	if locked, _ := rl.IsReviewerLocked("c1"); locked {
+	if !rl.CheckReviewer("c1").Allowed() {
 		t.Fatal("still locked after the lockout")
 	}
 	// The counter starts again: two more failures do not lock.
 	for i := 1; i <= 2; i++ {
-		if d := rl.RecordReviewerFailure("c1"); d != 0 {
-			t.Fatalf("failure %d after the lockout locked for %v", i, d)
+		if d := rl.RecordReviewerFailure("c1"); !d.Allowed() {
+			t.Fatalf("failure %d after the lockout = %+v", i, d)
 		}
 	}
 }
@@ -62,43 +62,63 @@ func TestReviewerGlobalCeilingLocksEverySignIn(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	rl := NewRateLimiter(ratelimit.NewMemoryStore(ratelimit.MemoryStoreOptions{Now: func() time.Time { return now }}), quiet)
 	for i := 1; i <= 19; i++ {
-		if d := rl.RecordReviewerGlobalFailure(); d != 0 {
+		if d := rl.RecordReviewerGlobalFailure(); !d.Allowed() {
 			t.Fatalf("failure %d engaged the ceiling", i)
 		}
 	}
-	if d := rl.RecordReviewerGlobalFailure(); d != 5*time.Minute {
-		t.Fatalf("the 20th failure locked for %v, want 5m", d)
+	if d := rl.RecordReviewerGlobalFailure(); d.Outcome != ratelimit.Limited || d.Wait != 5*time.Minute {
+		t.Fatalf("the 20th failure = %+v, want locked for 5m", d)
 	}
-	if locked, _ := rl.IsReviewerGlobalLocked(); !locked {
+	if rl.CheckReviewerGlobal().Allowed() {
 		t.Fatal("the ceiling is not engaged")
 	}
 	rl.ResetReviewerGlobal()
-	if locked, _ := rl.IsReviewerGlobalLocked(); locked {
+	if !rl.CheckReviewerGlobal().Allowed() {
 		t.Fatal("the ceiling survives a reset")
 	}
 }
 
 func TestLimiterFailsClosed(t *testing.T) {
-	for name, store := range map[string]ratelimit.Store{"no store": nil, "failing store": brokenStore{}} {
-		t.Run(name, func(t *testing.T) {
-			rl := NewRateLimiter(store, quiet)
-			if locked, d := rl.IsReviewerLocked("c"); !locked || d != limiterFailClose {
-				t.Fatalf("IsReviewerLocked = %v, %v; want locked for %v", locked, d, limiterFailClose)
-			}
-			if d := rl.RecordReviewerFailure("c"); d != limiterFailClose {
-				t.Fatalf("RecordReviewerFailure = %v, want %v", d, limiterFailClose)
-			}
-			if locked, _ := rl.IsReviewerGlobalLocked(); !locked {
-				t.Fatal("the global ceiling does not deny")
-			}
-			if d := rl.RecordReviewerGlobalFailure(); d != limiterFailClose {
-				t.Fatalf("RecordReviewerGlobalFailure = %v, want %v", d, limiterFailClose)
-			}
-		})
+	calls := map[string]func(*RateLimiter) ratelimit.Decision{
+		"Count":                       func(rl *RateLimiter) ratelimit.Decision { return rl.Count("c") },
+		"Check":                       func(rl *RateLimiter) ratelimit.Decision { return rl.Check("c") },
+		"Check email":                 func(rl *RateLimiter) ratelimit.Decision { return rl.Check("c@example.com") },
+		"CheckReviewer":               func(rl *RateLimiter) ratelimit.Decision { return rl.CheckReviewer("c") },
+		"RecordReviewerFailure":       func(rl *RateLimiter) ratelimit.Decision { return rl.RecordReviewerFailure("c") },
+		"CheckReviewerGlobal":         (*RateLimiter).CheckReviewerGlobal,
+		"RecordReviewerGlobalFailure": (*RateLimiter).RecordReviewerGlobalFailure,
 	}
-	var nilLimiter *RateLimiter
-	if locked, _ := nilLimiter.IsReviewerLocked("c"); !locked {
-		t.Fatal("a nil limiter allows")
+	for name, rl := range map[string]*RateLimiter{
+		"no store": NewRateLimiter(nil, quiet), "failing store": NewRateLimiter(brokenStore{}, quiet), "nil limiter": nil,
+	} {
+		for call, f := range calls {
+			if d := f(rl); d.Outcome != ratelimit.Unavailable || d.Err == nil || d.Wait != unavailableWait {
+				t.Errorf("%s: %s = %+v, want unavailable for %v", name, call, d, unavailableWait)
+			}
+		}
+	}
+}
+
+// The tests of the original service ask the limiter these questions.
+func (rl *RateLimiter) IsLocked(key string) (bool, time.Duration) {
+	d := rl.Check(key)
+	return !d.Allowed(), d.Wait
+}
+
+func TestReviewerDenial(t *testing.T) {
+	down := unavailable(errStore)
+	limited := func(d time.Duration) ratelimit.Decision {
+		return ratelimit.Decision{Outcome: ratelimit.Limited, Wait: d}
+	}
+	if err := reviewerDenial(ratelimit.Decision{}, ratelimit.Decision{}); err != nil {
+		t.Fatalf("allowed = %v", err)
+	}
+	var rle *ReviewerRateLimitError
+	if err := reviewerDenial(limited(time.Minute), down, limited(5*time.Minute), limited(time.Second)); !errors.As(err, &rle) || rle.Remaining != 5*time.Minute {
+		t.Fatalf("a known lockout = %v, want the longest one", err)
+	}
+	if err := reviewerDenial(ratelimit.Decision{}, down); errors.As(err, &rle) || !errors.Is(err, errStore) {
+		t.Fatalf("an outage = %v, want the store's error and no lockout", err)
 	}
 }
 

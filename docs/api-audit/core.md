@@ -134,6 +134,9 @@ Default decision for this package: **keep**. The bus capability; the interface i
 | `SubscribeConfig.MaxDeliveries` | field | keep | as the package default |
 | `ClaimIdle` | func | keep | as the package default |
 | `Concurrency` | func | keep | as the package default |
+| `Drain` | func | keep | Shuts down through `Drainer`, else `Close`. |
+| `Drainer.Drain` | imethod | keep | as `Drainer` |
+| `Drainer` | type | keep | Optional interface (ADR 0009): `Close` with a bound. |
 | `DefaultSubscribeConfig` | func | keep | as the package default |
 | `ExtractTrace` | func | keep | Driver API (#11): the consumer side of trace propagation. |
 | `FromStart` | func | keep | as the package default |
@@ -158,6 +161,7 @@ Default decision for this package: **keep**. The bus capability; the interface i
 | `Bus.Subscribe` | imethod | keep | as the package default |
 | `Memory.Close` | method | keep | as the package default |
 | `Memory.DeadLetters` | method | keep | as the package default |
+| `Memory.Drain` | method | keep | Implements `Drainer`. |
 | `Memory.Publish` | method | keep | as the package default |
 | `Memory.Subscribe` | method | keep | as the package default |
 | `Bus` | type | keep | as the package default |
@@ -177,6 +181,7 @@ Default decision for this package: **keep**. The conformance suite a third-party
 | Symbol | Kind | Decision | Reason |
 |---|---|---|---|
 | `Run` | func | keep | as the package default |
+| `RunDrain` | func | keep | The opt-in suite for `bus.Drainer`. |
 
 ## `kit/kv`
 

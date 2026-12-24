@@ -55,6 +55,7 @@ Default decision for this package: **keep**. Ed25519 token issuing and verificat
 | `Options.Issuer` | field | keep | as the package default |
 | `Options.Keys` | field | keep | as the package default |
 | `Options.Logger` | field | keep | as the package default |
+| `Options.SessionTTL` | field | added | How long session and user revocations are remembered, for issuers whose refresh tokens outlive the 8-day default. |
 | `Options.Store` | field | keep | as the package default |
 | `PublicKey.ID` | field | keep | as the package default |
 | `PublicKey.Key` | field | keep | as the package default |

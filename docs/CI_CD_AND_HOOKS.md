@@ -29,6 +29,10 @@ the conformance suites, stream trimming and claiming, blocking reads past the re
 server, dropped connections). Locally they are skipped unless you set the variables, for example
 `TEST_REDIS_URI=redis://localhost:6379/15 go test ./drivers/redis/` (the tests flush that database).
 
+The `mongo` job repeats the MongoDB tests on every supported server version (`make mongo-test`
+locally, [Supported platforms](COMPATIBILITY.md#supported-platforms)). Its checks are not in the
+required list of the rulesets; a failure still stops the beta publish.
+
 CI adds an **API compatibility** check (pull requests only, below) and a **stack smoke test** (the `Stack smoke test` job, a required status check on `dev` and
 `main`). It builds every image, then runs `scripts/smoke.sh` twice against the real compose stack:
 
@@ -58,16 +62,34 @@ gives the gateway a public TLS certificate: a plain public listener next to TLS 
 
 | File | Trigger | What |
 |---|---|---|
-| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, API compatibility (pull requests), Go floor (the oldest supported Go and cross builds, `scripts/go-floor.sh`), stack smoke test, **publish-beta** job (after Gate + Stack on push to dev; pushes tags then dispatches `release.yml`) |
+| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, API compatibility (pull requests), Go floor (the oldest supported Go and cross builds, `scripts/go-floor.sh`), stack smoke test, MongoDB version matrix (`scripts/mongo-test.sh` on MongoDB 6.0, 7.0, 8.0 and 9.0), **publish-beta** job (after Gate + Stack + MongoDB on push to dev; pushes tags then dispatches `release.yml`) |
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
 | `consumer-test.yml` | nightly cron, pull requests touching the script or a `go.mod`, workflow_dispatch (version or ref) | clean-room consumer test: a fresh module outside the repo `go get`s kit and each driver, builds and runs a minimal service (`scripts/consumer-test.sh`, docs/WORKFLOW.md "Consumer test"); `release-stable.yml` runs the same script before the tags (the commit) and after them (the tags) |
 | `codeql.yml` | push to dev/main, pull requests, weekly cron | CodeQL analysis of the Go modules (built per `go.work` module, `security-extended` queries) and of the workflows; results under Security → Code scanning. GitHub's "default setup" must stay off, because it cannot coexist with this workflow |
-| `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now |
+| `fuzz.yml` | pull requests (10 s per target), nightly cron (5 min per target), workflow_dispatch (any time per target) | runs every fuzz target in the workspace (`scripts/fuzz.sh`, see "Fuzzing" below); a failing input is uploaded as an artifact |
+| `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now. The change is recorded and checksummed before the gate runs dependency code; the job that holds the App token verifies the checksum and `scripts/check-upgrade-patch.sh` (version and checksum lines only) before it applies anything |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
+
+### Fuzzing (`fuzz.yml`)
+
+The parsers that read untrusted input have Go native fuzz targets (`func FuzzX` in a package's
+`fuzz_test.go`): tokens, JWKS and key lists (`kit/auth/jwt`), environment values (`kit/config`),
+pagination (`kit/httpx`), WebSocket frames (`kit/ws`), stored files (`kit/storage`) and the certificate
+name (`kit/tlsx`). Their seeds run in every `go test`, so in the gate too. `scripts/fuzz.sh`
+(`make fuzz [PKG=./kit/ws] [FUZZTIME=1m]`) finds every target and generates new inputs; a new target
+needs no registration.
+
+When a target fails, Go writes the input to `<package>/testdata/fuzz/<target>/`. In CI, download the
+`fuzz-failures` artifact into the repository root, reproduce with `go test ./<package>`, and commit
+the file with the fix: it is the regression test. The repository is public, so its logs and artifacts
+are too: treat a crash that an outsider can trigger as a security report (`SECURITY.md`).
+
+Packages that own goroutines (`kit/bus`, `kit/ws`, `kit/auth/jwt`) check in `TestMain` that their tests
+leave none behind (`go.uber.org/goleak`).
 
 ### API compatibility job (`ci.yml`)
 
@@ -84,7 +106,7 @@ script on a throwaway repository; the check itself needs a base, so it is not a 
 
 ### Beta publish job (`ci.yml`)
 
-The `publish-beta` job runs after `gate` and `stack` on push to `dev` (not on PR). It:
+The `publish-beta` job runs after `gate`, `stack` and `mongo` on push to `dev` (not on PR). It:
 1. Computes the next beta version (highest `vX.Y.Z-beta.N` + 1; base `v1.0.0` until a stable `v1.x` tag exists, `v0.x` ignored)
 2. Creates a detached release commit with `kit-version.sh`
 3. Verifies with a `GOWORK=off` build of every library module
@@ -117,6 +139,10 @@ Reusable `workflow_call` with `tag` and `flavor` inputs, plus manual `workflow_d
 `:latest` is only set for `flavor: stable`, and `flavor: stable` is rejected for a tag containing
 `-`. `release.yml` computes the flavor from the pushed tag and calls this workflow as a job.
 
+A run a person starts, of this workflow or of `release.yml`, waits for the review of the `release`
+environment, because it publishes whatever tag and flavor they type. Runs that `ci.yml` and
+`release-stable.yml` dispatch (`github-actions[bot]`) do not.
+
 ## Rulesets (Branch/Tag Protection)
 
 Rulesets are stored as code under `.github/rulesets/*.json` and applied idempotently by
@@ -127,7 +153,7 @@ that adds the ruleset files).
 |---|---|---|
 | `dev.json` | `dev` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`, no force pushes, no deletion |
 | `main.json` | `main` branch | PR required, required status checks: `Gate`, `Stack smoke test`, `API compatibility`; the release token bypasses to fast-forward `main` to `dev`; no force pushes, no deletion |
-| `tags.json` | `v*`, `kit/v*`, `drivers/*/v*` tags | creation restricted to release automation and owner; no update, no deletion |
+| `tags.json` | `v*`, `kit/v*`, `drivers/*/v*`, `tools/weft/v*` tags | creation restricted to release automation and owner; no update, no deletion |
 
 Bypass actors are `RepositoryRole:Admin` (actor_id 5) plus, on `main.json` and `tags.json`, the weft
 GitHub App (`actor_type: Integration`). The App's numeric ID is not stored in the repository:

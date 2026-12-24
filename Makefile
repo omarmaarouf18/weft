@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test fuzz mongo-test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -72,6 +72,11 @@ go-floor:
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
 
+# make fuzz [PKG=./kit/ws] [FUZZTIME=1m] — run every fuzz target, or those of one package,
+# for FUZZTIME each (default 10s). docs/CI_CD_AND_HOOKS.md, "Fuzzing".
+fuzz:
+	@FUZZTIME="$(or $(FUZZTIME),10s)" bash scripts/fuzz.sh $(PKG)
+
 # make outage-test — kill Redis, MongoDB and the token issuer under running components
 # and check that they deny, then recover without a restart (docs/OPERATIONS.md,
 # "Outage drills"). Needs a throwaway Redis and MongoDB: the Redis database in the URI is flushed.
@@ -79,6 +84,13 @@ test:
 outage-test:
 	@[ -n "$$TEST_REDIS_URI" ] && [ -n "$$TEST_MONGO_URI" ] || { echo "set TEST_REDIS_URI and TEST_MONGO_URI (see docs/OPERATIONS.md, Outage drills)"; exit 1; }
 	@go test -race -count=1 -run 'Outage' ./kit/auth/... ./drivers/redis/... ./drivers/mongo/... ./services/gateway/...
+
+# make mongo-test — the tests of every module with MongoDB tests, against the server in
+# TEST_MONGO_URI (throwaway: the tests create and drop databases). CI runs it on each
+# supported MongoDB version (docs/COMPATIBILITY.md, Supported platforms).
+#   TEST_MONGO_URI=mongodb://localhost:27017 make mongo-test
+mongo-test:
+	@bash scripts/mongo-test.sh
 
 # make new-service NAME=billing
 new-service:

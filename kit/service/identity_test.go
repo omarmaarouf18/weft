@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,4 +143,50 @@ func TestServiceIdentityFromCertificates(t *testing.T) {
 	if _, err := newPKI(t).client("gateway").Get(base + "/orders"); err == nil {
 		t.Fatal("a certificate from a foreign CA was accepted")
 	}
+}
+
+// Forgetting ServicesOnly on an /internal/ route must not open it to the
+// internet on a public listener.
+func TestInternalRouteNeedsACertificateOnAPublicListener(t *testing.T) {
+	p := newPKI(t)
+	cert, key := p.issue("gateway")
+	env := map[string]string{"APP_ENV": "production", "PORT": "0", "ADMIN_PORT": "0", "DRAIN_DELAY": "0s",
+		"TLS_CERT_PATH": cert, "TLS_KEY_PATH": key, "TLS_CA_PATH": p.caPath}
+	s, err := New("edge", WithGetenv(func(k string) string { return env[k] }), WithRegistry(obs.NewRegistry()), PublicListener(), WithoutBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Shutdown(context.Background())
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	s.HandleFunc("GET /internal/stats", ok)
+	s.Handle("/internal/reset", http.HandlerFunc(ok))
+	s.HandleFunc("GET /orders", ok)
+	for path, want := range map[string]int{"/internal/stats": 401, "/internal/reset": 401, "/orders": 204} {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want {
+			t.Errorf("GET %s without a certificate = %d, want %d", path, w.Code, want)
+		}
+	}
+	peer := httptest.NewRequest("GET", "/internal/stats", nil)
+	peer.TLS = p.peer("billing")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, peer)
+	if w.Code != 204 {
+		t.Errorf("a service with a certificate = %d, want 204", w.Code)
+	}
+}
+
+// peer is the connection state of a caller that presented name's certificate.
+func (p *pki) peer(name string) *tls.ConnectionState {
+	certPath, keyPath := p.issue(name)
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf, p.ca}}}
 }

@@ -183,6 +183,17 @@ func TestClientIPTrustedProxies(t *testing.T) {
 		{"8.8.8.8:5000", "203.0.113.9", "8.8.8.8"},                      // untrusted peer: header ignored
 		{"10.0.0.2:5000", "not-an-ip", "10.0.0.2"},                      // trusted but garbage header
 		{"10.0.0.2:5000", "", "10.0.0.2"},                               // trusted, no header
+		// A proxy that appends leaves what the client wrote on the left.
+		{"10.0.0.2:5000", "198.51.100.66, 203.0.113.9", "203.0.113.9"},
+		{"10.0.0.2:5000", "198.51.100.66, 203.0.113.9, 172.16.0.4, 192.168.1.7", "203.0.113.9"}, // a chain of proxies
+		{"10.0.0.2:5000", "not-an-ip, 203.0.113.9", "203.0.113.9"},                              // nothing left of the client is read
+		{"10.0.0.2:5000", "203.0.113.9, not-an-ip", "10.0.0.2"},                                 // a proxy reported garbage
+		{"10.0.0.2:5000", "203.0.113.9, garbage, 10.0.0.1", "10.0.0.2"},
+		{"10.0.0.2:5000", "203.0.113.9, ", "10.0.0.2"},
+		{"10.0.0.2:5000", "fe80::1%made-up", "10.0.0.2"},                 // zones are free text
+		{"10.0.0.2:5000", "10.0.0.7, 10.0.0.1", "10.0.0.7"},              // every entry trusted: the farthest
+		{"10.0.0.2:5000", "203.0.113.9, ::ffff:10.0.0.1", "203.0.113.9"}, // IPv4-mapped hop
+		{"10.0.0.2:5000", "::ffff:203.0.113.9", "203.0.113.9"},
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest("GET", "/", nil)
@@ -193,6 +204,14 @@ func TestClientIPTrustedProxies(t *testing.T) {
 		if got := g.clientIP(r); got != c.want {
 			t.Errorf("remote=%s xff=%q: got %s, want %s", c.remote, c.xff, got, c.want)
 		}
+	}
+	// Some proxies add a second header line instead of extending the first.
+	lines := httptest.NewRequest("GET", "/", nil)
+	lines.RemoteAddr = "10.0.0.2:5000"
+	lines.Header.Add("X-Forwarded-For", "198.51.100.66")
+	lines.Header.Add("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+	if got := g.clientIP(lines); got != "203.0.113.9" {
+		t.Errorf("repeated header lines: got %s, want 203.0.113.9", got)
 	}
 	if got := (&Gateway{}).clientIP(&http.Request{RemoteAddr: "10.0.0.2:1", Header: http.Header{"X-Forwarded-For": {"1.2.3.4"}}}); got != "10.0.0.2" {
 		t.Errorf("no TRUSTED_PROXIES must trust nobody, got %s", got)

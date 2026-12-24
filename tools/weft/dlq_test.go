@@ -3,10 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"math/big"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -186,5 +195,75 @@ func TestDLQFromTheCommandLine(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "bus:orders:dlq: 0 dead letter(s)") {
 		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// tlsConfig is a server certificate for 127.0.0.1 nobody trusts (clients use
+// skip_verify).
+func tlsConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}
+}
+
+// sentinelFor is a TLS Sentinel that names master, and only TLS.
+func sentinelFor(t *testing.T, master *miniredis.Miniredis) string {
+	t.Helper()
+	s, err := miniredis.RunTLS(tlsConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Server().Register("SENTINEL", func(c *server.Peer, _ string, args []string) {
+		if len(args) > 0 && strings.EqualFold(args[0], "get-master-addr-by-name") {
+			c.WriteStrings([]string{master.Host(), master.Port()})
+			return
+		}
+		c.WriteLen(0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s.Addr()
+}
+
+// weft dlq reads the same variables as the services, so it must connect the
+// same way: refuse what they refuse, and follow the whole URI with Sentinel.
+func TestDLQConnectsLikeTheDriver(t *testing.T) {
+	envOf := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	for _, m := range []map[string]string{
+		{"REDIS_URI": "rediss//app:s3cret@cache:6379"},
+		{"REDIS_URI": "app:s3cret@cache:6379"},
+		{"REDIS_URI": "app:s3cret@cache:6379", "REDIS_SENTINEL_ADDRS": "127.0.0.1:1"},
+	} {
+		if _, err := dlqClient(context.Background(), envOf(m)); err == nil || !strings.Contains(err.Error(), "REDIS_URI is not valid") || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%v: err = %v", m, err)
+		}
+	}
+	master, err := miniredis.RunTLS(tlsConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	master.RequireUserAuth("app", "s3cret")
+	rdb, err := dlqClient(context.Background(), envOf(map[string]string{
+		"REDIS_URI": "rediss://app:s3cret@cache.internal:6379/3?skip_verify=true", "REDIS_SENTINEL_ADDRS": sentinelFor(t, master),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rdb.Close()
+	if err := rdb.Set(context.Background(), "k", "v", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := master.DB(3).Get("k"); err != nil || v != "v" {
+		t.Fatalf("database 3 has k = %q, %v", v, err)
 	}
 }

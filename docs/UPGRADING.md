@@ -98,6 +98,13 @@ func setup(s *service.Service, db *gomongo.Database) error {
 }
 ```
 
+**Redis and MongoDB need TLS outside dev (breaking).** A production service whose `REDIS_URI` is not
+`rediss://`, or whose `MONGO_URI` has neither `tls=true` nor `mongodb+srv://`, does not start any more. Either
+turn TLS on in the datastore and in the URI, or, for a network you trust, set `REDIS_ALLOW_PLAINTEXT=true`
+and `MONGO_ALLOW_PLAINTEXT=true` before you deploy. `-check-env` (step 7) reports it without connecting. With
+Sentinel, `REDIS_URI` now also gives the user, the database and TLS, not only the password: remove a database
+number or user from it that you do not mean.
+
 `Required()` keeps the old meaning of `RequireMongo`/`RequireRedis`: the URI is mandatory outside dev.
 Imports are `github.com/omarmaarouf18/weft/drivers/redis` and `.../drivers/mongo`.
 
@@ -144,8 +151,9 @@ starts with no Redis, ignores `REDIS_URI`, and outside dev fails closed (see the
 | `obs.Setup()` | not needed (a no-op); add `drivers/otlp` to trace |
 
 The Redis **key layouts of everything else are unchanged** (`jwt:denylist:`, `jwt:sid:`,
-`jwt:invalidated_before:`, `auth:refresh:`, `bus:<topic>`, `ws:` channels), so existing sessions,
-revocations and streams keep working. The only exception is rate limiting: keys are now
+`jwt:invalidated_before:`, `auth:refresh:`, `bus:<topic>`, `ws:` channels), so existing access
+tokens, revocations and streams keep working. There are two exceptions. Refresh records are now signed, so
+auth refuses the ones an earlier version stored and each user signs in once more. Rate limiting keys are now
 `ratelimit:count:<prefix>:<key>` and `ratelimit:lockout:<prefix>:<key>`, so counters and lockouts start
 from zero on the first deploy.
 
@@ -165,7 +173,10 @@ Only the issuer (the `auth` service) holds a secret now. Everything else holds p
 
 2. **auth**: set `JWT_SIGNING_KEYS` (a secret; mount it with `JWT_SIGNING_KEYS_FILE`) and `OTP_KEY`.
    Both are required outside dev. `OTP_KEY` keys the one-time-code hashes; it replaces the key that was
-   derived from `JWT_SECRET`.
+   derived from `JWT_SECRET`. If your services call `/internal/users/` on auth or `/internal/notifications` on
+   notification, name them there in `INTERNAL_CALLERS` (certificate names, comma separated): any other
+   service gets 403. `OTP_TTL` is now at most `15m` and `OTP_MAX_ATTEMPTS` between 1 and 10: auth refuses
+   to start with more.
 3. **every service that verifies tokens** (gateway excluded: it does not verify): set
    `JWT_JWKS_URL=https://auth:8080/internal/jwks` (fetched over mutual TLS, cached, refreshed) or
    `JWT_PUBLIC_KEYS`. Exactly one of the two; the URL must be https outside dev.
@@ -216,6 +227,8 @@ authenticated routes), or the service stops at start-up on `JWT_SECRET`.
 - The gateway no longer sends `X-Gateway-Secret`. **A backend that is not on weft and checks that
   header (or `X-Internal-Token`) will start refusing traffic**; give it a check on the gateway's
   certificate instead. The gateway still strips both headers from client requests.
+- `TRUSTED_PROXIES` must list **every** proxy in front of the gateway, not only the last one: the
+  client is the rightmost `X-Forwarded-For` address that is not listed ([gateway.md, G6](gateway.md)).
 - Outside dev a caller without a verified certificate gets 401, a caller with the wrong name gets 403.
   In dev calls without a certificate are let through.
 
@@ -289,6 +302,8 @@ The compiler finds the rest. Tests written for v0.1.0 need these changes:
 - **Bus metrics** appear on every service (`bus_published_total`, `bus_handled_total`,
   `bus_handler_duration_seconds`); add them to your dashboards.
 - **Tracing**: pass `otlp.New()` to `service.With` and set the `OTEL_*` variables.
+- **Issuer**: set `JWT_ISSUER` on auth and later on the verifiers, a different value for each environment
+  ([configuration.md](configuration.md#access-tokens)).
 - **Pagination**: `httpx.PageFrom` and `httpx.WritePage`.
 
 ## Where to look when something fails
@@ -303,4 +318,6 @@ The compiler finds the rest. Tests written for v0.1.0 need these changes:
 | Public routes of a service answer 401 behind the gateway | the gateway's certificate name differs from `GATEWAY_IDENTITY` |
 | Every request denied by rate limits after an upgrade | no `ratelimit.Store`: the service passes no Redis driver (step 3) |
 | `jwt: revocation store not configured` | no `kv.Store`: add `redis.New(...)` to `service.With` |
+| Service stops at start-up with `REDIS_URI must use TLS` or `MONGO_URI must use TLS` | step 3: turn TLS on, or allow plaintext explicitly |
+| `REDIS_URI is not valid` | the URI has a typo; earlier versions tried to connect to it as an address |
 | `REDIS_URI` set but nothing connects | the service does not pass the Redis driver (step 3) |

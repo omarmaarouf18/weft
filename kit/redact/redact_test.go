@@ -39,9 +39,18 @@ func TestRedactURI_NoCredentialsPassthrough(t *testing.T) {
 }
 
 func TestRedactURI_UnparseableFailsClosed(t *testing.T) {
-	got := RedactURI("http://user:pass@host:badport/x:y:z")
-	if strings.Contains(got, "pass") {
-		t.Errorf("unparseable URI leaked input: %q", got)
+	for _, in := range []string{
+		"http://user:pass@host:badport/x:y:z",
+		"mongodb//user:pass@host:27017", "mongodb:/user:pass@host", "mongodb:user:pass@host", "user:pass@host/x",
+	} {
+		if got := RedactURI(in); strings.Contains(got, "pass@") {
+			t.Errorf("unparseable URI leaked input: %q", got)
+		}
+	}
+	for _, in := range []string{"https://example.com/@user", "unix:///run/redis.sock"} {
+		if got := RedactURI(in); got != in {
+			t.Errorf("clean URI altered: %q -> %q", in, got)
+		}
 	}
 }
 
@@ -58,5 +67,23 @@ func TestPreviewToken_Truncates(t *testing.T) {
 	}
 	if got := PreviewToken("short"); got != "short" {
 		t.Errorf("short token altered: %q", got)
+	}
+}
+
+func TestTokens(t *testing.T) {
+	const jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1MSJ9.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+	for in, want := range map[string]string{
+		"": "", "user-1": "user-1",
+		jwt:                               "[REDACTED]",
+		"bad token " + jwt + ", " + jwt:   "bad token [REDACTED], [REDACTED]",
+		"Authorization: Bearer " + jwt:    "Authorization: Bearer [REDACTED]",
+		"bearer 0123456789abcdef0123==":   "bearer [REDACTED]",
+		"the bearer of bad news":          "the bearer of bad news",
+		"eyJ is how a token starts":       "eyJ is how a token starts",
+		"release v1.26.12 of example.com": "release v1.26.12 of example.com",
+	} {
+		if got := Tokens(in); got != want {
+			t.Errorf("Tokens(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

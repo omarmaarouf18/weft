@@ -18,7 +18,7 @@ import (
 // readable by every v1.x (docs/COMPATIBILITY.md, "Persisted and wire formats"): the key names and
 // JSON of the one-time-code and refresh-token records, the SHA-256 and HMAC inputs behind them, and
 // the document the user collection holds. testdata/formats.json is what v1.0 produced for the fixed
-// inputs below. If a test here fails, a format changed, which v1 does not do (a user's refresh token
+// inputs below, except the signed refresh token, a format added later. If a test here fails, a format changed, which v1 does not do (a user's refresh token
 // or pending code would stop working); if a change is ever intended, regenerate with
 //
 //	go test ./services/auth -run TestGolden -update
@@ -39,11 +39,8 @@ var goldenTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // goldenValues are the derived values and serialized records for the fixed inputs.
 func goldenValues(t *testing.T) map[string]string {
 	t.Helper()
-	a := &Auth{otpKey: deriveKey(goldenOTPSecret, "otp")}
-	refresh, err := json.Marshal(refreshRecord{UserID: "user-1", SID: "sid-1", Client: "web", AMR: []string{"otp", "email"}, IssuedAt: goldenTime.UnixMilli()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := &Auth{otpKey: deriveKey(goldenOTPSecret, "otp"), refreshMAC: deriveKey(goldenOTPSecret, "refresh"), tokenMAC: deriveKey(goldenOTPSecret, "refresh-token")}
+	refresh := a.sealRefresh(refreshKey(goldenToken), refreshRecord{UserID: "user-1", SID: "sid-1", Client: "web", AMR: []string{"otp", "email"}, IssuedAt: goldenTime.UnixMilli()})
 	otp, err := json.Marshal(otpRecord{Hash: a.codeHash(ChannelEmail, goldenEmail, goldenCode), Attempts: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -55,11 +52,13 @@ func goldenValues(t *testing.T) map[string]string {
 	return map[string]string{
 		"otp key (HMAC key from the secret, purpose otp), hex":             hex.EncodeToString(a.otpKey),
 		"code hash (HMAC-SHA256 of channel NUL destination NUL code), hex": a.codeHash(ChannelEmail, goldenEmail, goldenCode),
+		"refresh key (HMAC key from the secret, purpose refresh), hex":     hex.EncodeToString(a.refreshMAC),
 		"store key of a pending code":                                      otpKey(ChannelEmail, goldenEmail),
 		"store key of a refresh token (SHA-256 of the token)":              refreshKey(goldenToken),
 		"store key of a used refresh token":                                usedKey(goldenToken),
+		"refresh token of a session, lifetime 1h":                          a.signRefreshToken(goldenToken, tokenSession{SID: "sid-1", IssuedAt: goldenTime, Expires: goldenTime.Add(time.Hour)}),
 		"stored pending code (JSON)":                                       string(otp),
-		"stored refresh record (JSON)":                                     string(refresh),
+		"stored refresh record (JSON)":                                     refresh,
 		"user document (users collection)":                                 bson.Raw(user).String(),
 	}
 }
@@ -111,7 +110,7 @@ func TestGoldenFormats(t *testing.T) {
 func TestGoldenRecordsStillWork(t *testing.T) {
 	want := loadGolden(t, goldenValues(t))
 	h := newHarness(t)
-	h.a.otpKey = deriveKey(goldenOTPSecret, "otp")
+	h.a.otpKey, h.a.refreshMAC = deriveKey(goldenOTPSecret, "otp"), deriveKey(goldenOTPSecret, "refresh")
 	ctx := context.Background()
 
 	t.Run("a pending code written by v1.0 signs the user in", func(t *testing.T) {
@@ -125,14 +124,13 @@ func TestGoldenRecordsStillWork(t *testing.T) {
 	})
 
 	t.Run("a refresh token written by v1.0 is exchanged", func(t *testing.T) {
-		_, _, uid := h.login("email", "refresh-golden@example.com")
-		var rec refreshRecord
-		if err := json.Unmarshal([]byte(want["stored refresh record (JSON)"]), &rec); err != nil {
-			t.Fatal(err)
-		}
-		rec.UserID = uid // the user in this test's store; every other field is v1.0's
-		b, _ := json.Marshal(rec)
-		if err := h.a.kv.Set(ctx, refreshKey(goldenToken), string(b), time.Hour); err != nil {
+		// The record is signed, so it is stored exactly as v1.0 wrote it and
+		// the user it names is put in this test's store.
+		mu := h.a.users.(*MemoryUsers)
+		mu.mu.Lock()
+		mu.byID["user-1"] = &User{ID: "user-1", Email: "refresh-golden@example.com", Role: "user", CreatedAt: goldenTime}
+		mu.mu.Unlock()
+		if err := h.a.kv.Set(ctx, refreshKey(goldenToken), want["stored refresh record (JSON)"], time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		st, out := h.do("POST", "/auth/refresh", "", map[string]string{"refresh_token": goldenToken})

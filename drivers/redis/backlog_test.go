@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,7 +117,8 @@ func TestDriverExportsBacklogGauges(t *testing.T) {
 		t.Fatal(err)
 	}
 	block := make(chan struct{})
-	defer close(block)
+	release := sync.OnceFunc(func() { close(block) })
+	defer release()
 	if err := s.Subscribe("orders.created", func(ctx context.Context, _ bus.Message) error {
 		select {
 		case <-block:
@@ -155,6 +157,7 @@ func TestDriverExportsBacklogGauges(t *testing.T) {
 	if !ok {
 		t.Fatalf("metrics lack %q:\n%s", want, text)
 	}
+	release() // Shutdown waits for running handlers
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.Shutdown(ctx); err != nil {

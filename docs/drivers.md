@@ -41,8 +41,10 @@ At start-up the service:
    its shutdown, and offers capabilities with `s.Provide`;
 3. fills what is still missing (below), then runs your `setup`.
 
-At shutdown, readiness fails first, listeners drain, the bus stops, then drivers close in reverse
-order.
+At shutdown, readiness fails first, listeners drain, the bus stops and running handlers finish, then
+drivers close in reverse order. All of it shares `SHUTDOWN_TIMEOUT`. A bus driver that implements the
+optional `bus.Drainer` is told that bound (check it with `bustest.RunDrain`); any other is closed with
+`Close`, which should let running handlers finish too.
 
 Capabilities land on the service: `s.Bus`, `s.KV`, `s.PubSub`, `s.Limits`. `s.ProvidedBy("bus")` names
 the driver behind one. Two drivers offering the same capability is a start-up error, never a silent
@@ -137,17 +139,19 @@ your service, behind an interface of your own with an in-memory twin for tests (
 
 ### `drivers/redis`
 
-Provides all four capabilities over one connection.
+Provides all four capabilities over one client.
 
 | | |
 |---|---|
-| Environment | `REDIS_URI`, or Sentinel: `REDIS_SENTINEL_ADDRS` (comma-separated), `REDIS_SENTINEL_MASTER_NAME` (default `mymaster`), `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD` |
+| Environment | `REDIS_URI`, or Sentinel: `REDIS_SENTINEL_ADDRS` (comma-separated), `REDIS_SENTINEL_MASTER_NAME` (default `mymaster`), `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD`; `REDIS_ALLOW_PLAINTEXT` |
+| TLS | `rediss://` in `REDIS_URI`, also with Sentinel (it then covers the Sentinels too). Required outside dev unless `REDIS_ALLOW_PLAINTEXT=true` |
 | Options | `Required()`, `Provide(CapBus, CapKV, CapPubSub, CapLimits)`, `WithClient(c)` (use your client; the driver does not close it), `BusMaxLen(n)` (cap each bus stream and dead-letter stream at about n entries, default 100000; see [Bus retention](OPERATIONS.md#bus-retention)) |
 | Access | `Client()` for commands the capabilities do not cover |
 | Standalone | `NewBus`, `NewKV`, `NewPubSub`, `NewLimits` build a capability over any `*redis.Client` |
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
 | Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
 | Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
+| Connections | the client's pool (10 per CPU, or `?pool_size=` in the URI) serves every call; each bus subscription also has one connection of its own to wait for messages on, so any number of subscriptions leaves the pool free. With Sentinel these belong to a second client that follows failovers too |
 | Buffers | 4 KiB read and write per pooled connection, 16 KiB per pipeline connection (go-redis defaults to 32 KiB and 128 KiB); a larger reply is still read in full. Override in the URI: `?read_buffer_size=32768&write_buffer_size=32768` |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
@@ -170,6 +174,7 @@ service.Main("orders", func(s *service.Service) error {
 | | |
 |---|---|
 | Environment | `GRPC_PORT` (default 9090), `<NAME>_GRPC` for each `Dial` target |
+| Callers | any service of the internal CA except the gateway; `grpc.New().AllowServices("billing")` admits only the named ones, as `s.ServicesOnly("billing")` does for HTTP |
 | Packages | `drivers/grpc` (the driver), `drivers/grpc/grpcx` (server and client builders, interceptors) |
 
 ### `drivers/otlp`
@@ -190,9 +195,10 @@ request) and does not forward `traceparent`; gRPC builds keep their own OpenTele
 
 | | |
 |---|---|
-| Environment | `MONGO_URI`, `MONGO_DATABASE` (default: service name with `-` replaced by `_`) |
+| Environment | `MONGO_URI`, `MONGO_DATABASE` (default: service name with `-` replaced by `_`); `MONGO_ALLOW_PLAINTEXT` |
+| TLS | `tls=true` in the URI, or `mongodb+srv://`. Required outside dev unless `MONGO_ALLOW_PLAINTEXT=true` |
 | Options | `Required()`, `Database(name)` |
-| Access | `Database()`, `Client()`; helpers `Connect`, `IsDuplicateKey`, `IsNotFound` |
+| Access | `Database()`, `Client()`; helpers `Connect`, `All` (every document of a cursor as a slice, with about a quarter of the memory `cursor.All` allocates for small documents), `IsDuplicateKey`, `IsNotFound` |
 
 ## Writing a driver
 

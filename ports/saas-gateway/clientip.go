@@ -66,20 +66,41 @@ func peerAddr(r *http.Request) (netip.Addr, string) {
 }
 
 // clientIP is the address the request came from, or, when that address is a
-// trusted proxy, the first X-Forwarded-For entry it reported. A reported
-// entry that is not an IP is ignored.
+// trusted proxy, the client address the proxies reported in X-Forwarded-For.
+//
+// Every proxy appends the address it saw, so the header is believed from the
+// right: trusted addresses are skipped and the first other one is the client.
+// What stands left of it came from the client and is never read. When every
+// entry is trusted the leftmost one is the client. An entry that is not an IP
+// address, met before the client was found, means the peer address is used.
 func (t trustedProxies) clientIP(r *http.Request) string {
 	peer, raw := peerAddr(r)
 	if !peer.IsValid() || !t.contains(peer) {
 		return raw
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if a, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-			return a.Unmap().String()
+	client := raw
+	// A proxy may add its own header line instead of extending the last one.
+	lines := r.Header.Values("X-Forwarded-For")
+	for i := len(lines) - 1; i >= 0; i-- {
+		rest, more := lines[i], true
+		for more {
+			cut := strings.LastIndexByte(rest, ',')
+			entry := strings.TrimSpace(rest[cut+1:])
+			if more = cut >= 0; more {
+				rest = rest[:cut]
+			}
+			a, err := netip.ParseAddr(entry)
+			// A zone is free text: it would let one address pass as many.
+			if err != nil || a.Zone() != "" {
+				return raw
+			}
+			client = a.Unmap().String()
+			if !t.contains(a) {
+				return client
+			}
 		}
 	}
-	return raw
+	return client
 }
 
 func isLoopback(ip string) bool { return ip == "127.0.0.1" || ip == "::1" }

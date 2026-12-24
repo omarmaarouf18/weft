@@ -220,7 +220,8 @@ Today:
 - Pub/sub channel names and payloads that cross instances, for example the revocation messages
   `{"action":"SESSION_REVOKED","sid":...}` and `{"action":"ACCOUNT_SUSPENDED","user_id":...}`.
 - The MongoDB collections and document fields the ready services write (`users` of `auth`,
-  `notifications` of `notification`).
+  `notifications` of `notification`). In `users`, `created_event_due` is present only while the user's
+  `users.created` event is still to be published.
 
 **Breaking:**
 - Renaming or re-encoding a key, stream, channel, collection, or field so that data written by an
@@ -410,7 +411,7 @@ Neither exception covers a design change that only seems like a good idea. Those
 | Operating systems and architectures | linux/amd64, linux/arm64, linux/386, linux/arm, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, freebsd/amd64, all with `CGO_ENABLED=0` | tests run on linux/amd64; the others are built and vetted in the "Go floor" job |
 | Container images | linux/amd64 | `.github/workflows/images.yml` |
 | Redis | 6.2 or later (`GETDEL`, `SET ... KEEPTTL`) | CI tests against Redis 7; 6.2 is the documented minimum ([drivers](drivers.md)), not tested |
-| MongoDB | the versions `go.mongodb.org/mongo-driver/v2` supports | CI tests against MongoDB 7 |
+| MongoDB | **6.0, 7.0, 8.0 and 9.0** | CI jobs "MongoDB 6.0" to "MongoDB 9.0" run the tests of every module with MongoDB tests (`scripts/mongo-test.sh`) on each; the gate and the stack smoke test use MongoDB 7. 6.0 has had no fixes from MongoDB since July 2025 ([lifecycle](https://www.mongodb.com/legal/support-policy/lifecycles)). `go.mongodb.org/mongo-driver/v2` also connects to 4.4 and 5.0, which are not tested |
 
 `scripts/check-versions.sh` refuses a tree where the floor in this table differs from `kit/go.mod`.
 

@@ -12,19 +12,23 @@
 //	POST /internal/users/{id}/role {"role"}   (service certificate)               -> 204
 //
 // Events: "users.created" {user_id, email, phone} when a user signs in for
-// the first time.
+// the first time. At least once: while the bus is unreachable the event stays
+// recorded with the user and is published later.
 //
 // Environment (in addition to the kit's):
 //
 //	JWT_SIGNING_KEYS         "kid:base64(seed),..." Ed25519 keys, the first signs (generate: weft keys);
 //	                         other services verify with the public halves (JWT_PUBLIC_KEYS or
 //	                         JWT_JWKS_URL pointing at /internal/jwks). Random per process in dev.
-//	OTP_KEY                  keys the one-time-code hashes (32+ bytes; random per process in dev)
+//	JWT_ISSUER               iss claim of the tokens, also required by verifiers that set it (default none)
+//	OTP_KEY                  keys the one-time-code hashes and signs the stored refresh records
+//	                         (32+ bytes; random per process in dev)
+//	INTERNAL_CALLERS         certificate names allowed on /internal/users/ (default: no other service)
 //	ACCESS_TTL               access token lifetime (default 15m)
 //	REFRESH_TTL              refresh token lifetime (default 720h)
 //	OTP_CHANNELS             "email,phone" (default both)
-//	OTP_TTL                  code lifetime (default 5m)
-//	OTP_MAX_ATTEMPTS         wrong codes before the code is burned (default 5)
+//	OTP_TTL                  code lifetime (default 5m, at most 15m)
+//	OTP_MAX_ATTEMPTS         wrong codes before the code is burned (default 5, at most 10)
 //	DEFAULT_ROLE             role of new users (default "user")
 //	EMAIL_PROVIDER           log | resend (log is dev only)
 //	RESEND_API_KEY, EMAIL_FROM
@@ -56,9 +60,20 @@ func main() {
 			return err
 		}
 		a.routes(s)
+		a.startOutbox(s)
 		return nil
 	}, service.BehindGateway(), service.With(redis.New(redis.Required()), db))
 }
+
+// refreshMargin keeps a revocation marker beyond REFRESH_TTL, so that it also
+// outlives a refresh token stored by a request in flight at the revocation.
+const refreshMargin = time.Hour
+
+// The most OTP_TTL and OTP_MAX_ATTEMPTS may be set to.
+const (
+	maxOTPTTL      = 15 * time.Minute
+	maxOTPAttempts = 10
+)
 
 // build reads configuration and wires the dependencies. Users live in db
 // (nil: in memory, dev only); codes, refresh tokens and markers in the
@@ -78,6 +93,13 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 			env.Check(errors.New("config: OTP_CHANNELS accepts only email and phone"))
 		}
 	}
+	// A 6-digit code is only safe with few tries in a short time.
+	if cfg.OTPTTL <= 0 || cfg.OTPTTL > maxOTPTTL {
+		env.Check(errors.New("config: OTP_TTL must be more than 0 and at most 15m"))
+	}
+	if cfg.MaxAttempts < 1 || cfg.MaxAttempts > maxOTPAttempts {
+		env.Check(errors.New("config: OTP_MAX_ATTEMPTS must be between 1 and 10"))
+	}
 	keys, signing := jwt.SigningKeysFromEnv(env, jwt.EnvOptions{Logger: s.Log})
 	otpSecret := env.OptionalSecret("OTP_KEY")
 	if otpSecret == "" {
@@ -85,7 +107,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 			env.Check(errors.New("config: OTP_KEY is required outside dev"))
 		} else {
 			otpSecret = randomSecret()
-			s.Log.Warn("auth: OTP_KEY unset, using a random dev key (pending codes end with the process)")
+			s.Log.Warn("auth: OTP_KEY unset, using a random dev key (pending codes and refresh tokens end with the process)")
 		}
 	}
 	senders := map[string]Sender{}
@@ -95,11 +117,12 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 	if slices.Contains(cfg.Channels, ChannelPhone) {
 		senders[ChannelPhone] = smsSender(s)
 	}
+	callers := internalCallers(s)
 	if err := env.Err(); err != nil {
 		return nil, err
 	}
 
-	jwtm, err := jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, Dev: s.Config.Dev, Logger: s.Log})
+	jwtm, err := jwt.New(jwt.Options{Keys: keys, Issuer: env.String("JWT_ISSUER", ""), Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, SessionTTL: cfg.RefreshTTL + refreshMargin, Dev: s.Config.Dev, Logger: s.Log})
 	if err != nil {
 		return nil, err
 	}
@@ -116,13 +139,16 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 	}
 	a := &Auth{
 		cfg: cfg, jwt: jwtm, users: users, kv: storeKV{s.KV}, senders: senders,
-		otpKey: deriveKey(otpSecret, "otp"), log: s.Log, svc: s, signing: signing,
+		otpKey: deriveKey(otpSecret, "otp"), refreshMAC: deriveKey(otpSecret, "refresh"), tokenMAC: deriveKey(otpSecret, "refresh-token"), callers: callers, log: s.Log, svc: s, signing: signing,
 		// A nil s.Limits (driver missing outside dev) makes these deny
 		// every request: fail closed.
 		destLimiter: ratelimit.NewRateLimiter(s.Limits, 5, 15*time.Minute, "auth:otp:dest"),
 		ipLimiter:   ratelimit.NewRateLimiter(s.Limits, 30, 15*time.Minute, "auth:otp:ip"),
-		lockout:     ratelimit.NewAuthRateLimiter(s.Limits, "auth:otp:verify"),
-		attempts:    s.Limits,
+		// Twice the codes an address may request: every code can be tried, with
+		// room for a typo, also by people behind one carrier address.
+		verifyLimiter: ratelimit.NewRateLimiter(s.Limits, 60, 15*time.Minute, "auth:otp:verify-ip"),
+		lockout:       ratelimit.NewAuthRateLimiter(s.Limits, "auth:otp:verify"),
+		attempts:      s.Limits,
 	}
 	return a, nil
 }
@@ -130,7 +156,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 func (a *Auth) routes(s *service.Service) {
 	jwtm := a.jwt
 	user := auth.RequireUser(jwtm, auth.UserOptions{})
-	internal := s.ServicesOnly() // any service of the internal CA, never the gateway
+	internal := s.ServicesOnly(a.callers...) // INTERNAL_CALLERS: these routes change roles and end sessions
 	s.HandleFunc("POST /auth/otp/request", a.requestOTP)
 	s.HandleFunc("POST /auth/otp/verify", a.verifyOTP)
 	s.HandleFunc("POST /auth/refresh", a.refresh)
@@ -138,11 +164,28 @@ func (a *Auth) routes(s *service.Service) {
 	s.Handle("GET /auth/me", user(http.HandlerFunc(a.me)))
 	if a.signing != nil {
 		// Public keys are not secret: the gateway can expose them to clients,
-		// and services fetch them on the internal route.
+		// and services fetch them on the internal route (any service: each one verifies tokens).
 		s.Handle("GET /auth/.well-known/jwks.json", a.signing.JWKSHandler())
-		s.Handle("GET /internal/jwks", internal(a.signing.JWKSHandler()))
+		s.Handle("GET /internal/jwks", s.ServicesOnly()(a.signing.JWKSHandler()))
 	}
 	s.Handle("GET /internal/users/{id}", internal(http.HandlerFunc(a.internalUser)))
 	s.Handle("POST /internal/users/{id}/revoke", internal(http.HandlerFunc(a.internalRevoke)))
 	s.Handle("POST /internal/users/{id}/role", internal(http.HandlerFunc(a.internalRole)))
+}
+
+// internalCallers names the services INTERNAL_CALLERS allows on /internal/users/.
+// Unset, it is this service's own name, so no other service gets in:
+// an empty list would mean any service of the internal CA.
+func internalCallers(s *service.Service) []string {
+	names := s.Env.List("INTERNAL_CALLERS")
+	if len(names) == 0 {
+		if !s.Config.Dev {
+			s.Log.Warn("INTERNAL_CALLERS unset: /internal/users/ refuses every other service")
+		}
+		return []string{s.Name}
+	}
+	if slices.Contains(names, s.Config.GatewayIdentity) {
+		s.Env.Check(errors.New("config: INTERNAL_CALLERS must not name the gateway, which carries public traffic"))
+	}
+	return names
 }

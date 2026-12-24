@@ -66,7 +66,9 @@ func (rl *RateLimiter) Decide(key string) Decision {
 	if rl == nil || rl.store == nil {
 		return Decision{Outcome: Unavailable, Wait: unavailableWait, Err: ErrNoStore}
 	}
-	r, err := call(func(ctx context.Context) (Result, error) { return rl.store.Allow(ctx, rl.prefix+":"+key, rl.policy) })
+	r, err := call(func(ctx context.Context) (Result, error) {
+		return rl.store.Allow(ctx, storeKey(rl.prefix, key), rl.policy)
+	})
 	if err != nil {
 		return Decision{Outcome: Unavailable, Wait: unavailableWait, Err: err}
 	}

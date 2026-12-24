@@ -9,6 +9,12 @@
 //   - Lockout: failures under a caller's Policy, per client or as one
 //     global ceiling over all clients (NewLockout).
 //
+// A key that is an IPv6 address counts as its /64 network: one customer is
+// given at least a /64, so counting single addresses would let one machine
+// take a new one, and a new budget, for every request. An IPv4 address, plain
+// or written as ::ffff:a.b.c.d, counts by itself. A key that holds more than
+// the address is used as it is.
+//
 // Every limiter fails closed: without a Store, or when the Store errors,
 // the request is denied. The core provides MemoryStore (one process);
 // drivers provide shared stores (drivers/redis).
@@ -17,6 +23,8 @@ package ratelimit
 import (
 	"context"
 	"log"
+	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -27,6 +35,21 @@ func call[T any](fn func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	return fn(ctx)
+}
+
+// storeKey is where a limiter keeps key: prefix, then key, with an IPv6
+// address widened to its /64 (see the package comment).
+func storeKey(prefix, key string) string {
+	if strings.Contains(key, ":") {
+		if ip, err := netip.ParseAddr(key); err == nil {
+			if ip = ip.Unmap().WithZone(""); ip.Is4() {
+				key = ip.String()
+			} else if n, err := ip.Prefix(64); err == nil {
+				key = n.String()
+			}
+		}
+	}
+	return prefix + ":" + key
 }
 
 // RateLimiter allows limit events per window per key.
@@ -68,7 +91,9 @@ func (rl *RateLimiter) CheckAndRecordDetailed(key string) (bool, time.Duration, 
 		log.Printf("[SECURITY CRITICAL] rate limiter has no store (FAIL CLOSED)")
 		return true, 30 * time.Second, ErrNoStore
 	}
-	r, err := call(func(ctx context.Context) (Result, error) { return rl.store.Allow(ctx, rl.prefix+":"+key, rl.policy) })
+	r, err := call(func(ctx context.Context) (Result, error) {
+		return rl.store.Allow(ctx, storeKey(rl.prefix, key), rl.policy)
+	})
 	if err != nil {
 		log.Printf("[SECURITY CRITICAL] rate limiter store error (FAIL CLOSED): %v", err)
 		return true, 30 * time.Second, nil
@@ -126,7 +151,7 @@ func isLocked(s Store, prefix, key string, failClosed time.Duration) (bool, time
 		log.Printf("[SECURITY CRITICAL] lockout limiter has no store (FAIL CLOSED)")
 		return true, failClosed
 	}
-	d, err := call(func(ctx context.Context) (time.Duration, error) { return s.Locked(ctx, prefix+":"+key) })
+	d, err := call(func(ctx context.Context) (time.Duration, error) { return s.Locked(ctx, storeKey(prefix, key)) })
 	if err != nil {
 		log.Printf("[SECURITY CRITICAL] lockout check failed (FAIL CLOSED): %v", err)
 		return true, failClosed
@@ -142,7 +167,7 @@ func recordFailure(s Store, p Policy, prefix, key string, failClosed time.Durati
 		log.Printf("[SECURITY CRITICAL] lockout limiter has no store (FAIL CLOSED)")
 		return failClosed
 	}
-	r, err := call(func(ctx context.Context) (Result, error) { return s.Record(ctx, prefix+":"+key, p) })
+	r, err := call(func(ctx context.Context) (Result, error) { return s.Record(ctx, storeKey(prefix, key), p) })
 	if err != nil {
 		log.Printf("[SECURITY CRITICAL] recording a failure failed (FAIL CLOSED): %v", err)
 		return failClosed
@@ -157,7 +182,7 @@ func reset(s Store, prefix, key string) {
 	if key == "" || s == nil {
 		return
 	}
-	if _, err := call(func(ctx context.Context) (struct{}, error) { return struct{}{}, s.Reset(ctx, prefix+":"+key) }); err != nil {
+	if _, err := call(func(ctx context.Context) (struct{}, error) { return struct{}{}, s.Reset(ctx, storeKey(prefix, key)) }); err != nil {
 		log.Printf("[ERROR] resetting a rate limiter key failed: %v", err)
 	}
 }
