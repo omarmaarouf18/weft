@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -84,6 +85,13 @@ func versionDetail(c version.PlatformVersions) string {
 	return fmt.Sprintf("latest=%s min=%s enforce=%t revision=%d", c.LatestVersion, c.MinimumSupportedVersion, c.EnforceMinimumVersion, c.Revision)
 }
 
+// currentPolicy reads the stored policy, waiting at most 2 s for MongoDB.
+func (a *Admin) currentPolicy(r *http.Request) (version.PlatformVersions, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	return a.versions.Current(ctx)
+}
+
 // writeUpdateError answers a failed UpdateConfig.
 func writeUpdateError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, version.ErrPersist) {
@@ -102,11 +110,7 @@ func (a *Admin) VersionConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		c, err := a.versions.GetConfig(r.Context())
-		if err != nil {
-			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", err)
-			return
-		}
+		c, _ := a.currentPolicy(r) // MongoDB down: the last policy seen, which is the one enforced
 		httpx.WriteJSON(w, http.StatusOK, c)
 	case http.MethodPut:
 		var req version.PlatformVersions
@@ -234,11 +238,7 @@ func (a *Admin) ReviewerVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		c, err := a.versions.GetConfig(r.Context())
-		if err != nil {
-			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", err)
-			return
-		}
+		c, _ := a.currentPolicy(r) // MongoDB down: the last policy seen, which is the one enforced
 		httpx.WriteJSON(w, http.StatusOK, c)
 	case http.MethodPut, http.MethodPost:
 		a.reviewerUpdate(w, r, reviewerID, clientIP)
@@ -258,9 +258,11 @@ func (a *Admin) reviewerUpdate(w http.ResponseWriter, r *http.Request, reviewerI
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "reason is required (1-1000 characters)"})
 		return
 	}
-	next, err := a.versions.GetConfig(r.Context())
+	// The fields left out come from MongoDB, not from this instance's cache:
+	// a cached policy could undo a change saved through another instance.
+	next, err := a.currentPolicy(r)
 	if err != nil {
-		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to read existing version config", err)
+		writeUpdateError(w, r, fmt.Errorf("%w: %w", version.ErrPersist, err))
 		return
 	}
 	if req.LatestVersion != "" {
