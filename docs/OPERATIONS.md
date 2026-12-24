@@ -87,6 +87,14 @@ group the service subscribes to:
 - `bus_stream_length`: entries in `bus:<topic>`, at most about the cap.
 - `bus_dead_letters`: entries in `bus:<topic>:dlq`. Any increase needs a look (below).
 
+### Consumers
+
+Every running instance is one consumer in its Redis consumer group, named `<host>-<pid>-<random>`. It
+removes itself when it stops; the consumers of crashed instances are removed by running ones after
+an hour, so `XINFO CONSUMERS bus:<topic> <group>` lists about as many as there are instances. A consumer
+that still has pending messages is never removed: another instance claims those first. If the Redis
+user is limited by ACL, allow `XINFO CONSUMERS` and `XGROUP DELCONSUMER`.
+
 ### Bus retention
 
 Each topic stream and each dead-letter stream is capped at about `MaxLen` entries, 100000 unless

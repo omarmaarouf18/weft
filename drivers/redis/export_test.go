@@ -6,6 +6,10 @@ import "time"
 // test sees the gauges without waiting backlogEvery.
 func BacklogEvery(every time.Duration) Option { return func(d *Driver) { d.every = every } }
 
+// SweepConsumers makes b treat consumers as stale after stale and look for
+// them every interval. Call it before Subscribe.
+func SweepConsumers(b *Bus, stale, every time.Duration) { b.staleAfter, b.sweepEvery = stale, every }
+
 // LagFor is the lag Backlog reports for a group whose XINFO lag is lag, on
 // a server whose INFO server reply is info.
 func LagFor(info string, lag int64) int64 {
