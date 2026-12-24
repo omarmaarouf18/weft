@@ -55,6 +55,10 @@ type Auth struct {
 	refreshMAC  []byte
 	destLimiter *ratelimit.RateLimiter
 	ipLimiter   *ratelimit.RateLimiter
+	// verifyLimiter bounds the codes one address may try over all
+	// destinations: the lockout and the budget below are per destination, so
+	// alone they let one client try a few codes for each of many people.
+	verifyLimiter *ratelimit.RateLimiter
 	// lockout counts wrong codes per destination across codes: 5 failures
 	// within 24h lock verification for 30s, doubling up to 5 minutes.
 	lockout *ratelimit.AuthRateLimiter
@@ -265,6 +269,10 @@ func (a *Auth) verifyOTP(w http.ResponseWriter, r *http.Request) {
 	dest, err := normalize(in.Channel, in.Destination)
 	if err != nil {
 		badRequest(w, err.Error())
+		return
+	}
+	if a.limited(w, a.verifyLimiter, httpx.GetIP(r)) {
+		a.svc.Audit.Emit(r.Context(), "otp_rate_limited", "", "", in.Channel, httpx.GetIP(r))
 		return
 	}
 	lockKey := in.Channel + ":" + dest

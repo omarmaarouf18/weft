@@ -399,6 +399,21 @@ func TestTokenVerifierFromEnv(t *testing.T) {
 		t.Fatal("an issuer without a store must refuse to revoke")
 	}
 
+	// JWT_ISSUER refuses a token that does not name that issuer.
+	s3 := newTestService(t, map[string]string{"JWT_PUBLIC_KEYS": k.Public().String(), "JWT_ISSUER": "https://auth.test"})
+	v3, err := s3.TokenVerifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3.Verify(context.Background(), tok); err == nil {
+		t.Fatal("a token without the issuer was accepted")
+	}
+	named, _ := jwt.New(jwt.Options{Keys: issuerKeys, Dev: true, Issuer: "https://auth.test"})
+	tok, _ = named.Issue(jwt.Subject{UserID: "u1"})
+	if _, err := v3.Verify(context.Background(), tok); err != nil {
+		t.Fatalf("a token of the issuer: %v", err)
+	}
+
 	s2 := newTestService(t, nil)
 	if _, err := s2.TokenVerifier(); err == nil || !strings.Contains(err.Error(), "JWT_PUBLIC_KEYS or JWT_JWKS_URL") {
 		t.Fatalf("missing keys: %v", err)

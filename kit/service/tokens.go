@@ -21,14 +21,17 @@ func (s *Service) HTTPClient() *http.Client {
 // TokenVerifier builds the verifier of end-user access tokens for a service
 // that does not issue them: keys from JWT_PUBLIC_KEYS or JWT_JWKS_URL
 // (fetched over mutual TLS; see jwt.VerifierKeysFromEnv), revocation from
-// s.KV, and revocation notices on s.PubSub. Configuration problems are returned together with the rest of
-// s.Env's.
+// s.KV, and revocation notices on s.PubSub. With JWT_ISSUER set, a token
+// whose iss claim is not that value is refused, so two environments that share
+// a key by mistake still do not accept each other's tokens. Configuration
+// problems are returned together with the rest of s.Env's.
 func (s *Service) TokenVerifier() (*jwt.Manager, error) {
 	keys := jwt.VerifierKeysFromEnv(s.Env, jwt.EnvOptions{HTTPClient: s.HTTPClient(), Logger: s.Log})
+	issuer := s.Env.String("JWT_ISSUER", "")
 	if err := s.Env.Err(); err != nil {
 		return nil, err
 	}
-	return jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, Dev: s.Config.Dev, Logger: s.Log})
+	return jwt.New(jwt.Options{Keys: keys, Issuer: issuer, Store: s.KV, Events: s.PubSub, Dev: s.Config.Dev, Logger: s.Log})
 }
 
 // ServicesOnly guards routes for other services (put them under /internal/,
