@@ -87,6 +87,44 @@ jobs:
             bash scripts/gitleaks-scan.sh range "$PUSH_BEFORE" "$GITHUB_SHA"
           fi
 
+  # The supported MongoDB versions (docs/COMPATIBILITY.md, "Supported
+  # platforms"): the tests of every module with MongoDB tests, against each
+  # server. scripts/mongo-test.sh. The gate above runs on MongoDB 7.
+  mongo:
+    name: MongoDB ${{ matrix.mongo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mongo: ['6.0', '7.0', '8.0', '9.0']
+    services:
+      mongo:
+        image: mongo:${{ matrix.mongo }}
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_MONGO_URI: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Server version under test
+        env:
+          MONGO_CONTAINER: ${{ job.services.mongo.id }}
+        run: docker exec "$MONGO_CONTAINER" mongosh --quiet --eval 'db.version()'
+
+      - name: MongoDB tests
+        run: bash scripts/mongo-test.sh
+
   # The v1 promise for Go consumers: a pull request must not break the exported
   # API of kit or a driver (docs/COMPATIBILITY.md). apidiff compares the merge
   # result with the pull request's base commit; an intended break is listed,
@@ -185,7 +223,7 @@ jobs:
         if: always()
         run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.mtls.yml --env-file deploy/.env down -v
 
-  # Beta publish: after Gate + Stack pass on a push to dev, compute the next
+  # Beta publish: after Gate, Stack and every MongoDB version pass on a push to dev, compute the next
   # beta version, create a detached release commit, tag it and push the tags
   # atomically with a GitHub App installation token, then dispatch release.yml (GitHub skips push
   # events when more than three tags are pushed at once). release.yml creates
@@ -194,7 +232,7 @@ jobs:
   publish-beta:
     name: Publish Beta
     runs-on: ubuntu-latest
-    needs: [gate, stack]
+    needs: [gate, stack, mongo]
     if: github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     timeout-minutes: 15
     permissions:
