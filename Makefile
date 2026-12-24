@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test fuzz new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -71,6 +71,11 @@ go-floor:
 
 test:
 	@go test -race ./kit/... ./services/... ./examples/... ./tools/...
+
+# make fuzz [PKG=./kit/ws] [FUZZTIME=1m] — run every fuzz target, or those of one package,
+# for FUZZTIME each (default 10s). docs/CI_CD_AND_HOOKS.md, "Fuzzing".
+fuzz:
+	@FUZZTIME="$(or $(FUZZTIME),10s)" bash scripts/fuzz.sh $(PKG)
 
 # make outage-test — kill Redis, MongoDB and the token issuer under running components
 # and check that they deny, then recover without a restart (docs/OPERATIONS.md,

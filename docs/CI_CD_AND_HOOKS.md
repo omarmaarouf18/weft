@@ -64,10 +64,28 @@ gives the gateway a public TLS certificate: a plain public listener next to TLS 
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |
 | `consumer-test.yml` | nightly cron, pull requests touching the script or a `go.mod`, workflow_dispatch (version or ref) | clean-room consumer test: a fresh module outside the repo `go get`s kit and each driver, builds and runs a minimal service (`scripts/consumer-test.sh`, docs/WORKFLOW.md "Consumer test"); `release-stable.yml` runs the same script before the tags (the commit) and after them (the tags) |
 | `codeql.yml` | push to dev/main, pull requests, weekly cron | CodeQL analysis of the Go modules (built per `go.work` module, `security-extended` queries) and of the workflows; results under Security → Code scanning. GitHub's "default setup" must stay off, because it cannot coexist with this workflow |
+| `fuzz.yml` | pull requests (10 s per target), nightly cron (5 min per target), workflow_dispatch (any time per target) | runs every fuzz target in the workspace (`scripts/fuzz.sh`, see "Fuzzing" below); a failing input is uploaded as an artifact |
 | `go-upgrade.yml` | daily and Monday cron, `workflow_dispatch` | daily: fix reachable vulnerabilities that have a fix (Go release and dependencies), run the gate, open the PR and optionally auto-merge it; Mondays: routine Go bump (>= 14d old) behind the full gate, dry run for now |
 | `dependabot.yml` | weekly | Go modules, Actions and base images, grouped, targeting `dev` |
 
 Actions are pinned to full commit SHAs with the version in a comment; dependabot keeps them current.
+
+### Fuzzing (`fuzz.yml`)
+
+The parsers that read untrusted input have Go native fuzz targets (`func FuzzX` in a package's
+`fuzz_test.go`): tokens, JWKS and key lists (`kit/auth/jwt`), environment values (`kit/config`),
+pagination (`kit/httpx`), WebSocket frames (`kit/ws`), stored files (`kit/storage`) and the certificate
+name (`kit/tlsx`). Their seeds run in every `go test`, so in the gate too. `scripts/fuzz.sh`
+(`make fuzz [PKG=./kit/ws] [FUZZTIME=1m]`) finds every target and generates new inputs; a new target
+needs no registration.
+
+When a target fails, Go writes the input to `<package>/testdata/fuzz/<target>/`. In CI, download the
+`fuzz-failures` artifact into the repository root, reproduce with `go test ./<package>`, and commit
+the file with the fix: it is the regression test. The repository is public, so its logs and artifacts
+are too: treat a crash that an outsider can trigger as a security report (`SECURITY.md`).
+
+Packages that own goroutines (`kit/bus`, `kit/ws`, `kit/auth/jwt`) check in `TestMain` that their tests
+leave none behind (`go.uber.org/goleak`).
 
 ### API compatibility job (`ci.yml`)
 
