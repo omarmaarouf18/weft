@@ -60,7 +60,7 @@ Tests: `TestUsersCreatedPayload`, `TestUsersCreatedSurvivesABusOutage` and `Test
 | Producer | any service; the same input as `POST /internal/notifications` |
 | Consumer | `services/notification` (group `notification`): validates, stores in the user's inbox, pushes to the user's sockets |
 | Payload | a JSON object |
-| Delivery | at least once. An invalid payload is dead-lettered at once (`bus.Permanent`); a storage failure is retried up to `MaxDeliveries` (5), then dead-lettered |
+| Delivery | at least once. An invalid payload is dead-lettered at once (`bus.Permanent`); a storage failure is retried up to `MaxDeliveries` (5), then dead-lettered. A redelivered message stays one notification with one id (its live push may repeat). Publishing the event again, or `weft dlq replay`, is a new message |
 
 | Field | Type | Required | Rule |
 |---|---|---|---|
@@ -76,7 +76,8 @@ Example (committed as `services/notification/testdata/notifications.send.json`):
 ```
 
 Tests: `TestNotificationsSendContract` (the fixture and the fixture plus an unknown field are
-delivered) and `TestNotificationsSendInvalidIsDeadLettered` in `services/notification`.
+delivered), `TestNotificationsSendInvalidIsDeadLettered` and `TestRedeliveredMessageIsStoredOnce` in
+`services/notification`.
 
 ## Pub/sub channels
 

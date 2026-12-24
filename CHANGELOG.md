@@ -273,6 +273,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   listener; `TLS_*` files (outbound only) never do.
 - `svcclient`: a negative `MaxRetries` now means no retries (one attempt); before, GET and HEAD returned a
   nil response with a nil error. The retry loop always makes at least one attempt (#148).
+- `services/notification`: a `notifications.send` message that was delivered again (for example because the
+  first write timed out after it was stored) created a second notification. The id now derives from
+  the message, so it stays one.
 
 ### Build, release and tooling
 
