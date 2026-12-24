@@ -220,6 +220,8 @@ authenticated routes), or the service stops at start-up on `JWT_SECRET`.
 - The gateway no longer sends `X-Gateway-Secret`. **A backend that is not on weft and checks that
   header (or `X-Internal-Token`) will start refusing traffic**; give it a check on the gateway's
   certificate instead. The gateway still strips both headers from client requests.
+- `TRUSTED_PROXIES` must list **every** proxy in front of the gateway, not only the last one: the
+  client is the rightmost `X-Forwarded-For` address that is not listed ([gateway.md, G6](gateway.md)).
 - Outside dev a caller without a verified certificate gets 401, a caller with the wrong name gets 403.
   In dev calls without a certificate are let through.
 

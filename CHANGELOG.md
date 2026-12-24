@@ -114,6 +114,13 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   the in-memory store and the Redis driver (one `MGET`) implement it, and a store without it is read
   marker by marker as before.
 
+**Gateway client address**
+- Behind a proxy listed in `TRUSTED_PROXIES`, the gateway (and `ports/saas-gateway` with
+  `TRUSTED_PROXY_IPS`) now takes the client address from the right of `X-Forwarded-For`: the first
+  address that is not listed, not the first entry. A deployment with more than one proxy in front (for
+  example a CDN before the TLS terminator) must list all of them, or the nearest unlisted proxy is
+  seen as the client ([gateway.md, G6](docs/gateway.md)).
+
 ### Added
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite

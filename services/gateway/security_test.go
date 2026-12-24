@@ -337,3 +337,20 @@ func TestWebSocketOriginThroughTheGateway(t *testing.T) {
 	}
 	c.Close()
 }
+
+// TestAppendingProxyCannotBeUsedToPickABucket: behind a trusted proxy that
+// appends to X-Forwarded-For, what the client wrote stays on the left and must
+// not choose the rate-limit bucket.
+func TestAppendingProxyCannotBeUsedToPickABucket(t *testing.T) {
+	g := newRig(t, map[string]string{"RATE_LIMIT_PER_MIN": "3", "TRUSTED_PROXIES": "127.0.0.1"}, orders, nil)
+	passed := 0
+	for i := 0; i < 12; i++ {
+		xff := "10.0.0." + strconv.Itoa(i+1) + ", 203.0.113.7"
+		if r := send(t, "GET", g.url+"/orders/1", "X-Forwarded-For", xff); r.StatusCode == http.StatusOK {
+			passed++
+		}
+	}
+	if passed != 3 {
+		t.Fatalf("%d of 12 requests from one client passed a limit of 3", passed)
+	}
+}

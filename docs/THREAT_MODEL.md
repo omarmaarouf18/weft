@@ -26,7 +26,7 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 
 | | Threat | Control | Test |
 |---|---|---|---|
-| S | A client forges its address to escape the rate limit or to mislead the logs and the upstream | `X-Forwarded-For` trusted only from `TRUSTED_PROXIES`; the upstream gets one address in `X-Forwarded-For` and `X-Real-IP`; a client's `Forwarded` is dropped | `services/gateway` `TestSpoofedAddressesDoNotEscapeTheRateLimit`, `TestGatewayGuarantees` (G6) |
+| S | A client forges its address to escape the rate limit or to mislead the logs and the upstream | `X-Forwarded-For` trusted only from `TRUSTED_PROXIES`, and read from the right, so what a client wrote before an appending proxy is not used; the upstream gets one address in `X-Forwarded-For` and `X-Real-IP`; a client's `Forwarded` is dropped | `services/gateway` `TestSpoofedAddressesDoNotEscapeTheRateLimit`, `TestAppendingProxyCannotBeUsedToPickABucket`, `TestGatewayGuarantees` (G6) |
 | S | A client sends the removed shared-secret headers to a backend that still trusts them | `X-Internal-Token` and `X-Gateway-Secret` are deleted from every request | `services/gateway` `TestSecretHeadersCannotBeSmuggled`, `TestGatewayGuarantees` (G5) |
 | E | A client reaches a service-to-service route | `/internal/` refused in any case and position, encoded dots and slashes and backslashes refused | `services/gateway` `TestHostilePaths`, `TestGatewayGuarantees` (G3, G4) |
 | T | Request smuggling slips a second request past the gateway's checks | conflicting or malformed framing refused | `services/gateway` `TestRequestSmuggling` |
