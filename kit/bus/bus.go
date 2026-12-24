@@ -121,7 +121,10 @@ func SubscribeSettings(opts ...SubscribeOption) SubscribeConfig {
 	return c
 }
 
-// Concurrency sets how many handlers run in parallel in this instance (default 1).
+// Concurrency sets how many handlers run in parallel in this instance (default
+// 1, which handles messages one by one, in order). When order does not matter,
+// a higher value is much faster: every message costs at least one round trip to
+// the broker for its acknowledgement.
 func Concurrency(n int) SubscribeOption {
 	return func(o *SubscribeConfig) {
 		if n > 0 {

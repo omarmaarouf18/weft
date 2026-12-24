@@ -21,6 +21,12 @@ type ConnectOptions struct {
 
 // Connect builds a client and pings it (5 s bound).
 func Connect(ctx context.Context, o ConnectOptions) (*goredis.Client, error) {
+	return connect(ctx, o, 0)
+}
+
+// connect is Connect with the pool size of a Sentinel client (0 is the
+// go-redis default; without Sentinel, the URI sets it).
+func connect(ctx context.Context, o ConnectOptions, sentinelPool int) (*goredis.Client, error) {
 	var rdb *goredis.Client
 	master := ""
 	if len(o.SentinelAddrs) > 0 {
@@ -39,6 +45,7 @@ func Connect(ctx context.Context, o ConnectOptions) (*goredis.Client, error) {
 			SentinelAddrs:           o.SentinelAddrs,
 			Password:                password,
 			SentinelPassword:        o.SentinelPassword,
+			PoolSize:                sentinelPool,
 			ReadBufferSize:          connBufferSize,
 			WriteBufferSize:         connBufferSize,
 			PipelineReadBufferSize:  pipelineBufferSize,

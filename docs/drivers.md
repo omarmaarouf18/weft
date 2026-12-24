@@ -137,7 +137,7 @@ your service, behind an interface of your own with an in-memory twin for tests (
 
 ### `drivers/redis`
 
-Provides all four capabilities over one connection.
+Provides all four capabilities over one client.
 
 | | |
 |---|---|
@@ -148,6 +148,7 @@ Provides all four capabilities over one connection.
 | Keys | bus: `bus:<topic>`, `bus:<topic>:dlq`; rate limits: `ratelimit:count:<key>`, `ratelimit:lockout:<key>`; kv: your keys |
 | Metrics | `bus_consumer_pending`, `bus_consumer_lag`, `bus_stream_length`, `bus_dead_letters` per subscribed topic and group, read every 15 s ([OPERATIONS.md](OPERATIONS.md#metrics-prometheus-text-format)); `Bus.Backlog` returns the same numbers |
 | Needs | Redis 6.2 or later (`GETDEL`, `SET ... KEEPTTL`); Redis 7 for `bus_consumer_lag` (older servers report -1) |
+| Connections | the client's pool (10 per CPU, or `?pool_size=` in the URI) serves every call; each bus subscription also has one connection of its own to wait for messages on, so any number of subscriptions leaves the pool free. With Sentinel these belong to a second client that follows failovers too |
 | Buffers | 4 KiB read and write per pooled connection, 16 KiB per pipeline connection (go-redis defaults to 32 KiB and 128 KiB); a larger reply is still read in full. Override in the URI: `?read_buffer_size=32768&write_buffer_size=32768` |
 | Tests | miniredis always; a real Redis 7 when `TEST_REDIS_URI` is set (CI), which the tests flush |
 
@@ -192,7 +193,7 @@ request) and does not forward `traceparent`; gRPC builds keep their own OpenTele
 |---|---|
 | Environment | `MONGO_URI`, `MONGO_DATABASE` (default: service name with `-` replaced by `_`) |
 | Options | `Required()`, `Database(name)` |
-| Access | `Database()`, `Client()`; helpers `Connect`, `IsDuplicateKey`, `IsNotFound` |
+| Access | `Database()`, `Client()`; helpers `Connect`, `All` (every document of a cursor as a slice, with about a quarter of the memory `cursor.All` allocates for small documents), `IsDuplicateKey`, `IsNotFound` |
 
 ## Writing a driver
 

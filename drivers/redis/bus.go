@@ -41,6 +41,7 @@ type BusOptions struct {
 // dead-letter stream per topic.
 type Bus struct {
 	rdb      *goredis.Client
+	readers  *goredis.Client // for blocking reads, or nil (see reader)
 	prefix   string
 	maxLen   int64
 	log      *slog.Logger
@@ -331,8 +332,10 @@ type redisSub struct {
 func (s *redisSub) readLoop(ctx context.Context) {
 	defer s.wg.Wait()
 	stream := s.b.stream(s.topic)
+	rdb, done := s.b.reader()
+	defer done()
 	for ctx.Err() == nil {
-		res, err := s.b.rdb.XReadGroup(ctx, &goredis.XReadGroupArgs{
+		res, err := rdb.XReadGroup(ctx, &goredis.XReadGroupArgs{
 			Group:    s.group,
 			Consumer: s.b.consumer,
 			Streams:  []string{stream, ">"},

@@ -1,4 +1,4 @@
-// Package redis is the Redis driver for weft services. One connection
+// Package redis is the Redis driver for weft services. One client
 // provides every capability of the kit:
 //
 //   - bus.Bus on Redis Streams consumer groups (durable, at least once)
@@ -135,6 +135,13 @@ func (d *Driver) Open(ctx context.Context, s *service.Service) error {
 	var caps service.Capabilities
 	if d.provide[CapBus] {
 		b := NewBus(rdb, BusOptions{Logger: s.Log, MaxLen: d.maxLen})
+		if d.client == nil && len(d.conn.SentinelAddrs) > 0 {
+			readers, err := b.openReaders(ctx, d.conn)
+			if err != nil {
+				return err
+			}
+			s.OnShutdown(func(context.Context) error { return readers.Close() })
+		}
 		caps.Bus = b
 		if s.Metrics != nil {
 			wctx, stop := context.WithCancel(context.WithoutCancel(ctx))

@@ -1,6 +1,10 @@
 package redis
 
-import "time"
+import (
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+)
 
 // BacklogEvery shortens how often the driver reads the bus backlog, so a
 // test sees the gauges without waiting backlogEvery.
@@ -13,4 +17,11 @@ func LagFor(info string, lag int64) int64 {
 		return -1
 	}
 	return lag
+}
+
+// ReadsThrough reports whether b waits for messages on rdb itself.
+func ReadsThrough(b *Bus, rdb *goredis.Client) bool {
+	c, done := b.reader()
+	defer done()
+	return c == rdb
 }
