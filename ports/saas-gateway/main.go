@@ -23,7 +23,7 @@
 //	ALLOWED_ORIGIN         browser origins allowed (comma-separated, default http://localhost:3000; "*" in dev only)
 //	TRUSTED_PROXY_IPS      the edge proxy: IPs or CIDR ranges allowed to report X-Forwarded-For (default 127.0.0.1,::1)
 //	ADMIN_API_TOKEN        operator credential of /api/v1/admin/version-config
-//	VERSION_CACHE_TTL      how long a read of the version policy is reused (default 5s; 0 reads MongoDB on every request)
+//	VERSION_CACHE_TTL      age at which the version policy is read again, in the background (default 5s; 0 reads MongoDB on every request)
 //	LEGACY_GATEWAY_SECRET  optional: sent as X-Gateway-Secret while a backend is still the original service
 //	LEGACY_INTERNAL_TOKEN  optional: sent to auth-service as X-Internal-Token while it is still the original service
 package main

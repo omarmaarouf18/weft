@@ -3,6 +3,7 @@ package version
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/testutil"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const goodURL = "https://github.com/o/r/releases/latest/download/app.apk"
@@ -149,6 +151,157 @@ func TestMongoSeedsAndSharesPolicy(t *testing.T) {
 	}
 	if _, err := down.UpdateConfig(ctx, up); !errors.Is(err, ErrPersist) {
 		t.Errorf("update with MongoDB down: %v, want ErrPersist", err)
+	}
+}
+
+// hungStore is a Store whose MongoDB accepts connections and never answers.
+func hungStore(t *testing.T, ttl time.Duration) *Store {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+		}
+	}()
+	client, err := mongo.Connect(options.Client().ApplyURI("mongodb://" + ln.Addr().String() + "/?directConnection=true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = client.Disconnect(ctx)
+	})
+	s := &Store{cached: DefaultVersions(), coll: client.Database("x").Collection(CollectionName), ttl: ttl}
+	s.cached.LatestVersion = "7.0.0"
+	return s
+}
+
+// TestHungMongoNeverDelaysTheGate: a database that stops answering used to
+// add 2 s to every API request, because each one waited for its own read.
+func TestHungMongoNeverDelaysTheGate(t *testing.T) {
+	s := hungStore(t, time.Millisecond)
+	get := func() time.Duration {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		if c, err := s.GetConfig(ctx); err != nil || c.LatestVersion != "7.0.0" {
+			t.Fatalf("policy: %+v %v", c, err)
+		}
+		return time.Since(start)
+	}
+	// Before, during and after the first background read fails.
+	for deadline := time.Now().Add(readTimeout + 300*time.Millisecond); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if d := get(); d > 500*time.Millisecond {
+			t.Fatalf("GetConfig took %v with MongoDB hung", d)
+		}
+	}
+	s.mu.Lock()
+	failing, refreshing := s.failing, s.refreshing
+	s.mu.Unlock()
+	if !failing || refreshing {
+		t.Errorf("after the read timed out: failing %v, refreshing %v (want no new read for %v)", failing, refreshing, retryEvery)
+	}
+}
+
+// TestHungMongoWithoutCache: ttl 0 waits for its own read, but only until one
+// has failed.
+func TestHungMongoWithoutCache(t *testing.T) {
+	s := hungStore(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if c, err := s.GetConfig(ctx); err != nil || c.LatestVersion != "7.0.0" {
+		t.Fatalf("first read: %+v %v", c, err)
+	}
+	start := time.Now()
+	if c, err := s.GetConfig(context.Background()); err != nil || c.LatestVersion != "7.0.0" || time.Since(start) > 50*time.Millisecond {
+		t.Errorf("after a failed read: %+v %v in %v", c, err, time.Since(start))
+	}
+	if _, err := s.Current(ctx); err == nil {
+		t.Error("Current hid the failed read")
+	}
+}
+
+// TestCancelledReadIsNotAnOutage: a client that disconnects says nothing
+// about MongoDB.
+func TestCancelledReadIsNotAnOutage(t *testing.T) {
+	s := hungStore(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = s.GetConfig(ctx)
+	if s.failing {
+		t.Error("a cancelled request marked MongoDB as failing")
+	}
+}
+
+// TestMongoRefreshesInBackground: past the ttl a change made through another
+// instance is picked up, an outage keeps the last policy, and reads resume
+// after it.
+func TestMongoRefreshesInBackground(t *testing.T) {
+	if os.Getenv("TEST_MONGO_URI") == "" {
+		t.Skip("TEST_MONGO_URI unset (CI runs it)")
+	}
+	ctx := context.Background()
+	client, db, err := weftmongo.Connect(ctx, os.Getenv("TEST_MONGO_URI"), testutil.ID("gateway_bg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Drop(ctx); _ = client.Disconnect(ctx) })
+	a, err := NewMongo(ctx, db, 30*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewMongo(ctx, db, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			c, _ := a.GetConfig(ctx)
+			if c.LatestVersion == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("still sees %q, want %q", c.LatestVersion, want)
+			}
+		}
+	}
+	up := DefaultVersions()
+	up.LatestVersion, up.DownloadURL = "3.0.0", goodURL
+	if _, err := b.UpdateConfig(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("3.0.0")
+
+	// A failed read earlier: the next background read is due and succeeds.
+	a.mu.Lock()
+	a.failing, a.tried = true, time.Now().Add(-retryEvery)
+	a.mu.Unlock()
+	up.LatestVersion = "4.0.0"
+	if _, err := b.UpdateConfig(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("4.0.0")
+
+	// Current ignores the ttl.
+	up.LatestVersion = "5.0.0"
+	if _, err := a.UpdateConfig(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := b.GetConfig(ctx); c.LatestVersion != "4.0.0" {
+		t.Errorf("inside the ttl: %q", c.LatestVersion)
+	}
+	if c, err := b.Current(ctx); err != nil || c.LatestVersion != "5.0.0" {
+		t.Errorf("Current: %q %v", c.LatestVersion, err)
 	}
 }
 
