@@ -90,7 +90,7 @@ Every implementation passes the same conformance suite (`bustest`, `kvtest`, `pu
 | `drivers/grpc` | gRPC server and client (own module, opt-in with `service.With`): mTLS and certificate identity, tracing, metrics, recovery, health, retries |
 | `ws` | WebSocket hub: rooms, per-user delivery, cross-instance fan-out, disconnect on revocation |
 | `obs` | Prometheus metrics (HTTP, gRPC, bus), OpenTelemetry propagation, liveness and readiness |
-| `httpx` | Middleware, safe errors, request ids, security-event auditor |
+| `httpx` | Middleware, safe errors, request ids, security-event auditor, proxy buffers |
 | `tlsx` | TLS loading and the transport policy (mutual TLS outside dev) |
 | `logx` | Structured logging with secret redaction |
 | `testutil` | Test helpers |

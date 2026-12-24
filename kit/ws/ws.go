@@ -83,6 +83,10 @@ type Hub struct {
 	rooms  map[string]map[*Conn]struct{}
 	conns  map[*Conn]struct{}
 	closed bool
+	// The connections of each user and of each session, so that a connect, a
+	// suspension or a sign-out does not look at everybody else's.
+	users    map[string]map[*Conn]struct{}
+	sessions map[string]map[*Conn]struct{}
 
 	sub  pubsub.Subscription
 	once sync.Once
@@ -97,6 +101,7 @@ type Conn struct {
 	send chan []byte
 
 	opened time.Time
+	key    Identity // as filed in Hub.users and Hub.sessions
 
 	mu     sync.Mutex
 	rooms  map[string]struct{}
@@ -146,6 +151,8 @@ func NewHubContext(ctx context.Context, o Options) (*Hub, error) {
 		instance: randomID(),
 		rooms:    map[string]map[*Conn]struct{}{},
 		conns:    map[*Conn]struct{}{},
+		users:    map[string]map[*Conn]struct{}{},
+		sessions: map[string]map[*Conn]struct{}{},
 	}
 	h.upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: h.checkOrigin}
 	if o.PubSub != nil {
@@ -217,7 +224,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, id Identity, onMessa
 	if err != nil {
 		return err // the upgrader already replied
 	}
-	c := &Conn{Identity: id, ID: randomID(), hub: h, ws: wsc, send: make(chan []byte, h.o.SendBuffer), rooms: map[string]struct{}{}, opened: time.Now()}
+	c := &Conn{Identity: id, ID: randomID(), hub: h, ws: wsc, send: make(chan []byte, h.o.SendBuffer), rooms: map[string]struct{}{}, opened: time.Now(), key: id}
 	h.mu.Lock()
 	if h.closed {
 		// Close has already disconnected everyone it knew about: nothing
@@ -228,13 +235,15 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, id Identity, onMessa
 		return errors.New("ws: hub closed")
 	}
 	h.conns[c] = struct{}{}
+	file(h.users, id.UserID, c)
+	if id.SID != "" {
+		file(h.sessions, id.SID, c)
+	}
 	// Bound connections per user: a client stuck in a reconnect loop (or a
 	// hostile one) cannot exhaust the instance. The oldest goes first.
 	var mine []*Conn
-	for other := range h.conns {
-		if other.UserID == id.UserID {
-			mine = append(mine, other)
-		}
+	if len(h.users[id.UserID]) > h.o.MaxConnsPerUser {
+		mine = list(h.users[id.UserID])
 	}
 	h.mu.Unlock()
 	if len(mine) > h.o.MaxConnsPerUser {
@@ -320,19 +329,44 @@ func (c *Conn) closeLocked() {
 		}
 		c.hub.mu.Lock()
 		delete(c.hub.conns, c)
+		unfile(c.hub.users, c.key.UserID, c)
+		unfile(c.hub.sessions, c.key.SID, c)
 		c.hub.mu.Unlock()
 	}()
 }
 
 func (h *Hub) removeFromRoom(c *Conn, room string) {
 	h.mu.Lock()
-	if m := h.rooms[room]; m != nil {
+	unfile(h.rooms, room, c)
+	h.mu.Unlock()
+}
+
+// file adds c to the set at key.
+func file(sets map[string]map[*Conn]struct{}, key string, c *Conn) {
+	m := sets[key]
+	if m == nil {
+		m = map[*Conn]struct{}{}
+		sets[key] = m
+	}
+	m[c] = struct{}{}
+}
+
+// unfile removes c from the set at key, and the set once it is empty.
+func unfile(sets map[string]map[*Conn]struct{}, key string, c *Conn) {
+	if m := sets[key]; m != nil {
 		delete(m, c)
 		if len(m) == 0 {
-			delete(h.rooms, room)
+			delete(sets, key)
 		}
 	}
-	h.mu.Unlock()
+}
+
+func list(set map[*Conn]struct{}) []*Conn {
+	out := make([]*Conn, 0, len(set))
+	for c := range set {
+		out = append(out, c)
+	}
+	return out
 }
 
 func (c *Conn) readPump(onMessage Handler) {
@@ -413,8 +447,8 @@ func (h *Hub) SendToUser(ctx context.Context, userID string, msg []byte) error {
 func (h *Hub) DisconnectUser(userID, sid string) {
 	h.mu.RLock()
 	var victims []*Conn
-	for c := range h.conns {
-		if c.UserID == userID && (sid == "" || c.SID == sid) {
+	for c := range h.users[userID] {
+		if sid == "" || c.key.SID == sid {
 			victims = append(victims, c)
 		}
 	}
@@ -471,12 +505,7 @@ func (h *Hub) onAccountEvent(payload []byte) {
 		h.DisconnectUser(ev.UserID, "")
 	case ev.Action == "SESSION_REVOKED" && ev.SID != "":
 		h.mu.RLock()
-		var victims []*Conn
-		for c := range h.conns {
-			if c.SID == ev.SID {
-				victims = append(victims, c)
-			}
-		}
+		victims := list(h.sessions[ev.SID])
 		h.mu.RUnlock()
 		for _, c := range victims {
 			c.Close()
