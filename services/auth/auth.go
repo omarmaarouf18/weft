@@ -385,6 +385,9 @@ func (a *Auth) issue(ctx context.Context, u *User, sid, client string, amr []str
 	return &TokenResponse{AccessToken: access, RefreshToken: refresh, TokenType: "Bearer", ExpiresIn: int(a.jwt.AccessTTL().Seconds()), User: u}, nil
 }
 
+// refresh exchanges a refresh token. The old token is consumed last, once
+// everything that can fail has succeeded: after an outage the client retries
+// with the same token, and that retry must not look like theft.
 func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		RefreshToken string `json:"refresh_token"`
@@ -393,18 +396,28 @@ func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "refresh_token is required")
 		return
 	}
+	ctx := r.Context()
 	key := refreshKey(in.RefreshToken)
-	raw, err := a.kv.Get(r.Context(), key)
 	unauthorized := func() {
 		httpx.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid refresh token", "code": httpx.ErrCodeInvalidToken})
 	}
-	if errors.Is(err, errNoKey) {
-		a.detectReuse(r, in.RefreshToken)
+	unavailable := func(err error) {
+		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "service unavailable", err)
+	}
+	reused := func() {
+		if err := a.detectReuse(r, in.RefreshToken); err != nil {
+			unavailable(err)
+			return
+		}
 		unauthorized()
+	}
+	raw, err := a.kv.Get(ctx, key)
+	if errors.Is(err, errNoKey) {
+		reused()
 		return
 	}
 	if err != nil {
-		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "service unavailable", err)
+		unavailable(err)
 		return
 	}
 	var rec refreshRecord
@@ -412,45 +425,94 @@ func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 		unauthorized()
 		return
 	}
+	u, err := a.users.Get(ctx, rec.UserID)
+	if errors.Is(err, errNotFound) {
+		_ = a.kv.Del(ctx, key) // it can never work again
+		unauthorized()
+		return
+	}
+	if err != nil {
+		unavailable(err)
+		return
+	}
+	resp, err := a.issue(ctx, u, rec.SID, rec.Client, rec.AMR)
+	if err != nil {
+		unavailable(err)
+		return
+	}
+	// Until the response is written nobody holds the new tokens, so on every
+	// path that refuses, dropping the stored one is only cleanup.
+	discard := func() { _ = a.kv.Del(ctx, refreshKey(resp.RefreshToken)) }
+
+	// A revoked session or user cannot be refreshed back to life. Checked
+	// after issuing: a revocation that arrives later also covers the new pair.
+	revoked, err := a.refreshRevoked(ctx, rec)
+	if err != nil {
+		discard()
+		unavailable(err)
+		return
+	}
+	if revoked {
+		discard()
+		_ = a.kv.Del(ctx, key)
+		unauthorized()
+		return
+	}
+	// The used mark is written before the token is consumed, or a failure in
+	// between would leave a consumed token whose reuse goes unnoticed. It is
+	// only looked at once the token itself is gone.
+	if err := a.kv.Set(ctx, usedKey(in.RefreshToken), rec.SID, a.cfg.RefreshTTL); err != nil {
+		discard()
+		unavailable(err)
+		return
+	}
 	// Rotation: the old token is consumed atomically; a second use fails.
-	if deleted, err := a.kv.DelIfExists(r.Context(), key); err != nil || !deleted {
-		a.detectReuse(r, in.RefreshToken)
-		unauthorized()
-		return
-	}
-	_ = a.kv.Set(r.Context(), usedKey(in.RefreshToken), rec.SID, a.cfg.RefreshTTL)
-	u, err := a.users.Get(r.Context(), rec.UserID)
+	deleted, err := a.kv.DelIfExists(ctx, key)
 	if err != nil {
-		unauthorized()
+		discard()
+		unavailable(err)
 		return
 	}
-	// A revoked session or user cannot be refreshed back to life.
-	if err := a.jwt.CheckRevocation(r.Context(), &jwt.Claims{SID: rec.SID}); err != nil {
-		unauthorized()
-		return
-	}
-	if revoked, err := a.revokedAfter(r.Context(), u.ID, rec.IssuedAt); err != nil || revoked {
-		unauthorized()
-		return
-	}
-	resp, err := a.issue(r.Context(), u, rec.SID, rec.Client, rec.AMR)
-	if err != nil {
-		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
+	if !deleted {
+		discard()
+		reused()
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// detectReuse revokes the session of a refresh token that was already used.
-func (a *Auth) detectReuse(r *http.Request, token string) {
-	sid, err := a.kv.Get(r.Context(), usedKey(token))
-	if err != nil || sid == "" {
-		return
+// refreshRevoked reports whether the session or the user of rec was revoked.
+// An error means the store could not say.
+func (a *Auth) refreshRevoked(ctx context.Context, rec refreshRecord) (bool, error) {
+	err := a.jwt.CheckRevocation(ctx, &jwt.Claims{SID: rec.SID})
+	if errors.Is(err, jwt.ErrSessionRevoked) || errors.Is(err, jwt.ErrTokenRevoked) {
+		return true, nil
 	}
-	if err := a.jwt.RevokeSession(r.Context(), sid); err != nil {
+	if err != nil {
+		return false, err
+	}
+	return a.revokedAfter(ctx, rec.UserID, rec.IssuedAt)
+}
+
+// detectReuse revokes the session of a refresh token that was already used.
+// An error means that could not be decided or done, so the caller must not
+// answer as if it was.
+func (a *Auth) detectReuse(r *http.Request, token string) error {
+	sid, err := a.kv.Get(r.Context(), usedKey(token))
+	if errors.Is(err, errNoKey) || (err == nil && sid == "") {
+		return nil // never issued, or expired
+	}
+	if err != nil {
+		return err
+	}
+	detail := "session revoked"
+	err = a.jwt.RevokeSession(r.Context(), sid)
+	if err != nil {
+		detail = "session not revoked"
 		a.log.Error("revoking session after refresh token reuse failed", slog.String("error", err.Error()))
 	}
-	a.svc.Audit.Emit(r.Context(), "refresh_token_reuse", "", "", "session revoked", httpx.GetIP(r))
+	a.svc.Audit.Emit(r.Context(), "refresh_token_reuse", "", "", detail, httpx.GetIP(r))
+	return err
 }
 
 // revokedAfter reports whether "sign out everywhere" ran for userID at or
@@ -542,8 +604,13 @@ func (a *Auth) internalRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
 		return
 	}
-	// Existing tokens carry the old role; sign the user out so the new one applies.
-	_ = a.jwt.RevokeAllUserTokens(r.Context(), id)
 	a.svc.Audit.Emit(r.Context(), "role_changed", id, "", in.Role, "")
+	// Existing tokens carry the old role; sign the user out so the new one
+	// applies. Until that is done the change is not: the caller retries, which
+	// is safe because both steps can be repeated.
+	if err := a.jwt.RevokeAllUserTokens(r.Context(), id); err != nil {
+		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "service unavailable", err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

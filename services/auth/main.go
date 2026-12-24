@@ -60,6 +60,10 @@ func main() {
 	}, service.BehindGateway(), service.With(redis.New(redis.Required()), db))
 }
 
+// refreshMargin keeps a revocation marker beyond REFRESH_TTL, so that it also
+// outlives a refresh token stored by a request in flight at the revocation.
+const refreshMargin = time.Hour
+
 // build reads configuration and wires the dependencies. Users live in db
 // (nil: in memory, dev only); codes, refresh tokens and markers in the
 // service's kv.Store; rate limits in its ratelimit.Store.
@@ -99,7 +103,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 		return nil, err
 	}
 
-	jwtm, err := jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, Dev: s.Config.Dev, Logger: s.Log})
+	jwtm, err := jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, SessionTTL: cfg.RefreshTTL + refreshMargin, Dev: s.Config.Dev, Logger: s.Log})
 	if err != nil {
 		return nil, err
 	}

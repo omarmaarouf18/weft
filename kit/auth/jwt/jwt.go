@@ -56,7 +56,8 @@ const (
 	// to anything that does not check the revocation store.
 	DefaultAccessTTL = 15 * time.Minute
 	// RefreshWindow is how long after expiry a token may still be exchanged
-	// for a new one; revocation markers are held this much longer.
+	// for a new one; revocation markers are held this much longer. An issuer
+	// whose refresh tokens live longer sets Options.SessionTTL.
 	RefreshWindow = 7 * 24 * time.Hour
 )
 
@@ -97,6 +98,14 @@ type Options struct {
 	// AccessTTL defaults to DefaultAccessTTL and must be within
 	// [MinAccessTTL, MaxAccessTTL].
 	AccessTTL time.Duration
+	// SessionTTL is how long a login session can be continued after a token
+	// of it was last issued: the lifetime of the issuer's own refresh tokens,
+	// plus a margin for a refresh in flight. Session and user revocations are
+	// remembered at least this long; set it wherever refresh tokens outlive
+	// the default, or a revoked session works again once its marker expires.
+	// Zero, or anything shorter than MaxAccessTTL + RefreshWindow (8 days),
+	// means that default. Only the manager that revokes needs it.
+	SessionTTL time.Duration
 	// Issuer, when set, is written to and required in the iss claim.
 	Issuer string
 	// Dev allows running without a Store (revocation checks are skipped).
@@ -115,16 +124,18 @@ type Options struct {
 
 // Manager issues, verifies and revokes tokens.
 type Manager struct {
-	keys    Keys
-	store   kv.Store
-	events  pubsub.Publisher
-	ttl     time.Duration
-	issuer  string
-	dev     bool
-	channel string
-	log     *slog.Logger
-	health  *blipTracker
-	now     func() time.Time
+	keys   Keys
+	store  kv.Store
+	events pubsub.Publisher
+	ttl    time.Duration
+	// markerTTL is the lifetime of session and user revocation markers.
+	markerTTL time.Duration
+	issuer    string
+	dev       bool
+	channel   string
+	log       *slog.Logger
+	health    *blipTracker
+	now       func() time.Time
 	// sleep waits d or until ctx ends; replaced in tests.
 	sleep func(ctx context.Context, d time.Duration)
 	// reseed serialises starting a new store generation in this process.
@@ -146,6 +157,9 @@ func New(o Options) (*Manager, error) {
 	if ttl < MinAccessTTL || ttl > MaxAccessTTL {
 		return nil, fmt.Errorf("jwt: access token TTL %v outside [%v, %v]", ttl, MinAccessTTL, MaxAccessTTL)
 	}
+	if o.SessionTTL < 0 {
+		return nil, fmt.Errorf("jwt: negative session TTL %v", o.SessionTTL)
+	}
 	ch := o.EventsChannel
 	if ch == "" {
 		ch = "account:events"
@@ -155,7 +169,7 @@ func New(o Options) (*Manager, error) {
 		lg = slog.Default()
 	}
 	return &Manager{
-		keys: o.Keys, store: o.Store, events: o.Events, ttl: ttl, issuer: o.Issuer, dev: o.Dev,
+		keys: o.Keys, store: o.Store, events: o.Events, ttl: ttl, markerTTL: max(MaxAccessTTL+RefreshWindow, o.SessionTTL), issuer: o.Issuer, dev: o.Dev,
 		channel: ch, log: lg, health: newBlipTracker(), now: time.Now, sleep: sleepCtx,
 	}, nil
 }
@@ -458,7 +472,8 @@ func (m *Manager) RevokeToken(ctx context.Context, token string) error {
 	return nil
 }
 
-// RevokeSession denylists every token carrying sid.
+// RevokeSession denylists every token carrying sid, for as long as the
+// session could be continued (Options.SessionTTL).
 func (m *Manager) RevokeSession(ctx context.Context, sid string) error {
 	if sid == "" {
 		return errors.New("jwt: missing sid")
@@ -466,7 +481,7 @@ func (m *Manager) RevokeSession(ctx context.Context, sid string) error {
 	if m.store == nil {
 		return ErrNoStore
 	}
-	if err := m.store.Set(ctx, keySession+sid, []byte("1"), MaxAccessTTL+RefreshWindow); err != nil {
+	if err := m.store.Set(ctx, keySession+sid, []byte("1"), m.markerTTL); err != nil {
 		return fmt.Errorf("jwt: revoke session: %w", err)
 	}
 	m.publish(ctx, fmt.Sprintf(`{"action":"SESSION_REVOKED","sid":%q}`, sid))
@@ -475,7 +490,8 @@ func (m *Manager) RevokeSession(ctx context.Context, sid string) error {
 
 // RevokeAllUserTokens invalidates every token issued to userID up to and
 // including the current second, and returns only after that second has
-// passed so a token issued after it returns is never caught.
+// passed so a token issued after it returns is never caught. The marker is
+// kept as long as RevokeSession's.
 func (m *Manager) RevokeAllUserTokens(ctx context.Context, userID string) error {
 	if userID == "" {
 		return errors.New("jwt: missing user id")
@@ -484,7 +500,7 @@ func (m *Manager) RevokeAllUserTokens(ctx context.Context, userID string) error 
 		return ErrNoStore
 	}
 	ts := m.now().Unix()
-	if err := m.store.Set(ctx, keyUserBefore+userID, []byte(strconv.FormatInt(ts, 10)), MaxAccessTTL+RefreshWindow); err != nil {
+	if err := m.store.Set(ctx, keyUserBefore+userID, []byte(strconv.FormatInt(ts, 10)), m.markerTTL); err != nil {
 		return fmt.Errorf("jwt: revoke user tokens: %w", err)
 	}
 	m.publish(ctx, fmt.Sprintf(`{"action":"ACCOUNT_SUSPENDED","user_id":%q}`, userID))
