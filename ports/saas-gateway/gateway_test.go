@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/obs"
+	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 )
 
@@ -102,7 +104,10 @@ type env struct {
 
 // newEnv starts the gateway in dev (in-memory stores and limits) in front of
 // four fake backends. vars adds or overrides environment variables.
-func newEnv(t *testing.T, vars map[string]string) *env {
+func newEnv(t *testing.T, vars map[string]string) *env { return newEnvLimits(t, vars, nil) }
+
+// newEnvLimits is newEnv with another limiter store (nil keeps the default).
+func newEnvLimits(t *testing.T, vars map[string]string, limits ratelimit.Store) *env {
 	t.Helper()
 	e := &env{t: t, auth: authBackend(t), users: newBackend(t), chat: newBackend(t), notify: newBackend(t)}
 	cfg := map[string]string{
@@ -119,6 +124,9 @@ func newEnv(t *testing.T, vars map[string]string) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if limits != nil {
+		s.Limits = limits
+	}
 	if err := setup(s, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -511,6 +519,35 @@ func TestRateLimit(t *testing.T) {
 		if resp, _ := e.do("GET", "/health", nil); resp.StatusCode != http.StatusOK {
 			t.Fatalf("loopback request %d: %d", i+1, resp.StatusCode)
 		}
+	}
+}
+
+// downLimits is a limiter store that cannot be reached.
+type downLimits struct{ ratelimit.Store }
+
+func (downLimits) Allow(context.Context, string, ratelimit.Policy) (ratelimit.Result, error) {
+	return ratelimit.Result{}, errors.New("dial tcp 10.0.0.7:6379: connection refused")
+}
+
+// An outage of the limiter store denies every client, but as an outage (503)
+// and not as if the client had sent too much (429).
+func TestRateLimiterOutageAnswers503(t *testing.T) {
+	e := newEnvLimits(t, nil, downLimits{})
+	for _, path := range []string{"/health", "/api/v1/users/profile", "/api/v1/notifications/stream"} {
+		resp, body := e.do("GET", path, nil, "X-Forwarded-For: 203.0.113.1")
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "30" || jsonOf(t, body)["code"] != "service_unavailable" {
+			t.Errorf("%s: %d, Retry-After %q, %s; want 503", path, resp.StatusCode, resp.Header.Get("Retry-After"), body)
+		}
+		if strings.Contains(string(body), "10.0.0.7") {
+			t.Errorf("%s: the answer leaks the cause: %s", path, body)
+		}
+	}
+	if n := e.users.count() + e.notify.count(); n != 0 {
+		t.Errorf("%d requests passed a limiter that is down", n)
+	}
+	// Probes from loopback do not ask the limiter.
+	if resp, _ := e.do("GET", "/health", nil); resp.StatusCode != http.StatusOK {
+		t.Errorf("loopback probe: %d", resp.StatusCode)
 	}
 }
 

@@ -66,10 +66,7 @@ func (u *UserService) GetReconciliationQueue(w http.ResponseWriter, r *http.Requ
 
 	// Identity-based rate limiting (30 req/min)
 	rateKey := "jobs_reconciliation_queue:" + resolvedOwnerID
-	if limited, remaining := u.reconciliationLimiter.CheckAndRecord(rateKey); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, u.reconciliationLimiter.Decide(rateKey), "too many requests, locked out for %.0f seconds") {
 		return
 	}
 
@@ -161,8 +158,7 @@ func (u *UserService) ResolveReconciliation(w http.ResponseWriter, r *http.Reque
 	}
 
 	if u.resolveReconLimiter != nil {
-		if limited, remaining := u.resolveReconLimiter.CheckAndRecord(resolvedOwnerID); limited {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("too many requests; retry in %.0f seconds", remaining.Seconds())})
+		if denied(w, r, u.resolveReconLimiter.Decide(resolvedOwnerID), "too many requests; retry in %.0f seconds") {
 			return
 		}
 	}

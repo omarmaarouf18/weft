@@ -44,7 +44,7 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
 - Same limiter behaviour: 4 attempts then 30 s growing to 5 min per IP and per e-mail; reviewer
   sign-in locks a client for five minutes on its third failure and restarts the count; a global
   ceiling locks every reviewer sign-in for five minutes after 20 failures within five minutes; a
-  limiter that cannot reach its store denies (fail closed).
+  limiter that cannot reach its store denies (fail closed, with 503: see the changes below).
 - `dev_otp` in responses only with `APP_ENV=local`, and the service refuses `APP_ENV=local` together
   with `CLOUDWATCH_LOG_GROUP`; it refuses the published development `DOCUMENT_ENCRYPTION_KEY` outside
   dev.
@@ -57,6 +57,7 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
 | The gateway certificate never reaches `/auth/internal/*` or the reviewer routes | Public traffic carries the gateway's certificate, so it cannot also stand for an internal caller. The gateway's own reviewer verification therefore has its own path, `GET /internal/reviewer/verify`, which accepts the gateway certificate only (and the reviewer token). `GET /auth/reviewer/verify` stays for chat-service, user-service and the console. |
 | The client address is believed only from the gateway certificate (`GATEWAY_IDENTITY`) | The original believed `X-Forwarded-For` whenever the shared gateway secret matched. `X-Console-Client-IP` is believed only from reviewer proxies (reviewer-console, the internal callers and the gateway). |
 | Tokens are Ed25519 only: `JWT_SIGNING_KEYS` required outside dev; HS256 and `JWT_SECRET` are not supported | The kit refuses `JWT_SECRET` (ADR 0010). The original's Ed25519 mode is kept as it was. Access token lifetime stays 24 h (`ACCESS_TTL`; the kit allows 5 min to 24 h). |
+| A limiter that cannot reach its store answers 503 with `Retry-After: 30`, reviewer routes included | The original answered 429 "too many failed attempts", which blames the user and names a lockout that does not exist. The request is still denied; the 429 for a real lockout is unchanged. |
 | `GET /internal/jwks` (new) | The public keys for the services that verify tokens (`JWT_JWKS_URL`). Any service certificate; no private material. |
 | E-mail delivery calls Resend with `net/http`; the address and the code are never logged | Drops a vendor SDK and its dependency tree. `RESEND_API_KEY` and `RESEND_FROM_EMAIL` are required. |
 | All logging goes through `internal/logsafe`: CR/LF stripped from every argument | Log injection (CodeQL). The original logged request values unfiltered. |
@@ -112,7 +113,8 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
   and a certificate matrix over the real mux: no certificate, a stranger, the gateway, an internal
   service, the console; spoofed `X-Internal-Token`/`X-Gateway-Secret`/`X-Gateway-Identity` headers are
   not an identity; an oversized body is refused), the limiters (`limiter_test.go`: lockout and restart,
-  the global ceiling, fail closed on a missing or failing store) and the client-address rule (believed
+  the global ceiling, fail closed on a missing or failing store; `limiter_outage_test.go`: every
+  endpoint that asks a limiter answers 503 when its store is down) and the client-address rule (believed
   only from the gateway certificate).
 - Tests that need MongoDB skip without `TEST_MONGO_URI`; CI's Gate job has `mongo:7`, so every test
   runs there.

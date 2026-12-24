@@ -176,7 +176,8 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   to existing storage volumes. `-check-env` of every port reports the service's own variables too.
   `ports/saas-chat` refuses users auth-service marks inactive, and outside dev the published development
   encryption key. In `ports/saas-user` a location update cannot pass the 3 s minimum while the previous
-  one is being recorded.
+  one is being recorded. When the limiter store is down the ports still deny, with 503 and `Retry-After`
+  instead of the 429 of the originals.
 - `service.WithInternalIdentity` (one listener with an external and a mesh certificate, built on
   `tlsx.TwoIdentities`), `service.WithBodyLimit` and `httpx.MaxBytesBy` (body limit by path), and
   `service.WithConfigCheck` (a service's own settings are checked at start-up and by `-check-env`)

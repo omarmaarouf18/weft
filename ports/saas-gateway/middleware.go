@@ -11,6 +11,7 @@ import (
 
 	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/httpx"
+	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/ports/saas-gateway/internal/version"
 )
 
@@ -101,8 +102,9 @@ func bodyLimit(path string) int64 {
 const ssePath = "/api/v1/notifications/stream"
 
 // RateLimit limits requests per client address: 300 a minute in general and
-// 100 a minute on the stream. Loopback callers (probes) are exempt. Without a
-// limiter store (outside dev) the limiter denies every request: fail closed.
+// 100 a minute on the stream. Loopback callers (probes) are exempt. A limiter
+// without a working store denies every request with 503: fail closed, but not
+// as if the client had sent too much.
 func (g *Gateway) RateLimit() httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,14 +117,14 @@ func (g *Gateway) RateLimit() httpx.Middleware {
 			if strings.HasPrefix(r.URL.Path, ssePath) {
 				rl = g.sse
 			}
-			limited, wait, err := rl.CheckAndRecordDetailed(ip)
-			if limited {
-				if err != nil {
-					g.log.Error("rate limiter unavailable", "error", err.Error())
-				}
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(wait.Seconds())+1))
+			d := rl.Decide(ip)
+			if d.Outcome == ratelimit.Limited {
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(d.Wait.Seconds())+1))
 				httpx.WriteJSON(w, http.StatusTooManyRequests,
-					map[string]string{"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", wait.Seconds())})
+					map[string]string{"error": fmt.Sprintf("too many requests, locked out for %.0f seconds", d.Wait.Seconds())})
+				return
+			}
+			if httpx.WriteDecision(w, r, d) {
 				return
 			}
 			next.ServeHTTP(w, r)

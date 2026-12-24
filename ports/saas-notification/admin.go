@@ -209,14 +209,13 @@ func (a *Admin) Send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 9. Per reviewer: 5 sends per hour.
-	limited, wait, unavailable := rate(a.limits.AdminSend, "admin_notif_send:"+reviewer.ID)
-	if unavailable {
-		writeUnavailable(w, r, ratelimit.ErrNoStore)
+	d := a.limits.AdminSend.Decide("admin_notif_send:" + reviewer.ID)
+	if d.Outcome == ratelimit.Limited {
+		adminError(w, http.StatusTooManyRequests, "rate_limit_exceeded",
+			"rate limit exceeded: max 5 sends per hour, retry in "+retry(d.Wait)+" seconds")
 		return
 	}
-	if limited {
-		adminError(w, http.StatusTooManyRequests, "rate_limit_exceeded",
-			"rate limit exceeded: max 5 sends per hour, retry in "+retry(wait)+" seconds")
+	if httpx.WriteDecision(w, r, d) {
 		return
 	}
 

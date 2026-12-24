@@ -405,10 +405,7 @@ func (a *Auth) Signup(w http.ResponseWriter, r *http.Request) {
 	// KYE Enforce OwnerID binding for employees
 	if req.Role == models.RoleEmployee {
 		// Rate limiting check on client IP
-		if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many failed attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-			})
+		if denied(w, r, a.limiter.Check(clientIP), "too many failed attempts from this IP. Please try again in %.0f seconds.") {
 			return
 		}
 
@@ -615,19 +612,13 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Check if IP is locked out
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many failed attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many failed attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Check if Email is locked out
 	if req.Email != "" {
-		if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error": fmt.Sprintf("too many failed attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-			})
+		if denied(w, r, a.limiter.Check(req.Email), "too many failed attempts for this email. Please try again in %.0f seconds.") {
 			return
 		}
 	}
@@ -796,18 +787,12 @@ func (a *Auth) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Check if IP is locked out
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many failed attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many failed attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Check if Email is locked out
-	if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many failed attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.Email), "too many failed attempts for this email. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -963,16 +948,10 @@ func (a *Auth) ToggleEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clientIP := a.getClientIP(r)
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts, locked out for %.0f seconds") {
 		return
 	}
-	if locked, remaining := a.limiter.IsLocked(req.OwnerEmail); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts, locked out for %.0f seconds", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.OwnerEmail), "too many attempts, locked out for %.0f seconds") {
 		return
 	}
 
@@ -1564,17 +1543,11 @@ func (a *Auth) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		if !b {
 			clientIP := a.getClientIP(r)
-			if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{
-					"error": fmt.Sprintf("too many failed attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-				})
+			if denied(w, r, a.limiter.Check(clientIP), "too many failed attempts from this IP. Please try again in %.0f seconds.") {
 				return
 			}
 			if user.Email != "" {
-				if locked, remaining := a.limiter.IsLocked(user.Email); locked {
-					writeJSON(w, http.StatusTooManyRequests, map[string]string{
-						"error": fmt.Sprintf("too many failed attempts for this account. Please try again in %.0f seconds.", remaining.Seconds()),
-					})
+				if denied(w, r, a.limiter.Check(user.Email), "too many failed attempts for this account. Please try again in %.0f seconds.") {
 					return
 				}
 			}
@@ -1797,6 +1770,18 @@ var dummyBcryptHash = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68L
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	httpx.WriteJSON(w, status, data)
+}
+
+// denied answers a request a limiter did not allow and reports whether it
+// answered. A locked-out caller gets 429 with limitedMsg, whose one verb takes
+// the seconds to wait. A limiter that cannot reach its store denies too, with
+// 503 and Retry-After: the caller did nothing wrong.
+func denied(w http.ResponseWriter, r *http.Request, d ratelimit.Decision, limitedMsg string) bool {
+	if d.Outcome == ratelimit.Limited {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf(limitedMsg, d.Wait.Seconds())})
+		return true
+	}
+	return httpx.WriteDecision(w, r, d)
 }
 
 // cryptoRandRead is the entropy source used by generateID and
@@ -2070,7 +2055,7 @@ func (a *Auth) GetPendingKYBKYESubmissions(w http.ResponseWriter, r *http.Reques
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2164,7 +2149,7 @@ func (a *Auth) ReviewKYBKYESubmissions(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2375,7 +2360,7 @@ func (a *Auth) GetUserDocuments(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2518,7 +2503,7 @@ func (a *Auth) ViewDocument(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2571,7 +2556,7 @@ func (a *Auth) GetAccounts(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2639,7 +2624,7 @@ func (a *Auth) SuspendAccount(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2765,7 +2750,7 @@ func (a *Auth) ReactivateAccount(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -2983,7 +2968,43 @@ func (e *ReviewerRateLimitError) Error() string {
 	return fmt.Sprintf("too many failed reviewer login attempts. Please try again in %.0f seconds.", e.Remaining.Seconds())
 }
 
-func writeReviewerAuthError(w http.ResponseWriter, err error) {
+// errReviewerLimiter is a reviewer sign-in denied because the limiter's store
+// is unavailable: an outage (503), not a lockout of this client.
+type errReviewerLimiter struct{ decision ratelimit.Decision }
+
+func (e *errReviewerLimiter) Error() string { return "reviewer limiter unavailable" }
+func (e *errReviewerLimiter) Unwrap() error { return e.decision.Err }
+
+// reviewerDenial is the error of a reviewer sign-in the limiters did not
+// allow, or nil when all of them did. A known lockout (the longest) wins over
+// an outage of another limiter.
+func reviewerDenial(ds ...ratelimit.Decision) error {
+	var limited, down *ratelimit.Decision
+	for i := range ds {
+		d := &ds[i]
+		switch {
+		case d.Allowed():
+		case d.Outcome != ratelimit.Limited:
+			down = d
+		case limited == nil || d.Wait > limited.Wait:
+			limited = d
+		}
+	}
+	switch {
+	case limited != nil:
+		return &ReviewerRateLimitError{Remaining: limited.Wait}
+	case down != nil:
+		return &errReviewerLimiter{decision: *down}
+	}
+	return nil
+}
+
+func writeReviewerAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	var down *errReviewerLimiter
+	if errors.As(err, &down) {
+		httpx.WriteDecision(w, r, down.decision)
+		return
+	}
 	var rle *ReviewerRateLimitError
 	if errors.As(err, &rle) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
@@ -3020,54 +3041,39 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	}
 
 	// 2. Check global failed-attempt ceiling
-	if locked, remaining := a.limiter.IsReviewerGlobalLocked(); locked {
-		return nil, &ReviewerRateLimitError{Remaining: remaining}
+	if err := reviewerDenial(a.limiter.CheckReviewerGlobal()); err != nil {
+		return nil, err
 	}
 
 	// 3. Extract forwarded client IP (trusted because the caller is a verified service)
 	clientIP := a.getReviewerClientIP(r)
 
 	// Check if client IP is currently locked out
-	if locked, remaining := a.limiter.IsReviewerLocked(clientIP); locked {
-		return nil, &ReviewerRateLimitError{Remaining: remaining}
+	if err := reviewerDenial(a.limiter.CheckReviewer(clientIP)); err != nil {
+		return nil, err
 	}
 
 	// 4. Verify X-Reviewer-Token header
 	reviewerToken := r.Header.Get("X-Reviewer-Token")
 	if reviewerToken == "" {
-		lockoutIP := a.limiter.RecordReviewerFailure(clientIP)
-		lockoutGlobal := a.limiter.RecordReviewerGlobalFailure()
-		remaining := lockoutIP
-		if lockoutGlobal > remaining {
-			remaining = lockoutGlobal
-		}
-		if remaining > 0 {
-			return nil, &ReviewerRateLimitError{Remaining: remaining}
+		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerGlobalFailure()); err != nil {
+			return nil, err
 		}
 		return nil, errors.New("missing reviewer token")
 	}
 
 	tokenPrefixKey := "tok_prefix:" + hashTokenPrefix(reviewerToken)
 	// Check if attempted token hash prefix is currently locked out
-	if locked, remaining := a.limiter.IsReviewerLocked(tokenPrefixKey); locked {
-		return nil, &ReviewerRateLimitError{Remaining: remaining}
+	if err := reviewerDenial(a.limiter.CheckReviewer(tokenPrefixKey)); err != nil {
+		return nil, err
 	}
 
 	ctx := r.Context()
 	rev, err := a.store.GetReviewerByToken(ctx, reviewerToken)
 	if err != nil {
-		lockoutIP := a.limiter.RecordReviewerFailure(clientIP)
-		lockoutTok := a.limiter.RecordReviewerFailure(tokenPrefixKey)
-		lockoutGlobal := a.limiter.RecordReviewerGlobalFailure()
-		remaining := lockoutIP
-		if lockoutTok > remaining {
-			remaining = lockoutTok
-		}
-		if lockoutGlobal > remaining {
-			remaining = lockoutGlobal
-		}
-		if remaining > 0 {
-			return nil, &ReviewerRateLimitError{Remaining: remaining}
+		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerFailure(tokenPrefixKey),
+			a.limiter.RecordReviewerGlobalFailure()); err != nil {
+			return nil, err
 		}
 		return nil, errors.New("invalid reviewer token")
 	}
@@ -3077,18 +3083,9 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	// at-rest hashing migration, so the presented RAW token must be hashed
 	// before comparison; legacy plaintext rows compare directly.
 	if !store.MatchesStoredReviewerCredential(rev.Token, reviewerToken) {
-		lockoutIP := a.limiter.RecordReviewerFailure(clientIP)
-		lockoutTok := a.limiter.RecordReviewerFailure(tokenPrefixKey)
-		lockoutGlobal := a.limiter.RecordReviewerGlobalFailure()
-		remaining := lockoutIP
-		if lockoutTok > remaining {
-			remaining = lockoutTok
-		}
-		if lockoutGlobal > remaining {
-			remaining = lockoutGlobal
-		}
-		if remaining > 0 {
-			return nil, &ReviewerRateLimitError{Remaining: remaining}
+		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerFailure(tokenPrefixKey),
+			a.limiter.RecordReviewerGlobalFailure()); err != nil {
+			return nil, err
 		}
 		return nil, errors.New("invalid reviewer token")
 	}
@@ -3119,7 +3116,7 @@ func (a *Auth) VerifyReviewer(w http.ResponseWriter, r *http.Request) {
 	}
 	reviewer, err := a.authenticateReviewerFrom(r, callers...)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
@@ -3141,7 +3138,7 @@ func (a *Auth) VerifyReviewerFromGateway(w http.ResponseWriter, r *http.Request)
 	}
 	reviewer, err := a.authenticateReviewerFrom(r, a.gatewayIdentity)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": reviewer.ID, "name": reviewer.Name})
@@ -3200,18 +3197,12 @@ func (a *Auth) ResendOTP(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Check if IP is locked out
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Check if Email is locked out
-	if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.Email), "too many attempts for this email. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -3332,18 +3323,12 @@ func (a *Auth) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Rate limiting check on client IP
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Rate limiting check on Email
-	if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.Email), "too many attempts for this email. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -3431,18 +3416,12 @@ func (a *Auth) VerifyResetCode(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Rate limiting check on client IP — BEFORE any OTP comparison.
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Rate limiting check on Email — BEFORE any OTP comparison.
-	if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.Email), "too many attempts for this email. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -3514,18 +3493,12 @@ func (a *Auth) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Rate limiting check on client IP
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
 	// Rate limiting check on Email
-	if locked, remaining := a.limiter.IsLocked(req.Email); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this email. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(req.Email), "too many attempts for this email. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -3731,10 +3704,7 @@ func (a *Auth) GetEmployees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if limited, remaining := a.limiter.CheckAndRecord(owner.ID); limited {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many requests for this account. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Count(owner.ID), "too many requests for this account. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -3931,17 +3901,11 @@ func (a *Auth) RequestEmailChange(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Rate limiting checks
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
-	if locked, remaining := a.limiter.IsLocked(user.ID); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this user. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(user.ID), "too many attempts for this user. Please try again in %.0f seconds.") {
 		return
 	}
 
@@ -4033,17 +3997,11 @@ func (a *Auth) ConfirmEmailChange(w http.ResponseWriter, r *http.Request) {
 	clientIP := a.getClientIP(r)
 
 	// Rate limiting checks
-	if locked, remaining := a.limiter.IsLocked(clientIP); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts from this IP. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(clientIP), "too many attempts from this IP. Please try again in %.0f seconds.") {
 		return
 	}
 
-	if locked, remaining := a.limiter.IsLocked(user.ID); locked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": fmt.Sprintf("too many attempts for this user. Please try again in %.0f seconds.", remaining.Seconds()),
-		})
+	if denied(w, r, a.limiter.Check(user.ID), "too many attempts for this user. Please try again in %.0f seconds.") {
 		return
 	}
 

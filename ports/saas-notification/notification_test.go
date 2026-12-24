@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/pubsub"
+	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/ports/saas-notification/internal/store"
 )
@@ -102,7 +104,10 @@ type env struct {
 func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
 
 // newEnvWith is newEnv with extra environment variables.
-func newEnvWith(t *testing.T, extra map[string]string) *env {
+func newEnvWith(t *testing.T, extra map[string]string) *env { return newEnvLimits(t, extra, nil) }
+
+// newEnvLimits is newEnvWith with another limiter store (nil keeps the default).
+func newEnvLimits(t *testing.T, extra map[string]string, limits ratelimit.Store) *env {
 	t.Helper()
 	fa := &fakeAuth{users: map[string]authUser{}, devices: map[string][]map[string]string{}}
 	authTS := httptest.NewServer(fa)
@@ -121,6 +126,9 @@ func newEnvWith(t *testing.T, extra map[string]string) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if limits != nil {
+		s.Limits = limits
+	}
 	st := store.NewMemory()
 	if err := wire(s, st); err != nil {
 		t.Fatal(err)
@@ -324,6 +332,40 @@ func TestStreamLimitsPerTenant(t *testing.T) {
 	}
 	// Another tenant is unaffected.
 	e.stream(e.addUser("bob", "t2", "user"))
+}
+
+// downLimits is a limiter store that cannot be reached.
+type downLimits struct{ ratelimit.Store }
+
+func (downLimits) Allow(context.Context, string, ratelimit.Policy) (ratelimit.Result, error) {
+	return ratelimit.Result{}, errors.New("dial tcp 10.0.0.7:6379: connection refused")
+}
+
+// An outage of the limiter store denies, but as an outage (503) and not as if
+// the client had sent too much (429).
+func TestLimiterOutageAnswers503(t *testing.T) {
+	e := newEnvLimits(t, nil, downLimits{})
+	tok := e.addUser("ann", "t1", "user")
+	for _, tc := range []struct {
+		name, method, path string
+		body               any
+		hdr                []string
+	}{
+		{"stream", "GET", "/notifications/stream?token=" + url.QueryEscape(tok), nil, nil},
+		{"send", "POST", "/notifications/send", map[string]any{"tenant_id": "t1", "title": "t", "body": "b"}, nil},
+		{"admin send", "POST", "/admin/notifications/send", map[string]any{
+			"reason": "r", "audience": map[string]any{"kind": "user", "user_id": "u1"},
+			"title": map[string]string{"ar": "ع", "en": "T"}, "body": map[string]string{"ar": "ن", "en": "B"},
+		}, []string{"X-Reviewer-Token", reviewerTok}},
+	} {
+		code, out := e.do(tc.method, tc.path, tc.body, tc.hdr...)
+		if msg, _ := out["error"].(string); code != 503 || out["code"] != "service_unavailable" || !strings.HasPrefix(msg, "rate limiter unavailable") {
+			t.Errorf("%s = %d %v, want 503 from the limiter", tc.name, code, out)
+		}
+		if strings.Contains(fmt.Sprint(out), "10.0.0.7") {
+			t.Errorf("%s leaks the cause: %v", tc.name, out)
+		}
+	}
 }
 
 func TestStreamEndsWhenTokenRevoked(t *testing.T) {

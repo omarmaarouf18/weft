@@ -23,6 +23,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
 	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/obs"
+	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/storage"
 )
@@ -110,7 +111,10 @@ type env struct {
 	jwt   *jwt.Manager
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvLimits(t, nil) }
+
+// newEnvLimits is newEnv with another limiter store (nil keeps the default).
+func newEnvLimits(t *testing.T, limits ratelimit.Store) *env {
 	t.Helper()
 	f := &fakes{inactive: map[string]bool{}, missing: map[string]bool{}, owners: map[string]bool{}, jobs: map[string]map[string]string{}}
 	authSrv := httptest.NewServer(http.HandlerFunc(f.auth))
@@ -132,6 +136,9 @@ func newEnv(t *testing.T) *env {
 	files, err := storage.NewLocalStorage(t.TempDir(), "", "test")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if limits != nil {
+		s.Limits = limits
 	}
 	st := newMemStore()
 	st.addAgent("agent-1", agentTok)

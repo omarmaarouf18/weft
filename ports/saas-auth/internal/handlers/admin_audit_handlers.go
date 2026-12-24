@@ -34,7 +34,7 @@ func (a *Auth) AdminGetAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 	reviewer, err := a.authenticateReviewer(r)
 	if err != nil {
-		writeReviewerAuthError(w, err)
+		writeReviewerAuthError(w, r, err)
 		return
 	}
 
