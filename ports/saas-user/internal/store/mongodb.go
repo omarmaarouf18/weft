@@ -758,6 +758,9 @@ func v2StatusSetDoc(status models.JobStatus, hist []models.JobStatusHistoryEntry
 }
 
 func (s *MongoDB) UpdateJobLockedEscrow(ctx context.Context, id string, amount float64) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	res, err := s.jobs.UpdateOne(ctx, bson.M{"_id": id},
 		bson.M{"$set": bson.M{"locked_escrow_amount": amount, "updated_at": time.Now().UTC()}})
 	if err != nil {
@@ -1337,7 +1340,21 @@ func newRecordID(prefix, suffix string) string {
 	return prefix + "-" + hex.EncodeToString(b) + suffix
 }
 
+// ErrInvalidAmount is returned by the wallet operations for an amount that is
+// negative or not a finite number, whatever the caller checked before.
+var ErrInvalidAmount = errors.New("store: invalid amount")
+
+func checkAmount(amount float64) error {
+	if !models.ValidAmount(amount) {
+		return ErrInvalidAmount
+	}
+	return nil
+}
+
 func (s *MongoDB) Deposit(ctx context.Context, tenantID string, amount float64) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	if _, err := s.GetOrCreateWallet(ctx, tenantID); err != nil {
 		return err
 	}
@@ -1369,6 +1386,9 @@ func (s *MongoDB) Deposit(ctx context.Context, tenantID string, amount float64) 
 
 // LockEscrow atomically moves funds from WithdrawableBalance to EscrowBalance.
 func (s *MongoDB) LockEscrow(ctx context.Context, tenantID, jobID string, amount float64) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	if _, err := s.GetOrCreateWallet(ctx, tenantID); err != nil {
 		return err
 	}
@@ -1404,6 +1424,9 @@ func (s *MongoDB) LockEscrow(ctx context.Context, tenantID, jobID string, amount
 
 // ReleaseEscrowWithSplit handles job completion for electronic payments: releases 100% of escrow to owner withdrawable_balance (0% platform commission per ADR-0017).
 func (s *MongoDB) ReleaseEscrowWithSplit(ctx context.Context, tenantID, jobID string, amount float64, hist ...models.JobStatusHistoryEntry) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	netAmount := amount
 	now := time.Now().UTC()
 
@@ -2229,6 +2252,9 @@ func (s *MongoDB) SetCancellationReason(ctx context.Context, id string, reason s
 
 // RefundEscrow returns locked escrow back to WithdrawableBalance.
 func (s *MongoDB) RefundEscrow(ctx context.Context, tenantID, jobID string, amount float64, hist ...models.JobStatusHistoryEntry) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	w, err := s.GetOrCreateWallet(ctx, tenantID)
 	if err != nil {
 		return err
@@ -2354,6 +2380,9 @@ func (s *MongoDB) RefundEscrow(ctx context.Context, tenantID, jobID string, amou
 }
 
 func (s *MongoDB) RollbackEscrow(ctx context.Context, tenantID string, amount float64) error {
+	if err := checkAmount(amount); err != nil {
+		return err
+	}
 	if _, err := s.GetOrCreateWallet(ctx, tenantID); err != nil {
 		return err
 	}

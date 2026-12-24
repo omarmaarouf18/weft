@@ -9,7 +9,8 @@
 // [RoundTripper] wraps an http.RoundTripper, which is what a reverse proxy
 // (httputil.ReverseProxy.Transport) needs.
 //
-// Both count a 5xx answer as a failure of the peer. They differ in what the
+// Both count a 5xx answer as a failure of the peer. A request its own caller
+// cancels counts neither for nor against the peer. They differ in what the
 // caller sees afterwards, see [WithUpstream5xxPassthrough]. Every breaker is
 // owned by the Client or RoundTripper that made it and is read with Stats; there
 // is no package-level registry.
@@ -98,6 +99,13 @@ type UpstreamStatusError struct{ Status int }
 
 func (e *UpstreamStatusError) Error() string { return fmt.Sprintf("HTTP status %d", e.Status) }
 
+// callerGoneError marks an attempt that ended because the caller cancelled its
+// own request. It stays inside this package: do returns the wrapped error.
+type callerGoneError struct{ err error }
+
+func (e *callerGoneError) Error() string { return e.err.Error() }
+func (e *callerGoneError) Unwrap() error { return e.err }
+
 // Option changes how a RoundTripper treats answers.
 type Option func(*core)
 
@@ -131,6 +139,13 @@ func newCore(name string, maxRetries int, attemptTimeout time.Duration) *core {
 			Timeout:     15 * time.Second, // cooldown period in open state
 			ReadyToTrip: func(counts gobreaker.Counts) bool {
 				return counts.ConsecutiveFailures >= 5
+			},
+			// Neither a failure nor a success: a client that hangs up says
+			// nothing about the peer. Counted as failures, five aborted
+			// requests would shut the peer off for everyone else.
+			IsExcluded: func(err error) bool {
+				var gone *callerGoneError
+				return errors.As(err, &gone)
 			},
 			OnStateChange: func(name string, from, to gobreaker.State) {
 				log.Printf("[SECURITY EVENT / DOWNSTREAM DEGRADED] Circuit breaker %s transitioned from %s to %s", name, from.String(), to.String())
@@ -208,6 +223,11 @@ func (c *core) do(req *http.Request, send func(*http.Request) (*http.Response, e
 			if err != nil {
 				timer.Stop()
 				cancel()
+				// Cancelled by the caller, not by the attempt timer. A caller's
+				// deadline still counts against the peer: it was too slow.
+				if errors.Is(req.Context().Err(), context.Canceled) {
+					return nil, &callerGoneError{err: err}
+				}
 				return nil, err
 			}
 
@@ -230,6 +250,10 @@ func (c *core) do(req *http.Request, send func(*http.Request) (*http.Response, e
 
 		if lastErr == nil {
 			return lastResp, nil
+		}
+		var gone *callerGoneError
+		if errors.As(lastErr, &gone) {
+			return nil, gone.err
 		}
 		var upstream *UpstreamStatusError
 		if errors.As(lastErr, &upstream) {

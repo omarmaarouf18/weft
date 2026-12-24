@@ -16,11 +16,17 @@ import (
 var (
 	reviewerPolicy = ratelimit.Policy{Limit: 2, Window: 24 * time.Hour, Lockout: 5 * time.Minute}
 	globalPolicy   = ratelimit.Policy{Limit: 19, Window: 5 * time.Minute, Lockout: 5 * time.Minute}
+	// ipCeilingPolicy bounds the failures of one address over all accounts,
+	// whatever succeeds in between. It is far above the per-address lockout
+	// because many customers can share one address (mobile carriers).
+	ipCeilingPolicy = ratelimit.Policy{Limit: 50, Window: 15 * time.Minute, Lockout: 15 * time.Minute, FixedWindow: true}
 )
 
 const (
 	ipPrefix       = "auth:ip"
 	emailPrefix    = "auth:email"
+	codePrefix     = "auth:code"
+	ceilingPrefix  = "auth:ipceiling"
 	reviewerPrefix = "auth:reviewer"
 	reviewerGlobal = "global"
 	limiterTimeout = 2 * time.Second
@@ -34,6 +40,7 @@ const (
 type RateLimiter struct {
 	ipLimiter      *ratelimit.AuthRateLimiter
 	emailLimiter   *ratelimit.AuthRateLimiter
+	codeLimiter    *ratelimit.AuthRateLimiter
 	generalLimiter *ratelimit.RateLimiter
 	store          ratelimit.Store
 	log            *slog.Logger
@@ -49,6 +56,7 @@ func NewRateLimiter(store ratelimit.Store, log *slog.Logger) *RateLimiter {
 	return &RateLimiter{
 		ipLimiter:      ratelimit.NewAuthRateLimiter(store, ipPrefix),
 		emailLimiter:   ratelimit.NewAuthRateLimiter(store, emailPrefix),
+		codeLimiter:    ratelimit.NewAuthRateLimiter(store, codePrefix),
 		generalLimiter: ratelimit.NewRateLimiter(store, 30, time.Minute, "auth:employees"),
 		store:          store,
 		log:            log,
@@ -73,13 +81,16 @@ func (rl *RateLimiter) getLimiter(key string) *ratelimit.AuthRateLimiter {
 
 // Check decides whether a key (email or IP) may go on: Limited while it is
 // locked out, Unavailable when the store cannot say (AuthRateLimiter.IsLocked
-// reports both as locked). It reads the lockout getLimiter(key) records.
+// reports both as locked). It reads the lockout getLimiter(key) records and,
+// for an address, the ceiling RecordFailure counts.
 func (rl *RateLimiter) Check(key string) ratelimit.Decision {
-	prefix := ipPrefix
 	if strings.Contains(key, "@") {
-		prefix = emailPrefix
+		return rl.locked(emailPrefix, key)
 	}
-	return rl.locked(prefix, key)
+	if d := rl.locked(ipPrefix, key); !d.Allowed() {
+		return d
+	}
+	return rl.locked(ceilingPrefix, key)
 }
 
 // RecordFailure records a failure for a key and returns the lockout it caused.
@@ -87,15 +98,41 @@ func (rl *RateLimiter) RecordFailure(key string) time.Duration {
 	if key == "" {
 		return 0
 	}
+	if !strings.Contains(key, "@") {
+		rl.record(ceilingPrefix+":"+key, ipCeilingPolicy)
+	}
 	return rl.getLimiter(key).RecordFailure(key)
 }
 
-// Reset forgets the failures of a key after a successful sign-in.
+// Reset forgets the failures of a key after a successful sign-in. It leaves
+// the ceiling of an address and the wrong codes of an account alone: someone
+// who guesses passwords can sign in to an account of their own in between, and
+// someone who guesses codes knows the password.
 func (rl *RateLimiter) Reset(key string) {
 	if key == "" {
 		return
 	}
 	rl.getLimiter(key).Reset(key)
+}
+
+// CheckCode decides whether another one-time code may be tried for an account.
+func (rl *RateLimiter) CheckCode(email string) ratelimit.Decision {
+	return rl.locked(codePrefix, email)
+}
+
+// RecordCodeFailure counts a wrong one-time code of an account.
+func (rl *RateLimiter) RecordCodeFailure(email string) {
+	if email != "" {
+		rl.codeLimiter.RecordFailure(email)
+	}
+}
+
+// ResetCode forgets the wrong codes of an account. Only a correct code may
+// call it: a correct password proves nothing about the code.
+func (rl *RateLimiter) ResetCode(email string) {
+	if email != "" {
+		rl.codeLimiter.Reset(email)
+	}
 }
 
 // CheckReviewer decides whether a reviewer key (IP or token hash) may sign in.
