@@ -331,9 +331,8 @@ func (a *Auth) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		if _, err := a.svc.Publish(r.Context(), "users.created", map[string]string{"user_id": u.ID, "email": u.Email, "phone": u.Phone}); err != nil {
-			a.log.Error("publish users.created failed", slog.String("user_id", u.ID), slog.String("error", err.Error()))
-		}
+		// The sign-in does not depend on it: the outbox retries a failure.
+		_ = a.announce(r.Context(), u)
 	}
 	sid, _ := jwt.NewUUID()
 	resp, err := a.issue(r.Context(), u, sid, strings.TrimSpace(in.Client), []string{"otp", in.Channel})

@@ -12,7 +12,8 @@
 //	POST /internal/users/{id}/role {"role"}   (service certificate)               -> 204
 //
 // Events: "users.created" {user_id, email, phone} when a user signs in for
-// the first time.
+// the first time. At least once: while the bus is unreachable the event stays
+// recorded with the user and is published later.
 //
 // Environment (in addition to the kit's):
 //
@@ -56,6 +57,7 @@ func main() {
 			return err
 		}
 		a.routes(s)
+		a.startOutbox(s)
 		return nil
 	}, service.BehindGateway(), service.With(redis.New(redis.Required()), db))
 }

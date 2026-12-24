@@ -35,7 +35,8 @@ Two transports carry events, and they behave differently:
 | Producer | `services/auth`, when a one-time-code sign-in creates a user (not on later sign-ins) |
 | Consumers | none inside weft. Your services subscribe with their own consumer group |
 | Payload | a flat JSON object of strings |
-| Delivery | at least once; publishing is best effort: a failure is logged and the sign-in still succeeds |
+| Delivery | at least once, and it can be late: the sign-in succeeds while the bus is unreachable, and the event is kept with the user and published afterwards (tried again after about a minute) |
+| Message key | the user id. A repeated event has a new `bus.Message.ID`, so deduplicate on the key or `user_id` |
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -49,7 +50,8 @@ Example (committed as `services/auth/testdata/users.created.json`):
 {"user_id":"7f9c2d3e-1a4b-4c5d-8e6f-0a1b2c3d4e5f","email":"alice@example.com","phone":""}
 ```
 
-Test: `TestUsersCreatedPayload` in `services/auth`.
+Tests: `TestUsersCreatedPayload`, `TestUsersCreatedSurvivesABusOutage` and `TestUsersCreatedSurvivesACrash` in
+`services/auth`.
 
 ### `notifications.send`
 
