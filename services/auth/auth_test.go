@@ -31,12 +31,15 @@ func (c *capture) Send(_ context.Context, dest, code string, _ time.Duration) er
 	return nil
 }
 
+// code waits for the code sent to dest and takes it: the service sends after
+// it has answered, so a code left here would be mistaken for the next one.
 func (c *capture) code(t *testing.T, dest string) string {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		c.mu.Lock()
 		v := c.codes[dest]
+		delete(c.codes, dest)
 		c.mu.Unlock()
 		if v != "" {
 			return v
