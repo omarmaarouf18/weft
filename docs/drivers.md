@@ -41,8 +41,10 @@ At start-up the service:
    its shutdown, and offers capabilities with `s.Provide`;
 3. fills what is still missing (below), then runs your `setup`.
 
-At shutdown, readiness fails first, listeners drain, the bus stops, then drivers close in reverse
-order.
+At shutdown, readiness fails first, listeners drain, the bus stops and running handlers finish, then
+drivers close in reverse order. All of it shares `SHUTDOWN_TIMEOUT`. A bus driver that implements the
+optional `bus.Drainer` is told that bound (check it with `bustest.RunDrain`); any other is closed with
+`Close`, which should let running handlers finish too.
 
 Capabilities land on the service: `s.Bus`, `s.KV`, `s.PubSub`, `s.Limits`. `s.ProvidedBy("bus")` names
 the driver behind one. Two drivers offering the same capability is a start-up error, never a silent

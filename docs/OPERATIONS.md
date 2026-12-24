@@ -50,8 +50,10 @@ gRPC and protobuf (about 11.6 MiB of binary) are linked only into a service that
 
 - Liveness: `GET /healthz` (or `/app -healthcheck` inside the container).
 - Readiness: `GET /readyz` runs every driver's check (connection ping) with a 2 s bound each. During shutdown it fails
-  first, then `DRAIN_DELAY` (5 s) passes, then listeners stop and in-flight requests finish within
-  `SHUTDOWN_TIMEOUT` (20 s).
+  first, then `DRAIN_DELAY` (5 s) passes, then listeners stop and in-flight requests finish, then
+  bus consumers stop and running bus handlers finish, all within `SHUTDOWN_TIMEOUT` (20 s, drain delay
+  included). A handler still running at that point is cancelled and its message redelivered to another
+  instance. Give the container a few seconds more than `SHUTDOWN_TIMEOUT` before it is killed.
 
 ## Metrics (Prometheus text format)
 
@@ -77,7 +79,7 @@ group the service subscribes to:
 
 - `bus_consumer_pending`: messages delivered to the group and not yet acknowledged (in a handler,
   waiting for a retry, or left by a stopped instance until another claims them). It should stay
-  near the handler concurrency; steady growth means handlers fail or hang.
+  within a few times the handler concurrency; steady growth means handlers fail or hang.
 - `bus_consumer_lag`: messages in the stream not yet delivered to the group. Alert when it keeps
   growing, and well before it nears the stream cap (see below). `-1` means Redis cannot count it:
   the server is older than Redis 7, or entries the group had not read were trimmed or deleted,

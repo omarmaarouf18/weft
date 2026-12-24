@@ -19,9 +19,14 @@ type Memory struct {
 	topics map[string]*memTopic
 	dlq    map[string][]DeadLetter
 	closed bool
-	cancel []context.CancelFunc
+	stop   []context.CancelFunc // end consumption
+	abort  []context.CancelFunc // cancel running handlers
 	wg     sync.WaitGroup
 }
+
+// abortGrace is how long Drain waits for handlers to return after it
+// cancelled them.
+const abortGrace = 2 * time.Second
 
 type memTopic struct {
 	log    []Message
@@ -105,12 +110,13 @@ func (b *Memory) Subscribe(ctx context.Context, topic, group string, h Handler, 
 			}
 		}
 	}
-	cctx, cancel := context.WithCancel(ctx)
-	b.cancel = append(b.cancel, cancel)
+	cctx, stop := context.WithCancel(ctx)
+	hctx, abort := context.WithCancel(context.WithoutCancel(ctx))
+	b.stop, b.abort = append(b.stop, stop), append(b.abort, abort)
+	b.wg.Add(so.Concurrency)
 	b.mu.Unlock()
 
 	for i := 0; i < so.Concurrency; i++ {
-		b.wg.Add(1)
 		go func() {
 			defer b.wg.Done()
 			for {
@@ -118,7 +124,14 @@ func (b *Memory) Subscribe(ctx context.Context, topic, group string, h Handler, 
 				case <-cctx.Done():
 					return
 				case m := <-g.ch:
-					b.deliver(cctx, topic, group, g, h, so, m)
+					if cctx.Err() != nil { // both were ready: leave it to the group
+						select {
+						case g.ch <- m:
+						default:
+						}
+						return
+					}
+					b.deliver(cctx, hctx, topic, group, g, h, so, m)
 				}
 			}
 		}()
@@ -126,7 +139,9 @@ func (b *Memory) Subscribe(ctx context.Context, topic, group string, h Handler, 
 	return nil
 }
 
-func (b *Memory) deliver(ctx context.Context, topic, group string, g *memGroup, h Handler, so SubscribeConfig, m Message) {
+// deliver runs h on m. ctx is the subscription (it ends the wait before a
+// retry), hctx the parent of the handler's context.
+func (b *Memory) deliver(ctx, hctx context.Context, topic, group string, g *memGroup, h Handler, so SubscribeConfig, m Message) {
 	m.Attempt++
 	err := func() (err error) {
 		defer func() {
@@ -134,7 +149,7 @@ func (b *Memory) deliver(ctx context.Context, topic, group string, g *memGroup, 
 				err = fmt.Errorf("bus: handler panic: %v", r)
 			}
 		}()
-		hctx, cancel := context.WithTimeout(ExtractTrace(ctx, m.Headers), so.HandlerTimeout)
+		hctx, cancel := context.WithTimeout(ExtractTrace(hctx, m.Headers), so.HandlerTimeout)
 		defer cancel()
 		return h(hctx, m)
 	}()
@@ -174,14 +189,34 @@ func (b *Memory) DeadLetters(_ context.Context, topic string, n int) ([]DeadLett
 }
 
 // Close implements Bus.
-func (b *Memory) Close() error {
+func (b *Memory) Close() error { return b.Drain(context.Background()) }
+
+// Drain implements Drainer.
+func (b *Memory) Drain(ctx context.Context) error {
 	b.mu.Lock()
 	b.closed = true
-	for _, c := range b.cancel {
-		c()
+	for _, stop := range b.stop {
+		stop()
 	}
-	b.cancel = nil
+	abort := b.abort
 	b.mu.Unlock()
-	b.wg.Wait()
-	return nil
+
+	done := make(chan struct{})
+	go func() { b.wg.Wait(); close(done) }()
+	var err error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		err = fmt.Errorf("bus: drain cut short: %w", ctx.Err())
+	}
+	for _, cancel := range abort {
+		cancel()
+	}
+	if err != nil {
+		select {
+		case <-done:
+		case <-time.After(abortGrace):
+		}
+	}
+	return err
 }

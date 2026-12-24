@@ -5,8 +5,11 @@
 // error leaves the message pending, so it is redelivered (to any instance of
 // the group) after the claim timeout; after MaxDeliveries attempts, or at
 // once when the handler returns Permanent(err), the message is moved to the
-// topic's dead-letter stream. Delivery is therefore at least once: handlers
-// must be idempotent (use Message.ID or a business key to deduplicate).
+// topic's dead-letter stream. A message whose handler is still running, or
+// that waits for a free handler, is not redelivered, however short the claim
+// timeout; one whose instance crashed or lost the broker is. Delivery is
+// therefore at least once: handlers must be idempotent (use Message.ID or a
+// business key to deduplicate).
 //
 // The core ships an in-process bus (dev, tests, one instance). Drivers
 // provide durable ones (drivers/redis: Redis Streams). Every implementation
@@ -44,13 +47,38 @@ type Bus interface {
 	Publish(ctx context.Context, topic string, data []byte, opts ...PublishOption) (string, error)
 	// Subscribe starts consuming topic as a member of group. It returns once
 	// the group exists; consumption runs until ctx is cancelled or the bus
-	// is closed.
+	// is closed. Either one only stops new deliveries: the context a handler
+	// gets carries ctx's values but not its cancellation, so a handler that
+	// is running finishes, within HandlerTimeout.
 	Subscribe(ctx context.Context, topic, group string, h Handler, opts ...SubscribeOption) error
 	// DeadLetters returns up to n messages from topic's dead-letter stream,
 	// oldest first.
 	DeadLetters(ctx context.Context, topic string, n int) ([]DeadLetter, error)
-	// Close stops all consumers and waits for in-flight handlers.
+	// Close stops all consumers and waits for in-flight handlers, each
+	// bounded by its HandlerTimeout. Use Drain to bound the wait.
 	Close() error
+}
+
+// Drainer is an optional interface of a Bus (ADR 0009): Close with a bound.
+// Memory and the Redis driver implement it. Use Drain, which falls back to
+// Close for a bus without it.
+type Drainer interface {
+	// Drain stops all consumers and waits for in-flight handlers until ctx
+	// ends. It then cancels the context of the handlers still running, gives
+	// them a moment to return, and reports ctx's error. A message whose
+	// handler did not succeed is redelivered later, as after any failure.
+	// The bus is closed either way; calling Close as well does no harm.
+	Drain(ctx context.Context) error
+}
+
+// Drain closes b and lets running handlers finish until ctx ends (see
+// Drainer). A bus that does not implement Drainer is closed with Close, which
+// ctx does not bound. b may be wrapped by Instrument.
+func Drain(ctx context.Context, b Bus) error {
+	if d, ok := Unwrap(b).(Drainer); ok {
+		return d.Drain(ctx)
+	}
+	return b.Close()
 }
 
 // DeadLetter is a message that exhausted its deliveries.
@@ -142,7 +170,8 @@ func MaxDeliveries(n int) SubscribeOption {
 
 // ClaimIdle sets how long a failed or abandoned message waits before it is
 // redelivered (default 30s). It also bounds how long a crashed instance's
-// messages stay stuck.
+// messages stay stuck. It may be shorter than HandlerTimeout: a message whose
+// handler is still running is not abandoned.
 func ClaimIdle(d time.Duration) SubscribeOption {
 	return func(o *SubscribeConfig) {
 		if d > 0 {
@@ -151,7 +180,9 @@ func ClaimIdle(d time.Duration) SubscribeOption {
 	}
 }
 
-// HandlerTimeout bounds one handler call (default 1m).
+// HandlerTimeout bounds one handler call (default 1m): the handler's context
+// ends then. A handler that ignores its context and runs on loses its claim
+// to the message, which is then redelivered as abandoned.
 func HandlerTimeout(d time.Duration) SubscribeOption {
 	return func(o *SubscribeConfig) {
 		if d > 0 {
