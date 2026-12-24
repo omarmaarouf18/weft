@@ -20,14 +20,15 @@
 //	JWT_SIGNING_KEYS         "kid:base64(seed),..." Ed25519 keys, the first signs (generate: weft keys);
 //	                         other services verify with the public halves (JWT_PUBLIC_KEYS or
 //	                         JWT_JWKS_URL pointing at /internal/jwks). Random per process in dev.
+//	JWT_ISSUER               iss claim of the tokens, also required by verifiers that set it (default none)
 //	OTP_KEY                  keys the one-time-code hashes and signs the stored refresh records
 //	                         (32+ bytes; random per process in dev)
 //	INTERNAL_CALLERS         certificate names allowed on /internal/users/ (default: no other service)
 //	ACCESS_TTL               access token lifetime (default 15m)
 //	REFRESH_TTL              refresh token lifetime (default 720h)
 //	OTP_CHANNELS             "email,phone" (default both)
-//	OTP_TTL                  code lifetime (default 5m)
-//	OTP_MAX_ATTEMPTS         wrong codes before the code is burned (default 5)
+//	OTP_TTL                  code lifetime (default 5m, at most 15m)
+//	OTP_MAX_ATTEMPTS         wrong codes before the code is burned (default 5, at most 10)
 //	DEFAULT_ROLE             role of new users (default "user")
 //	EMAIL_PROVIDER           log | resend (log is dev only)
 //	RESEND_API_KEY, EMAIL_FROM
@@ -68,6 +69,12 @@ func main() {
 // outlives a refresh token stored by a request in flight at the revocation.
 const refreshMargin = time.Hour
 
+// The most OTP_TTL and OTP_MAX_ATTEMPTS may be set to.
+const (
+	maxOTPTTL      = 15 * time.Minute
+	maxOTPAttempts = 10
+)
+
 // build reads configuration and wires the dependencies. Users live in db
 // (nil: in memory, dev only); codes, refresh tokens and markers in the
 // service's kv.Store; rate limits in its ratelimit.Store.
@@ -85,6 +92,13 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 		if c != ChannelEmail && c != ChannelPhone {
 			env.Check(errors.New("config: OTP_CHANNELS accepts only email and phone"))
 		}
+	}
+	// A 6-digit code is only safe with few tries in a short time.
+	if cfg.OTPTTL <= 0 || cfg.OTPTTL > maxOTPTTL {
+		env.Check(errors.New("config: OTP_TTL must be more than 0 and at most 15m"))
+	}
+	if cfg.MaxAttempts < 1 || cfg.MaxAttempts > maxOTPAttempts {
+		env.Check(errors.New("config: OTP_MAX_ATTEMPTS must be between 1 and 10"))
 	}
 	keys, signing := jwt.SigningKeysFromEnv(env, jwt.EnvOptions{Logger: s.Log})
 	otpSecret := env.OptionalSecret("OTP_KEY")
@@ -108,7 +122,7 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 		return nil, err
 	}
 
-	jwtm, err := jwt.New(jwt.Options{Keys: keys, Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, SessionTTL: cfg.RefreshTTL + refreshMargin, Dev: s.Config.Dev, Logger: s.Log})
+	jwtm, err := jwt.New(jwt.Options{Keys: keys, Issuer: env.String("JWT_ISSUER", ""), Store: s.KV, Events: s.PubSub, AccessTTL: cfg.AccessTTL, SessionTTL: cfg.RefreshTTL + refreshMargin, Dev: s.Config.Dev, Logger: s.Log})
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +144,11 @@ func build(s *service.Service, db *gomongo.Database) (*Auth, error) {
 		// every request: fail closed.
 		destLimiter: ratelimit.NewRateLimiter(s.Limits, 5, 15*time.Minute, "auth:otp:dest"),
 		ipLimiter:   ratelimit.NewRateLimiter(s.Limits, 30, 15*time.Minute, "auth:otp:ip"),
-		lockout:     ratelimit.NewAuthRateLimiter(s.Limits, "auth:otp:verify"),
-		attempts:    s.Limits,
+		// Twice the codes an address may request: every code can be tried, with
+		// room for a typo, also by people behind one carrier address.
+		verifyLimiter: ratelimit.NewRateLimiter(s.Limits, 60, 15*time.Minute, "auth:otp:verify-ip"),
+		lockout:       ratelimit.NewAuthRateLimiter(s.Limits, "auth:otp:verify"),
+		attempts:      s.Limits,
 	}
 	return a, nil
 }

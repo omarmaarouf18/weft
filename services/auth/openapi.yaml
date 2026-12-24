@@ -60,7 +60,8 @@ paths:
       description: |
         A code works once. After OTP_MAX_ATTEMPTS wrong codes (default 5) it is burned, and after
         repeated failures for the same destination verification is locked for a while (30 seconds,
-        doubling up to 5 minutes), also for a correct code.
+        doubling up to 5 minutes), also for a correct code. One client address may try 60 codes in 15
+        minutes, over all destinations.
       requestBody:
         required: true
         content:
@@ -75,7 +76,9 @@ paths:
         '401':
           description: The code is wrong, expired or already used (code invalid_code)
         '429':
-          description: Locked after repeated wrong codes (code locked); Retry-After gives whole seconds
+          description: |
+            Locked after repeated wrong codes (code locked), or too many codes tried from this address
+            (code rate_limited); Retry-After gives whole seconds
   /auth/refresh:
     post:
       summary: Exchange a refresh token for new tokens (rotation)

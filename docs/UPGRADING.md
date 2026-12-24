@@ -168,7 +168,8 @@ Only the issuer (the `auth` service) holds a secret now. Everything else holds p
    Both are required outside dev. `OTP_KEY` keys the one-time-code hashes; it replaces the key that was
    derived from `JWT_SECRET`. If your services call `/internal/users/` on auth or `/internal/notifications` on
    notification, name them there in `INTERNAL_CALLERS` (certificate names, comma separated): any other
-   service gets 403.
+   service gets 403. `OTP_TTL` is now at most `15m` and `OTP_MAX_ATTEMPTS` between 1 and 10: auth refuses
+   to start with more.
 3. **every service that verifies tokens** (gateway excluded: it does not verify): set
    `JWT_JWKS_URL=https://auth:8080/internal/jwks` (fetched over mutual TLS, cached, refreshed) or
    `JWT_PUBLIC_KEYS`. Exactly one of the two; the URL must be https outside dev.
@@ -292,6 +293,8 @@ The compiler finds the rest. Tests written for v0.1.0 need these changes:
 - **Bus metrics** appear on every service (`bus_published_total`, `bus_handled_total`,
   `bus_handler_duration_seconds`); add them to your dashboards.
 - **Tracing**: pass `otlp.New()` to `service.With` and set the `OTEL_*` variables.
+- **Issuer**: set `JWT_ISSUER` on auth and later on the verifiers, a different value for each environment
+  ([configuration.md](configuration.md#access-tokens)).
 - **Pagination**: `httpx.PageFrom` and `httpx.WritePage`.
 
 ## Where to look when something fails

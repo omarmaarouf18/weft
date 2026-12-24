@@ -31,6 +31,7 @@ drivers stop the service.
 | `GATEWAY_IDENTITY` | `gateway` | Certificate name of the gateway; `BehindGateway` services accept public routes only from it |
 | `<SERVICE>_URL` | | Base URL of another service, read by `s.Client("<service>")` (`user-service` → `USER_SERVICE_URL`) |
 | `<SERVICE>_GRPC` | | Address of another service, read by `(*grpc.Driver).Dial("<service>")` from `drivers/grpc` |
+| `JWT_ISSUER` | | The `iss` claim an end-user token must carry, for services that verify tokens (`s.TokenVerifier()`); unset: not checked |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `SHUTDOWN_TIMEOUT` | `20s` | Graceful shutdown bound |
 | `DRAIN_DELAY` | `5s` (`0` in dev) | Wait after readiness fails before listeners close |
@@ -82,6 +83,9 @@ A service that verifies end-user tokens (`s.TokenVerifier()`) reads one of:
 | `JWT_PUBLIC_KEYS` | `"kid:base64(public key),..."`: fixed Ed25519 keys, no network |
 | `JWT_JWKS_URL` | The issuer's key set (for example `https://auth:8080/internal/jwks`), fetched over mutual TLS, cached, refreshed when stale or when a token names a new key; https outside dev |
 
+It also reads `JWT_ISSUER` (see [Every service](#every-service)). Set it on `auth` first; verifiers can
+require it once the access tokens issued before that have expired.
+
 `go run ./tools/weft keys` prints a new key pair in these formats.
 
 ## Drivers
@@ -126,13 +130,14 @@ Each driver reads its own variables; they apply only to services that use the dr
 | Variable | Default | Meaning |
 |---|---|---|
 | `JWT_SIGNING_KEYS` | required outside dev | `"kid:base64(seed),..."` Ed25519 keys; the first signs, all verify; random per process in dev |
+| `JWT_ISSUER` | | `iss` claim of the access tokens; name the environment, for example `https://auth.example.com`. Setting or changing it makes `auth` refuse the access tokens issued before, so clients refresh once |
 | `OTP_KEY` | required outside dev | Keys the one-time-code hashes and signs the stored refresh records; random per process in dev |
 | `INTERNAL_CALLERS` | no other service | Certificate names (comma separated) allowed on `/internal/users/`: read a user, change a role, sign a user out. Never the gateway. `/internal/jwks` stays open to every service |
 | `ACCESS_TTL` | `15m` | Access-token lifetime (5 min to 24 h) |
 | `REFRESH_TTL` | `720h` | Refresh-token lifetime |
 | `OTP_CHANNELS` | `email,phone` | Sign-in channels |
-| `OTP_TTL` | `5m` | Code lifetime |
-| `OTP_MAX_ATTEMPTS` | `5` | Wrong codes before a code is burned |
+| `OTP_TTL` | `5m` | Code lifetime (at most `15m`) |
+| `OTP_MAX_ATTEMPTS` | `5` | Wrong codes before a code is burned (1 to 10) |
 | `DEFAULT_ROLE` | `user` | Role of new users |
 | `EMAIL_PROVIDER` | `log` | `log` (dev only) \| `resend` with `RESEND_API_KEY`, `EMAIL_FROM` |
 | `RESEND_API_KEY` | required with `resend` | Resend API key |

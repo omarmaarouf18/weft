@@ -66,7 +66,7 @@ denies, brings the dependency back and checks that the same component serves aga
 - **Algorithm pinning**: every key set accepts EdDSA only, so `alg: none` and HS/EdDSA confusion fail.
   The legacy HS256 mode (`JWT_ALGORITHM=HS256` with a shared `JWT_SECRET`) is removed (ADR 0010);
   setting either variable stops the service at start-up.
-- Access tokens: 15 minutes by default (5 min to 24 h), issuer checked when configured. Claims:
+- Access tokens: 15 minutes by default (5 min to 24 h), issuer written and checked when `JWT_ISSUER` is set (give each environment its own). Claims:
   `user_id`, `role`, optional `tenant_id`, `sid` (session), `amr`.
 - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, rotated on every use. **Reuse of a
   consumed refresh token revokes the whole session** (theft detection). A refresh that fails because a
@@ -78,7 +78,8 @@ denies, brings the dependency back and checks that the same component serves aga
   take), burned after 5 wrong attempts. Each attempt is counted in the shared limits store before the
   code is compared, so parallel guesses across instances cannot compare more than 5 times per code. Wrong codes also feed a per-address lockout (5 failures in
   24 h lock 30 s, doubling to 5 min). Requests are limited per address (5 / 15 min) and per IP
-  (30 / 15 min). The response never reveals whether an address has an account.
+  (30 / 15 min), and an IP may try 60 codes in 15 min over all addresses. `OTP_TTL` and `OTP_MAX_ATTEMPTS`
+  cannot be set above 15 minutes and 10. The response never reveals whether an address has an account.
 - Logout revokes the session; `/internal/users/{id}/revoke` signs a user out everywhere; role changes
   revoke existing tokens so the new role applies at once, and answer 503 when that fails, so the caller
   retries. A session or user revocation is remembered for at least 8 days and, in auth, longer than
@@ -153,7 +154,7 @@ read as "not revoked" and signed-out users would be signed in again.
   |---|---|---|---|
   | `login_success` | a code was accepted | the user | channel |
   | `otp_verify_failed` | a wrong, expired or spent code | | channel |
-  | `otp_rate_limited` | too many code requests for an address or from an address | | channel |
+  | `otp_rate_limited` | too many code requests for an address, or too many requests or tries from one client | | channel |
   | `refresh_token_reuse` | a consumed refresh token came back; its session is revoked | | `session revoked`, or `session not revoked` when the store failed (the client got 503) |
   | `logout` | the user signed out | the user | |
   | `user_revoked` | another service signed the user out everywhere | the user | |
