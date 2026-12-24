@@ -40,6 +40,7 @@ services:
   auth:
     environment:
       <<: *tls
+      INTERNAL_CALLERS: caller # the smoke test's peer service
       TLS_CERT_PATH: /tls/auth.crt
       TLS_KEY_PATH: /tls/auth.key
       JWT_JWKS_URL: https://auth:8080/internal/jwks
@@ -52,6 +53,7 @@ services:
   notification:
     environment:
       <<: *tls
+      INTERNAL_CALLERS: caller
       TLS_CERT_PATH: /tls/notification.crt
       TLS_KEY_PATH: /tls/notification.key
       JWT_JWKS_URL: https://auth:8080/internal/jwks
@@ -64,6 +66,7 @@ services:
   orders:
     environment:
       <<: *tls
+      INTERNAL_CALLERS: caller
       TLS_CERT_PATH: /tls/orders.crt
       TLS_KEY_PATH: /tls/orders.key
       JWT_JWKS_URL: https://auth:8080/internal/jwks

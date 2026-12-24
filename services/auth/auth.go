@@ -43,12 +43,16 @@ type Config struct {
 
 // Auth implements the HTTP handlers.
 type Auth struct {
-	cfg         Config
-	jwt         *jwt.Manager
-	users       UserStore
-	kv          KV
-	senders     map[string]Sender
-	otpKey      []byte
+	cfg     Config
+	jwt     *jwt.Manager
+	users   UserStore
+	kv      KV
+	senders map[string]Sender
+	otpKey  []byte
+	// refreshMAC authenticates the stored refresh records. The key-value store
+	// is shared with other services: whoever can write it must not be able to
+	// make up a session for any user.
+	refreshMAC  []byte
 	destLimiter *ratelimit.RateLimiter
 	ipLimiter   *ratelimit.RateLimiter
 	// lockout counts wrong codes per destination across codes: 5 failures
@@ -62,6 +66,8 @@ type Auth struct {
 	svc      *service.Service
 	// signing is the Ed25519 key set behind /jwks.
 	signing *jwt.SigningKeys
+	// callers names the services allowed on /internal/users/.
+	callers []string
 }
 
 var (
@@ -352,6 +358,41 @@ type refreshRecord struct {
 	Client   string   `json:"c"`
 	AMR      []string `json:"m"`
 	IssuedAt int64    `json:"i"` // unix milliseconds
+	// MAC is sealRefresh's tag over the fields above and the record's key.
+	MAC string `json:"h,omitempty"`
+}
+
+// refreshTag authenticates rec as the record stored under key. Binding it to
+// the key keeps a record that was copied to another token's key from working.
+func (a *Auth) refreshTag(key string, rec refreshRecord) []byte {
+	rec.MAC = ""
+	b, _ := json.Marshal(rec)
+	m := hmac.New(sha256.New, a.refreshMAC)
+	m.Write([]byte(key + "\x00"))
+	m.Write(b)
+	return m.Sum(nil)
+}
+
+// sealRefresh is the value to store under key for rec.
+func (a *Auth) sealRefresh(key string, rec refreshRecord) string {
+	rec.MAC = hex.EncodeToString(a.refreshTag(key, rec))
+	b, _ := json.Marshal(rec)
+	return string(b)
+}
+
+// openRefresh reads a stored value and reports whether this service wrote it
+// under key. A record without a tag (written before records were signed) is
+// refused too: accepting it would accept a forged one.
+func (a *Auth) openRefresh(key, raw string) (refreshRecord, bool) {
+	var rec refreshRecord
+	if json.Unmarshal([]byte(raw), &rec) != nil {
+		return refreshRecord{}, false
+	}
+	tag, err := hex.DecodeString(rec.MAC)
+	if err != nil || !hmac.Equal(tag, a.refreshTag(key, rec)) {
+		return refreshRecord{}, false
+	}
+	return rec, true
 }
 
 func refreshKey(token string) string {
@@ -377,8 +418,9 @@ func (a *Auth) issue(ctx context.Context, u *User, sid, client string, amr []str
 	if err != nil {
 		return nil, err
 	}
-	b, _ := json.Marshal(refreshRecord{UserID: u.ID, SID: sid, Client: client, AMR: amr, IssuedAt: time.Now().UnixMilli()})
-	if err := a.kv.Set(ctx, refreshKey(refresh), string(b), a.cfg.RefreshTTL); err != nil {
+	key := refreshKey(refresh)
+	rec := refreshRecord{UserID: u.ID, SID: sid, Client: client, AMR: amr, IssuedAt: time.Now().UnixMilli()}
+	if err := a.kv.Set(ctx, key, a.sealRefresh(key, rec), a.cfg.RefreshTTL); err != nil {
 		return nil, err
 	}
 	return &TokenResponse{AccessToken: access, RefreshToken: refresh, TokenType: "Bearer", ExpiresIn: int(a.jwt.AccessTTL().Seconds()), User: u}, nil
@@ -419,8 +461,9 @@ func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 		unavailable(err)
 		return
 	}
-	var rec refreshRecord
-	if json.Unmarshal([]byte(raw), &rec) != nil {
+	rec, ok := a.openRefresh(key, raw)
+	if !ok {
+		a.log.Warn("refresh: refused a stored record this service did not sign (written before records were signed, under another OTP_KEY, or forged)")
 		unauthorized()
 		return
 	}

@@ -16,7 +16,7 @@ frame below against the real handlers and fail when this page, the spec and the 
 | Route | Caller | Credential |
 |---|---|---|
 | `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `GET /notifications/ws` | an end user, through the gateway | access token: `Authorization: Bearer <token>` (the WebSocket route also accepts `?token=<token>`, for browsers that cannot set headers) |
-| `POST /internal/notifications` | another service | the caller's certificate (ADR 0007). Not reachable through the gateway |
+| `POST /internal/notifications` | a service named in `INTERNAL_CALLERS` (default: none) | the caller's certificate (ADR 0007). Not reachable through the gateway |
 | topic `notifications.send` | any service that can publish on the bus | see [events.md](events.md) |
 
 A notification belongs to the user it was sent to. A user reads and marks only their own; another

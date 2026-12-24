@@ -50,6 +50,8 @@ renamed or deleted test cannot leave a row claiming a proof that is gone.
 |---|---|---|---|
 | E | A compromised service calls internal routes that are not meant for it, or the gateway calls an internal route | each internal route names the services allowed to call it, read from the caller's certificate; the gateway is never one | `kit/service` `TestServiceIdentityFromCertificates`; `kit/auth` `TestServicesOnlyFailsClosedByDefault` |
 | E | The same over gRPC | the same rule in the gRPC interceptors | `drivers/grpc/grpcx` `TestCallerIdentityFromCertificates` |
+| E | A compromised service gives itself a role, signs users out or sends notifications in the product's name | auth and notification admit only the services in `INTERNAL_CALLERS`; unset admits none | `services/auth` `TestInternalUsersOnlyForListedServices`; `services/notification` `TestInternalSendOnlyForListedServices` |
+| S | A compromised service writes a refresh record for another user into the shared store | records are signed with auth's key and bound to their token | `services/auth` `TestForgedRefreshRecordIsRefused` |
 | S | A compromised service mints tokens | only auth holds private keys; every other service has a verify-only key set (`ErrCannotSign`) | `kit/auth/jwt` `TestEd25519IssueAndVerifyWithKeyID` |
 | S | A service client is pointed at another host through a crafted path | `svcclient` refuses absolute URLs as paths | `kit/svcclient` `TestRejectsAbsolutePaths` |
 | D | A peer answers with an endless body | responses are capped (`ErrResponseTooLarge`) | `kit/svcclient` `TestResponseOverTheCapReturnsErrResponseTooLarge` |
