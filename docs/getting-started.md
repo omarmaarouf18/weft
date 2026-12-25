@@ -94,6 +94,7 @@ limiter := ratelimit.NewRateLimiter(s.Limits, 30, time.Minute, "billing:ip")
 
 // Push to connected users on any instance.
 hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins})
+s.OnShutdown(hub.Shutdown) // waits for the messages still being handled
 ```
 
 ## 5. Test it

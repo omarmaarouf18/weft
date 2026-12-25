@@ -96,6 +96,7 @@ Default decision for this package: **keep**. The WebSocket hub; the `account:eve
 | `Hub.DisconnectUser` | method | keep | as the package default |
 | `Hub.SendToUser` | method | keep | as the package default |
 | `Hub.Serve` | method | keep | as the package default |
+| `Hub.Shutdown` | method | keep | Added: `Close` that also waits for the message handlers still running, for `Service.OnShutdown`. |
 | `Conn` | type | keep | as the package default |
 | `Handler` | type | keep | as the package default |
 | `Hub` | type | keep | as the package default |

@@ -66,6 +66,7 @@ Default decision for this package: **keep**. The entry point every service is bu
 | `Service.Handle` | method | keep | as the package default |
 | `Service.HandleFunc` | method | keep | as the package default |
 | `Service.Handler` | method | keep | as the package default |
+| `Service.OnDrain` | method | keep | Added for services with open streaming responses (SSE), which `http.Server.Shutdown` waits for but does not end. |
 | `Service.OnShutdown` | method | keep | as the package default |
 | `Service.Provide` | method | keep | as the package default |
 | `Service.ProvidedBy` | method | keep | as the package default |
