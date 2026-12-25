@@ -19,6 +19,7 @@
 //	POST /chat/internal/broadcast-location courier position fan-out             (user-service certificate)
 //	GET  /chat/internal/overview-stats     ticket counts                         (user-service certificate)
 //	GET  /chat/internal/admin-audit        admin audit records                   (auth-service certificate)
+//	POST /chat/internal/account/erase      delete accounts' chat data            (auth-service certificate)
 //
 // Short aliases without /chat (/tickets/mine, /admin/tickets, ...) are
 // served for existing clients.
@@ -270,6 +271,7 @@ func wire(s *service.Service, cfg settings, d deps) error {
 		{"POST /chat/internal/broadcast-location", fromUsers(chat.BroadcastLocation), false},
 		{"GET /chat/internal/overview-stats", fromUsers(tickets.Overview), false},
 		{"GET /chat/internal/admin-audit", fromAuth(tickets.AuditList), false},
+		{"POST /chat/internal/account/erase", fromAuth(att.EraseAccount), false},
 	}
 	for _, rt := range routes {
 		s.Handle(rt.pattern, rt.h)
@@ -286,7 +288,7 @@ func wire(s *service.Service, cfg settings, d deps) error {
 const (
 	callerConsole     = "reviewer-console" // /chat/admin/*: the reviewer console's backend
 	callerUserService = "user-service"     // courier location fan-out, overview stats
-	callerAuthService = "auth-service"     // admin audit aggregation
+	callerAuthService = "auth-service"     // admin audit aggregation, account erase
 )
 
 func cutPattern(p string) (method, path string, ok bool) {

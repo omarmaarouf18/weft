@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -182,4 +183,40 @@ func (m *memStore) ListAudit(_ context.Context, f AuditFilter, limit int64) ([]A
 		out = out[:limit]
 	}
 	return out, total, nil
+}
+
+func (m *memStore) ofAccount(userIDs []string) func(Message) bool {
+	return func(msg Message) bool {
+		if slices.Contains(userIDs, msg.SenderID) {
+			return true
+		}
+		id, ok := strings.CutPrefix(msg.Channel, "ticket:")
+		t := m.tickets[id]
+		return ok && t != nil && slices.Contains(userIDs, t.CustomerID)
+	}
+}
+
+func (m *memStore) AccountAttachmentKeys(_ context.Context, userIDs []string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mine := m.ofAccount(userIDs)
+	var keys []string
+	for _, msg := range m.messages {
+		if msg.AttachmentKey != "" && mine(msg) {
+			keys = append(keys, msg.AttachmentKey)
+		}
+	}
+	return keys, nil
+}
+
+func (m *memStore) EraseAccountData(_ context.Context, userIDs []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.messages = slices.DeleteFunc(m.messages, m.ofAccount(userIDs))
+	for id, t := range m.tickets {
+		if slices.Contains(userIDs, t.CustomerID) {
+			delete(m.tickets, id)
+		}
+	}
+	return nil
 }
