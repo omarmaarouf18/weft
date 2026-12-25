@@ -31,6 +31,7 @@ import (
 const (
 	testSecret   = "0123456789abcdef0123456789abcdef"
 	reviewerTok  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	managerTok   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	agentTok     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	pngSignature = "\x89PNG\r\n\x1a\n"
 )
@@ -72,11 +73,14 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 	case "/auth/reviewer/verify":
 		f.reviewerCalls.Add(1)
 		f.reviewerIP.Store(r.Header.Get("X-Console-Client-IP"))
-		if r.Header.Get("X-Reviewer-Token") != reviewerTok {
+		switch r.Header.Get("X-Reviewer-Token") {
+		case reviewerTok: // no role, as an auth-service without staff levels answers
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "rev-1", "name": "Rana"})
+		case managerTok:
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "mgr-1", "name": "Mona", "role": "manager"})
+		default:
 			w.WriteHeader(401)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": "rev-1", "name": "Rana"})
 	}
 }
 
@@ -474,6 +478,58 @@ func upload(e *env, path, token, filename string, content []byte) (int, map[stri
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out
+}
+
+// Support resolves its own tickets only; a manager resolves any ticket.
+func TestTicketResolveByStaffLevel(t *testing.T) {
+	e := newEnv(t)
+	support := []string{"X-Reviewer-Token", reviewerTok}
+	manager := []string{"X-Reviewer-Token", managerTok}
+	resolve := func(id string, as []string) (int, map[string]any) {
+		st, body, _ := e.do("POST", "/chat/admin/tickets/resolve", map[string]string{"ticket_id": id, "resolution_note": "done"}, as...)
+		return st, body
+	}
+	// newTicket opens a ticket and has acceptedBy take it, unless that is nil.
+	newTicket := func(cust string, acceptedBy []string) string {
+		t.Helper()
+		st, tk, _ := e.do("POST", "/chat/tickets", map[string]string{}, "Authorization", "Bearer "+e.token(cust))
+		if st != 201 {
+			t.Fatalf("create: %d %v", st, tk)
+		}
+		id := tk["ticket_id"].(string)
+		if acceptedBy != nil {
+			if st, body, _ := e.do("POST", "/chat/admin/tickets/accept", map[string]string{"ticket_id": id}, acceptedBy...); st != 200 {
+				t.Fatalf("accept: %d %v", st, body)
+			}
+		}
+		return id
+	}
+
+	managers := newTicket("c1", manager)
+	for name, id := range map[string]string{"another reviewer's": managers, "a pending": newTicket("c2", nil)} {
+		st, body := resolve(id, support)
+		if st != 403 || body["code"] != "insufficient_role" || body["required_role"] != "manager" {
+			t.Fatalf("support resolves %s ticket: %d %v", name, st, body)
+		}
+	}
+	if st, body := resolve("tkt-nope", support); st != 404 {
+		t.Fatalf("support resolves a missing ticket: %d %v", st, body)
+	}
+	if st, body := resolve(newTicket("c3", support), support); st != 200 {
+		t.Fatalf("support resolves its own ticket: %d %v", st, body)
+	}
+	if st, body := resolve(newTicket("c4", support), manager); st != 200 {
+		t.Fatalf("manager resolves support's ticket: %d %v", st, body)
+	}
+	if st, _ := resolve(managers, manager); st != 200 {
+		t.Fatalf("manager resolves after support was refused: %d", st)
+	}
+
+	for query, want := range map[string]float64{"actor_id=rev-1": 3, "actor_id=mgr-1": 3, "actor_id=rev-1&actor_id=mgr-1": 6, "actor_id=": 6} {
+		if st, audit, _ := e.do("GET", "/chat/internal/admin-audit?"+query, nil); st != 200 || audit["total"].(float64) != want {
+			t.Fatalf("audit %s: %d %v, want %v records", query, st, audit["total"], want)
+		}
+	}
 }
 
 func TestAttachments(t *testing.T) {

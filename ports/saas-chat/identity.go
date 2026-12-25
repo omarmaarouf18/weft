@@ -28,7 +28,23 @@ type Caller struct {
 	ID   string
 	Name string
 	Kind string
-	Role string // users only, from the token
+	// Role is a user's role from the token, or a reviewer's staff level:
+	// levelSupport, levelManager or levelAdmin.
+	Role string
+}
+
+// Console staff levels (saas-core ADR-0033). Anything else a verify answer
+// carries, nothing included, counts as support.
+const (
+	levelSupport = "support"
+	levelManager = "manager"
+	levelAdmin   = "admin"
+)
+
+// managesTickets reports whether a reviewer may act on tickets that are not
+// assigned to them.
+func (c Caller) managesTickets() bool {
+	return c.Kind == KindReviewer && (c.Role == levelManager || c.Role == levelAdmin)
 }
 
 var (
@@ -185,6 +201,7 @@ func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Calle
 	var r struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+		Role string `json:"role"`
 	}
 	if err := decodeJSON(resp.Body, &r); err != nil || r.ID == "" {
 		return Caller{}, errUnavailable
@@ -192,7 +209,10 @@ func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Calle
 	if r.Name == "" {
 		r.Name = "Reviewer " + r.ID
 	}
-	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer}, nil
+	if r.Role != levelManager && r.Role != levelAdmin {
+		r.Role = levelSupport
+	}
+	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer, Role: r.Role}, nil
 }
 
 // activeCache remembers active users for ttl, bounded to max entries.

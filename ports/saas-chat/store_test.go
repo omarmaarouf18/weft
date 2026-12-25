@@ -81,7 +81,7 @@ func TestStoreContract(t *testing.T) {
 			if _, err := s.Ticket(ctx, "tkt-missing"); !errors.Is(err, errNotFound) {
 				t.Fatalf("missing ticket: %v", err)
 			}
-			if _, err := s.ResolveTicket(ctx, "tkt-missing", "n", "r"); !errors.Is(err, errNotFound) {
+			if _, err := s.ResolveTicket(ctx, "tkt-missing", "n", "r", false); !errors.Is(err, errNotFound) {
 				t.Fatalf("resolve missing: %v", err)
 			}
 			acc, err := s.AcceptTicket(ctx, tk.ID, "rev")
@@ -95,11 +95,14 @@ func TestStoreContract(t *testing.T) {
 			if err != nil || open != 0 || assigned != 1 {
 				t.Fatalf("counts: %d %d %v", open, assigned, err)
 			}
-			res, err := s.ResolveTicket(ctx, tk.ID, "done", "rev")
+			if _, err := s.ResolveTicket(ctx, tk.ID, "mine now", "rev2", true); !errors.Is(err, errNotOwn) {
+				t.Fatalf("resolve of another reviewer's ticket: %v", err)
+			}
+			res, err := s.ResolveTicket(ctx, tk.ID, "done", "rev", true)
 			if err != nil || res.Status != StatusResolved || res.ResolutionNote != "done" || res.ResolvedAt == nil {
 				t.Fatalf("resolve: %+v %v", res, err)
 			}
-			if _, err := s.ResolveTicket(ctx, tk.ID, "again", "rev"); !errors.Is(err, errAlreadyDone) {
+			if _, err := s.ResolveTicket(ctx, tk.ID, "again", "rev", true); !errors.Is(err, errAlreadyDone) {
 				t.Fatalf("second resolve: %v", err)
 			}
 
@@ -125,6 +128,17 @@ func TestStoreContract(t *testing.T) {
 			recs, total, err := s.ListAudit(ctx, AuditFilter{Action: "ticket.resolve"}, 10)
 			if err != nil || total != 1 || len(recs) != 1 {
 				t.Fatalf("audit filter: %d %v", total, err)
+			}
+			if err := s.AppendAudit(ctx, &AuditRecord{ID: newID(""), ActorID: "rev3", Action: "ticket.accept", CreatedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct {
+				actors []string
+				want   int64
+			}{{nil, 3}, {[]string{"rev"}, 2}, {[]string{"rev", "rev3"}, 3}, {[]string{"nobody"}, 0}} {
+				if _, total, err := s.ListAudit(ctx, AuditFilter{ActorIDs: c.actors}, 10); err != nil || total != c.want {
+					t.Fatalf("audit of %v: %d, want %d, %v", c.actors, total, c.want, err)
+				}
 			}
 		})
 	}

@@ -131,7 +131,7 @@ func (m *memStore) AcceptTicket(_ context.Context, id, reviewerID string) (*Tick
 	return &cp, nil
 }
 
-func (m *memStore) ResolveTicket(_ context.Context, id, note, reviewerID string) (*Ticket, error) {
+func (m *memStore) ResolveTicket(_ context.Context, id, note, reviewerID string, ownOnly bool) (*Ticket, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t, ok := m.tickets[id]
@@ -140,6 +140,9 @@ func (m *memStore) ResolveTicket(_ context.Context, id, note, reviewerID string)
 	}
 	if t.Status == StatusResolved {
 		return nil, errAlreadyDone
+	}
+	if ownOnly && t.AssignedReviewer != reviewerID {
+		return nil, errNotOwn
 	}
 	now := time.Now().UTC()
 	t.Status, t.ResolutionNote, t.ResolvedBy, t.ResolvedAt = StatusResolved, note, reviewerID, &now
@@ -174,7 +177,7 @@ func (m *memStore) ListAudit(_ context.Context, f AuditFilter, limit int64) ([]A
 	defer m.mu.Unlock()
 	out := []AuditRecord{}
 	for _, r := range m.audit {
-		if (f.ActorID == "" || r.ActorID == f.ActorID) && (f.Action == "" || r.Action == f.Action) && (f.TargetID == "" || r.TargetID == f.TargetID) {
+		if (len(f.ActorIDs) == 0 || slices.Contains(f.ActorIDs, r.ActorID)) && (f.Action == "" || r.Action == f.Action) && (f.TargetID == "" || r.TargetID == f.TargetID) {
 			out = append(out, r)
 		}
 	}

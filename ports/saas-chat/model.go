@@ -76,8 +76,9 @@ type AuditRecord struct {
 
 // AuditFilter narrows ListAudit; empty fields match everything.
 type AuditFilter struct {
-	ActorID, Action, TargetID string
-	From, To                  *time.Time
+	ActorIDs         []string // any of these reviewers
+	Action, TargetID string
+	From, To         *time.Time
 }
 
 // Page is a 1-based page request.
