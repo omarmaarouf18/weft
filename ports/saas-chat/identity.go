@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 )
 
 // Caller kinds.
@@ -55,8 +58,27 @@ type Identity struct {
 
 func looksLikeJWT(token string) bool { return strings.Count(token, ".") == 2 }
 
-// Resolve authenticates token.
-func (id *Identity) Resolve(ctx context.Context, token string) (Caller, error) {
+// clientIPHeader names the end client to auth-service, which counts refused
+// reviewer tokens per client and locks only the one that sent them.
+const clientIPHeader = "X-Console-Client-IP"
+
+// clientIP is the address of the person behind r, or "" when unknown. The
+// reviewer console's backend names its browser's address in clientIPHeader;
+// from any other caller that header is the internet's own and is ignored, and
+// the address is the one the gateway put in X-Forwarded-For.
+func clientIP(r *http.Request) string {
+	ip := httpx.GetIP(r)
+	if v := strings.TrimSpace(r.Header.Get(clientIPHeader)); v != "" && tlsx.PeerName(r.TLS) == callerConsole {
+		ip = v
+	}
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	return ip
+}
+
+// Resolve authenticates token, sent by the client at clientIP.
+func (id *Identity) Resolve(ctx context.Context, clientIP, token string) (Caller, error) {
 	if token == "" {
 		return Caller{}, errUnauthenticated
 	}
@@ -69,15 +91,15 @@ func (id *Identity) Resolve(ctx context.Context, token string) (Caller, error) {
 	} else if !errors.Is(err, errNotFound) {
 		return Caller{}, errUnavailable
 	}
-	return id.reviewer(ctx, token)
+	return id.reviewer(ctx, clientIP, token)
 }
 
 // Reviewer authenticates a reviewer token only (admin ticket routes).
-func (id *Identity) Reviewer(ctx context.Context, token string) (Caller, error) {
+func (id *Identity) Reviewer(ctx context.Context, clientIP, token string) (Caller, error) {
 	if token == "" || looksLikeJWT(token) {
 		return Caller{}, errUnauthenticated
 	}
-	return id.reviewer(ctx, token)
+	return id.reviewer(ctx, clientIP, token)
 }
 
 func (id *Identity) user(ctx context.Context, token string) (Caller, error) {
@@ -140,12 +162,15 @@ func (id *Identity) activeUser(ctx context.Context, userID string) (string, erro
 	return u.Username, nil
 }
 
-func (id *Identity) reviewer(ctx context.Context, token string) (Caller, error) {
+func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Caller, error) {
 	req, err := id.auth.NewRequest(ctx, http.MethodGet, "/auth/reviewer/verify", nil)
 	if err != nil {
 		return Caller{}, errUnavailable
 	}
 	req.Header.Set("X-Reviewer-Token", token)
+	if clientIP != "" {
+		req.Header.Set(clientIPHeader, clientIP)
+	}
 	resp, err := id.auth.Send(req)
 	if err != nil {
 		return Caller{}, errUnavailable

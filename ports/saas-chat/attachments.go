@@ -46,7 +46,7 @@ func (a *Attachments) Upload(w http.ResponseWriter, r *http.Request) {
 		storageUnavailable(w, r)
 		return
 	}
-	caller, err := a.chat.identity.Resolve(r.Context(), tokenFrom(r))
+	caller, err := a.chat.identity.Resolve(r.Context(), clientIP(r), tokenFrom(r))
 	if err != nil {
 		if errors.Is(err, errUnavailable) {
 			authFailure(w, r, err)
@@ -164,7 +164,7 @@ func (a *Attachments) View(w http.ResponseWriter, r *http.Request) {
 	}
 	who := claims.User
 	if cred := credentialOnly(r); cred != "" {
-		if c, err := a.chat.identity.Resolve(r.Context(), cred); err == nil {
+		if c, err := a.chat.identity.Resolve(r.Context(), clientIP(r), cred); err == nil {
 			who = c.ID
 		}
 	}

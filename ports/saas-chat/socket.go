@@ -103,7 +103,7 @@ func (c *Chat) Socket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "missing token")
 		return
 	}
-	caller, err := c.identity.Resolve(r.Context(), token)
+	caller, err := c.identity.Resolve(r.Context(), clientIP(r), token)
 	if err != nil {
 		authFailure(w, r, err)
 		return
@@ -225,7 +225,7 @@ func (c *Chat) History(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "requester_id parameter is required")
 		return
 	}
-	caller, err := c.identity.Resolve(r.Context(), token)
+	caller, err := c.identity.Resolve(r.Context(), clientIP(r), token)
 	if err != nil {
 		authFailure(w, r, err)
 		return

@@ -45,6 +45,7 @@ type fakes struct {
 	authDown      atomic.Bool
 	notifyStatus  atomic.Int32
 	reviewerCalls atomic.Int32
+	reviewerIP    atomic.Value // string: the client address sent with the last reviewer check
 	notifications []map[string]any
 }
 
@@ -70,6 +71,7 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "username": "name-" + id, "role": role, "is_active": !inactive})
 	case "/auth/reviewer/verify":
 		f.reviewerCalls.Add(1)
+		f.reviewerIP.Store(r.Header.Get("X-Console-Client-IP"))
 		if r.Header.Get("X-Reviewer-Token") != reviewerTok {
 			w.WriteHeader(401)
 			return

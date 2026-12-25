@@ -87,7 +87,7 @@ func (t *Tickets) user(w http.ResponseWriter, r *http.Request, rejectStatus int)
 	}
 	caller, err := Caller{}, error(errUnauthenticated)
 	if looksLikeJWT(token) {
-		caller, err = t.chat.identity.Resolve(r.Context(), token)
+		caller, err = t.chat.identity.Resolve(r.Context(), clientIP(r), token)
 	}
 	if errors.Is(err, errUnavailable) {
 		authFailure(w, r, err)
@@ -154,7 +154,7 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 // reviewer authenticates the console's reviewer token (the console's
 // certificate is checked by middleware first).
 func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request) (Caller, bool) {
-	c, err := t.chat.identity.Reviewer(r.Context(), tokenFrom(r))
+	c, err := t.chat.identity.Reviewer(r.Context(), clientIP(r), tokenFrom(r))
 	if errors.Is(err, errUnavailable) {
 		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "Authentication service is temporarily unavailable. Please try again later.", nil)
 		return Caller{}, false
