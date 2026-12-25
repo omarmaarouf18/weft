@@ -69,10 +69,8 @@ type listResponse struct {
 }
 
 func pageFrom(r *http.Request) Page {
-	q := r.URL.Query()
-	p, _ := strconv.ParseInt(q.Get("page"), 10, 64)
-	l, _ := strconv.ParseInt(q.Get("limit"), 10, 64)
-	return Page{Page: p, Limit: l}.normalize()
+	p := httpx.PageFrom(r, 20, 100)
+	return Page{Page: int64(p.Page), Limit: int64(p.Limit)}
 }
 
 // user authenticates an end user's JWT (ticket routes are customer-only).

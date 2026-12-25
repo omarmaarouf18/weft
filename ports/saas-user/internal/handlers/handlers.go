@@ -398,7 +398,7 @@ func (u *UserService) RegisterRoutes(mux Router) {
 		if len(parts) == 1 && parts[0] != "" && parts[0] != "photo" && parts[0] != "update" {
 			if r.Method == http.MethodGet {
 				svc := u.store.GetServiceByID(r.Context(), parts[0])
-				if svc == nil {
+				if svc == nil || svc.OwnerClosed {
 					writeJSON(w, http.StatusNotFound, map[string]string{"error": "service not found"})
 					return
 				}
@@ -459,6 +459,8 @@ func (u *UserService) RegisterRoutes(mux Router) {
 	handle("/users/platform/config", u.GetPlatformConfig)
 	handle("/users/subscription", u.Subscription)
 	handle("/users/subscription/internal", u.InternalSubscriptionCheck)
+	handle("/users/internal/account/close", u.CloseAccount)
+	handle("/users/internal/account/erase", u.EraseAccount)
 	handle("/users/jobs/rate", u.RateJob)
 	handle("/users/ratings", u.GetRatings)
 	handle("/users/jobs/location/update", u.UpdateJobLocation)
@@ -687,7 +689,7 @@ func haversineKm(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 func (u *UserService) checkKYC(ownerID string) (string, error) {
-	url := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, url.QueryEscape(ownerID))
+	url := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {ownerID}}.Encode())
 	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config and ownerID is authenticated via JWT claims
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -731,7 +733,7 @@ func (u *UserService) fetchUserPhone(ctx context.Context, userID string) string 
 	if userID == "" || u.authServiceURL == "" {
 		return ""
 	}
-	url := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, url.QueryEscape(userID))
+	url := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {userID}}.Encode())
 	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -759,7 +761,7 @@ func (u *UserService) fetchUserName(ctx context.Context, userID string) string {
 	if userID == "" || u.authServiceURL == "" {
 		return ""
 	}
-	url := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, url.QueryEscape(userID))
+	url := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {userID}}.Encode())
 	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -792,9 +794,9 @@ func (u *UserService) fetchUserName(ctx context.Context, userID string) string {
 }
 
 func (u *UserService) verifyEmployeeAssignment(employeeID, ownerID string) (bool, error) {
-	url := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, employeeID)
+	employeeURL := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {employeeID}}.Encode())
 	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", employeeURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -826,7 +828,7 @@ func (u *UserService) verifyEmployeeAssignment(employeeID, ownerID string) (bool
 	}
 
 	// F-04: Check that the tenant owner is also active and not suspended
-	ownerURL := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, ownerID)
+	ownerURL := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {ownerID}}.Encode())
 	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
 	ownerReq, err := http.NewRequest("GET", ownerURL, nil)
 	if err != nil {
@@ -868,8 +870,8 @@ func (u *UserService) fetchUserRole(ctx context.Context, userID string) (string,
 	if u.authClient == nil {
 		return "", ErrServiceUnavailable
 	}
-	url := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, url.QueryEscape(userID))
-	// #nosec G704 //nolint:gosec -- sink marker: authServiceURL is trusted internal config and the query value is url.QueryEscape'd before reaching this request (QA audit Q24 target-role classification)
+	url := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {userID}}.Encode())
+	// #nosec G704 //nolint:gosec -- sink marker: authServiceURL is trusted internal config and the query value is encoded with url.Values before reaching this request (QA audit Q24 target-role classification)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return "", err

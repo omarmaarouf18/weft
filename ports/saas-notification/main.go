@@ -17,6 +17,7 @@
 //	POST   /notifications/broadcast/job-alert      job alert to a tenant    (user-service certificate)
 //	GET    /notifications/internal/by-job?job_id=  notifications of a job   (user-service certificate)
 //	GET    /notifications/internal/admin-audit     admin audit records      (auth-service certificate)
+//	POST   /notifications/internal/account/erase   delete accounts' notifications (auth-service certificate)
 //	POST   /admin/notifications/send               admin announcement       (reviewer-console certificate + reviewer token)
 //	GET    /admin/notifications/sends[/{id}]       send jobs                (reviewer-console certificate + reviewer token)
 //
@@ -154,6 +155,10 @@ func wire(s *service.Service, st store.Store) error {
 	if err != nil {
 		return err
 	}
+	// Streams never end by themselves: end them while the listener drains, or
+	// the shutdown waits for them until its timeout. A client reconnects to
+	// another instance and gets what it missed there.
+	s.OnDrain(hub.Close)
 	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
 
 	identity := &Identity{jwt: jwtm, auth: authSvc, active: newUserCache(5*time.Second, 10000)}
@@ -190,6 +195,7 @@ func wire(s *service.Service, st store.Store) error {
 	s.Handle("POST /notifications/broadcast/job-alert", fromUsers(n.BroadcastJobAlert))
 	s.Handle("GET /notifications/internal/by-job", fromUsers(n.ByJob))
 	s.Handle("GET /notifications/internal/admin-audit", fromAuth(n.AuditList))
+	s.Handle("POST /notifications/internal/account/erase", fromAuth(n.EraseAccount))
 	for _, prefix := range []string{"/admin/notifications", "/notifications/admin"} {
 		s.Handle("POST "+prefix+"/send", console(admin.Send))
 		s.Handle("GET "+prefix+"/sends", console(admin.List))

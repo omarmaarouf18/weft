@@ -36,7 +36,7 @@ func (u *UserService) QuoteJob(w http.ResponseWriter, r *http.Request) {
 		uid, err := u.resolveTokenWithRole(r.Context(), tokenStr, "user", "customer")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -63,7 +63,7 @@ func (u *UserService) QuoteJob(w http.ResponseWriter, r *http.Request) {
 		uid, err := u.resolveTokenWithRole(r.Context(), bodyToken, "user", "customer")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -104,7 +104,7 @@ func (u *UserService) QuoteJob(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	svc := u.store.GetServiceByID(ctx, req.ServiceID)
-	if svc == nil {
+	if svc == nil || svc.OwnerClosed {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "service not found"})
 		return
 	}

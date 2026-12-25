@@ -669,7 +669,10 @@ func TestSuspendAndReactivateLifecycle(t *testing.T) {
 	}
 
 	// --- 8. Verify Audit Log Entries ---
-	auditLogs := s.GetAuditLog(ctx, user.ID)
+	auditLogs, _, err := s.GetAuditLog(ctx, user.ID, 100, "")
+	if err != nil {
+		t.Fatalf("GetAuditLog failed: %v", err)
+	}
 	var foundSusp, foundReact bool
 	for _, entry := range auditLogs {
 		if entry.Action == "ACCOUNT_SUSPENDED" {

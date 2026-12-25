@@ -230,3 +230,103 @@ func TestAdminSendsAndAuditContract(t *testing.T) {
 		})
 	}
 }
+
+// ListUnreadSince is the query behind a stream that resumes.
+func TestListUnreadSinceContract(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := mk(t)
+			since := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+			at := func(i int) time.Time { return since.Add(time.Duration(i) * time.Second) }
+			for _, n := range []Notification{
+				{ID: "before", UserID: "cust", Timestamp: at(-1)},
+				{ID: "at-since", UserID: "cust", Timestamp: since},
+				{ID: "other-tenant", UserID: "cust", TenantID: "t-owner", Roles: []string{"client"}, Timestamp: at(1)},
+				{ID: "someone-else", UserID: "other", TenantID: "t-cust", Timestamp: at(2)},
+				{ID: "other-role", TenantID: "t-cust", Roles: []string{"owner"}, Timestamp: at(3)},
+				{ID: "read", UserID: "cust", ReadBy: []string{"cust"}, Timestamp: at(4)},
+				{ID: "dismissed", Global: true, DismissedBy: []string{"cust"}, Timestamp: at(5)},
+				{ID: "read-by-other", Global: true, ReadBy: []string{"other"}, Timestamp: at(6)},
+				{ID: "tenant-wide", TenantID: "t-cust", Timestamp: at(7)},
+			} {
+				if err := s.InsertNotification(ctx, &n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for limit, want := range map[int][]string{
+				0: {"at-since", "other-tenant", "read-by-other", "tenant-wide"},
+				2: {"read-by-other", "tenant-wide"},
+			} {
+				got, err := s.ListUnreadSince(ctx, "t-cust", "cust", []string{"client"}, since, limit)
+				if err != nil || !eq(ids(got), want) {
+					t.Errorf("limit %d: got %v %v, want %v", limit, ids(got), err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestEraseAccountDataContract(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := mk(t)
+			at := time.Now().UTC().Truncate(time.Millisecond)
+			for _, n := range []Notification{
+				{ID: "direct", TenantID: "t1", UserID: "gone"},
+				{ID: "all-gone", TenantID: "t1", UserIDs: []string{"gone", "staff"}},
+				{ID: "shared", TenantID: "t1", UserIDs: []string{"gone", "stays"}, ReadBy: []string{"gone", "stays"}, DismissedBy: []string{"gone"}},
+				{ID: "other", TenantID: "t1", UserID: "stays"},
+				{ID: "broadcast", TenantID: "t1", ReadBy: []string{"gone"}},
+			} {
+				n.Timestamp = at
+				if err := s.InsertNotification(ctx, &n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for id, aud := range map[string]AdminAudience{
+				"by-id":    {Kind: "user", UserID: "gone", Email: "Gone@example.com"},
+				"by-email": {Kind: "user", Email: "gone@example.com"},
+				"by-phone": {Kind: "user", Phone: "+201"},
+				"another":  {Kind: "user", Email: "stays@example.com", Phone: "+202"},
+			} {
+				if err := s.CreateAdminNotificationSend(ctx, &AdminNotificationSend{ID: id, IdempotencyKey: id, Audience: aud}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 { // repeating is safe
+				if err := s.EraseAccountData(ctx, []string{"gone", "staff"}, []string{"gone@example.com", "+201"}); err != nil {
+					t.Fatal(err)
+				}
+				// "all-gone" must not turn into a broadcast to the tenant.
+				for user, want := range map[string]int{"gone": 1, "stranger": 1, "stays": 3} {
+					if got, err := s.ListForUser(ctx, "t1", user, nil, 30, nil); err != nil || len(got) != want {
+						t.Errorf("%s sees %v (%v), want %d", user, ids(got), err, want)
+					}
+				}
+				for id, want := range map[string]AdminAudience{
+					"by-id": {Kind: "user", UserID: "gone"}, "by-email": {Kind: "user"}, "by-phone": {Kind: "user"},
+					"another": {Kind: "user", Email: "stays@example.com", Phone: "+202"},
+				} {
+					if got, err := s.GetAdminNotificationSendByID(ctx, id); err != nil || got.Audience != want {
+						t.Errorf("send %s: %+v %v, want %+v", id, got, err, want)
+					}
+				}
+			}
+			got, _ := s.ListForUser(ctx, "t1", "stays", nil, 30, nil)
+			for _, n := range got {
+				if n.ID == "shared" && (!eq(n.UserIDs, []string{"stays"}) || !eq(n.ReadBy, []string{"stays"}) || len(n.DismissedBy) != 0) {
+					t.Errorf("shared notification keeps the erased user: %+v", n)
+				}
+			}
+			// Without contacts nothing but the ids counts.
+			if err := s.EraseAccountData(ctx, []string{"nobody"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s.GetAdminNotificationSendByID(ctx, "another"); got.Audience.Phone != "+202" {
+				t.Errorf("an unrelated erase changed another send: %+v", got.Audience)
+			}
+		})
+	}
+}
