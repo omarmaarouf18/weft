@@ -81,6 +81,12 @@ revocation (`kit/auth/jwt`), caller checks by mTLS certificate (`kit/auth`), sec
 - Redis fan-out channels changed (`chat:ws:*`), so do not run old and new instances side by side;
   switch all at once.
 
+- Reviewer checks send the end client's address to auth-service in `X-Console-Client-IP`, so its
+  lockout after refused reviewer tokens covers the client that sent them and not every reviewer
+  using the chat. The address is the first `X-Forwarded-For` entry, which saas-core's gateway sets;
+  a client's own `X-Console-Client-IP` counts only from the `reviewer-console` certificate.
+  auth-service has to accept the header from the `chat-service` certificate; an older one ignores it.
+
 ## Stability evidence
 
 - `go test -race`: socket authentication (users, agents, reviewers, inactive users, outages,
