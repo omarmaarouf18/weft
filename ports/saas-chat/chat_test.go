@@ -114,7 +114,12 @@ type env struct {
 func newEnv(t *testing.T) *env { return newEnvLimits(t, nil) }
 
 // newEnvLimits is newEnv with another limiter store (nil keeps the default).
-func newEnvLimits(t *testing.T, limits ratelimit.Store) *env {
+func newEnvLimits(t *testing.T, limits ratelimit.Store) *env { return newEnvWith(t, limits, nil) }
+
+// newEnvFiles is newEnv with another attachment storage.
+func newEnvFiles(t *testing.T, files storage.Storage) *env { return newEnvWith(t, nil, files) }
+
+func newEnvWith(t *testing.T, limits ratelimit.Store, files storage.Storage) *env {
 	t.Helper()
 	f := &fakes{inactive: map[string]bool{}, missing: map[string]bool{}, owners: map[string]bool{}, jobs: map[string]map[string]string{}}
 	authSrv := httptest.NewServer(http.HandlerFunc(f.auth))
@@ -133,9 +138,10 @@ func newEnvLimits(t *testing.T, limits ratelimit.Store) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
-	files, err := storage.NewLocalStorage(t.TempDir(), "", "test")
-	if err != nil {
-		t.Fatal(err)
+	if files == nil {
+		if files, err = storage.NewLocalStorage(t.TempDir(), "", "test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if limits != nil {
 		s.Limits = limits
@@ -590,6 +596,7 @@ func TestCallerCertificates(t *testing.T) {
 		{"POST", "/chat/internal/broadcast-location", "user-service"},
 		{"GET", "/chat/internal/overview-stats", "user-service"},
 		{"GET", "/chat/internal/admin-audit", "auth-service"},
+		{"POST", "/chat/internal/account/erase", "auth-service"},
 	}
 	for _, rt := range routes {
 		for _, caller := range []string{"api-gateway", "gateway", "chat-service", "notification-service", "reviewer-console", "user-service", "auth-service"} {
