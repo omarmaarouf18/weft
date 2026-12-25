@@ -35,11 +35,14 @@ func newFakeStack(closeOnLogout bool) *httptest.Server {
 			http.Error(w, "revoked", http.StatusUnauthorized)
 			return
 		}
+		// The client may push as soon as the upgrade answers, so the push
+		// route waits on the lock until the socket is registered.
+		f.mu.Lock()
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
+			f.mu.Unlock()
 			return
 		}
-		f.mu.Lock()
 		f.conns[tok] = c
 		f.mu.Unlock()
 		go func() { // read until the peer or the server closes
