@@ -22,7 +22,7 @@
 | [Events](events.md) | Every topic and channel weft publishes or consumes: payloads, delivery, the additive-only rule |
 | [Upgrading from v0.1.0](UPGRADING.md) | Every breaking change since v0.1.0, step by step |
 | [Decisions](adr/README.md) | Why things are the way they are |
-| [Ports](ports/saas-chat.md) | An existing service (saas-chat) rebuilt on weft: what changed, what it measured |
+| Ports: [chat](ports/saas-chat.md), [notification](ports/saas-notification.md), [gateway](ports/saas-gateway.md), [auth](ports/saas-auth.md), [user](ports/saas-user.md) | saas-core's services rebuilt on weft: what changed, what it measured |
 | [Brand](brand/WEFT_BRAND.md) | The logo, its construction, colours and the asset files |
 | Package documentation | `go doc github.com/omarmaarouf18/weft/kit/<package>` |
 | [Dependencies](DEPENDENCIES.md) | Every direct dependency: why, version policy, maintenance |
