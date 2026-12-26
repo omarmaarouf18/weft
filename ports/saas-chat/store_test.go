@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"testing"
 	"time"
@@ -159,5 +160,51 @@ func TestStoreContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTicketTrends(t *testing.T) {
+	mk := stores(t)["mongo"]
+	if mk == nil {
+		t.Skip("needs TEST_MONGO_URI")
+	}
+	ctx := context.Background()
+	s := mk(t).(*MongoStore)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	empty, err := s.TicketTrends(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"tickets_7d": 0, "tickets_prev_7d": 0, "resolved_7d": 0, "resolved_prev_7d": 0}
+	if !maps.Equal(empty, want) {
+		t.Fatalf("without tickets: %v, want %v", empty, want)
+	}
+
+	ago := func(d time.Duration) *time.Time { ts := now.Add(-d); return &ts }
+	const day = 24 * time.Hour
+	docs := []any{
+		Ticket{ID: "a", Status: StatusResolved, CreatedAt: *ago(2 * day), ResolvedAt: ago(2*day - time.Hour)},
+		Ticket{ID: "b", Status: StatusResolved, CreatedAt: *ago(3 * day), ResolvedAt: ago(3*day - 3*time.Hour)},
+		Ticket{ID: "c", Status: StatusResolved, CreatedAt: *ago(9 * day), ResolvedAt: ago(9*day - 30*time.Minute)},
+		Ticket{ID: "d", Status: StatusPending, CreatedAt: *ago(5 * time.Hour)},
+		Ticket{ID: "e", Status: StatusPending, CreatedAt: *ago(time.Hour)},
+		Ticket{ID: "f", Status: StatusAssigned, CreatedAt: *ago(20 * day)},
+	}
+	if _, err := s.tickets.InsertMany(ctx, docs); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.TicketTrends(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = map[string]int64{
+		"tickets_7d": 4, "tickets_prev_7d": 1,
+		"resolved_7d": 2, "resolved_prev_7d": 1,
+		"resolve_minutes_7d": 120, "resolve_minutes_prev_7d": 30,
+		"oldest_waiting_minutes": 300,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("trends: %v, want %v", got, want)
 	}
 }
