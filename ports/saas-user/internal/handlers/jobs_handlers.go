@@ -261,7 +261,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 		resolvedOwnerID, err = u.resolveTokenWithRole(r.Context(), req.OwnerID, "owner")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -274,7 +274,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 	resolvedUserID, err := u.resolveTokenWithRole(r.Context(), req.UserID, "user", "customer")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -343,7 +343,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 	// 3. Securely look up the service from database if owner token was not provided
 	if !hasOwnerToken {
 		svc = u.store.GetServiceByID(ctx, req.ServiceID)
-		if svc == nil {
+		if svc == nil || svc.OwnerClosed {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "service not found"})
 			return
 		}
@@ -373,7 +373,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 		resolvedEmployeeID, err := u.resolveTokenWithRole(r.Context(), req.EmployeeID, "employee")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -443,7 +443,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 	// 6. Look up service if not already loaded (when owner token was provided)
 	if svc == nil {
 		svc = u.store.GetServiceByID(ctx, req.ServiceID)
-		if svc == nil {
+		if svc == nil || svc.OwnerClosed {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "service not found"})
 			return
 		}
@@ -501,9 +501,16 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 		// transport jobs negotiate; elsewhere the field is ignored.
 		var proposedPrice *float64
 		var proposedBy string
-		if req.ProposedPrice != nil && svc.Category == "transport" {
+		negotiates := req.ProposedPrice != nil && svc.Category == "transport"
+		// The offered courier sees the fare and the trip before answering.
+		// BookedDistance, SuggestedPrice and escrow still wait for acceptance.
+		var tp TripPrice
+		if negotiates || initialStatus == models.JobStatusPendingDispatch {
+			tp = u.priceTrip(ctx, svc, req.Location, *req.Destination)
+		}
+		if negotiates {
 			pp := roundMoney(*req.ProposedPrice)
-			if !models.ValidPriceProposal(u.priceTrip(ctx, svc, req.Location, *req.Destination).Price, pp) {
+			if !models.ValidPriceProposal(tp.Price, pp) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error":   "invalid_proposed_price",
 					"message": "proposed_price must be between 50% and 150% of the suggested price",
@@ -540,9 +547,16 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:                now,
 		}
 
+		if tp.DistanceSource != "" {
+			job.TripPrice = tp.Price
+			job.DistanceKM = &tp.DistanceKM
+			job.DurationMin = &tp.DurationMin
+			job.DistanceSource = tp.DistanceSource
+		}
+
 		if err := u.store.CreateJob(ctx, job); err != nil {
 			if strings.Contains(err.Error(), "already exists") {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job already exists", err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job could not be created", err)
@@ -645,6 +659,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 		DistanceKM:               &distCopy,
 		DurationMin:              &durCopy,
 		DistanceSource:           tp.DistanceSource,
+		TripPrice:                tp.Price,
 		AssignedEmployeeLocation: &assignedLoc,
 		Recipient:                req.Recipient,
 		PackageDetails:           req.PackageDetails,
@@ -662,7 +677,7 @@ func (u *UserService) TrackJob(w http.ResponseWriter, r *http.Request) {
 
 	if err := u.store.CreateJob(ctx, job); err != nil {
 		if strings.Contains(err.Error(), "already exists") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job already exists", err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job could not be created", err)
@@ -853,7 +868,7 @@ func (u *UserService) CompleteJob(w http.ResponseWriter, r *http.Request) {
 		resolvedRequester, err = u.resolveTokenWithRole(r.Context(), requesterToken, "owner", "employee", "user", "customer")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -1037,7 +1052,7 @@ func (u *UserService) CompleteJob(w http.ResponseWriter, r *http.Request) {
 			Reason:    completeReason,
 		}); err != nil {
 			if strings.Contains(err.Error(), "not active") {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": "job already completed or not active: " + err.Error()})
+				httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job already completed or not active", err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to complete COD job", err)
@@ -1165,6 +1180,36 @@ func v2CustomerDTOWithCourierPhone(u *UserService, ctx context.Context, j *model
 	return dto
 }
 
+// employeeJobDTO is NewEmployeeJobResponse plus the ADR-0028 §4.1 contact
+// fallback: a booking without a recipient ("I am the recipient") names the
+// customer instead. The customer's name and phone are added only for the
+// assigned courier while the job is active, the same window as
+// recipient.phone; an offered courier and finished jobs never get them.
+func (u *UserService) employeeJobDTO(ctx context.Context, j *models.Job, courierID string) models.EmployeeJobResponse {
+	dto := models.NewEmployeeJobResponse(j, courierID)
+	if j == nil || j.Status != models.JobStatusActive || courierID == "" || j.EmployeeID != courierID {
+		return dto
+	}
+	contact := models.JobRecipient{}
+	if dto.Recipient != nil {
+		contact = *dto.Recipient
+	}
+	// A named recipient without a phone stays as booked: the customer's
+	// number under someone else's name would mislead the courier.
+	if contact.Name != "" || contact.Phone != "" {
+		return dto
+	}
+	contact.Name = j.CustomerName
+	if contact.Name == "" {
+		contact.Name = u.fetchUserName(ctx, j.UserID)
+	}
+	contact.Phone = u.fetchUserPhone(ctx, j.UserID)
+	if contact != (models.JobRecipient{}) {
+		dto.Recipient = &contact
+	}
+	return dto
+}
+
 // ---------------------------------------------------------------------------
 // GET /users/jobs/get?id=xxx
 // ---------------------------------------------------------------------------
@@ -1196,7 +1241,7 @@ func (u *UserService) GetJob(w http.ResponseWriter, r *http.Request) {
 		resolvedRequester, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -1221,12 +1266,12 @@ func (u *UserService) GetJob(w http.ResponseWriter, r *http.Request) {
 				if u.checkCascadeOfferExpiry(r.Context(), j) {
 					refreshed := u.store.GetJob(r.Context(), j.ID)
 					if refreshed != nil && refreshed.Status == models.JobStatusPendingDispatch && refreshed.CurrentOfferedEmployeeID == resolvedRequester {
-						filtered = append(filtered, models.NewEmployeeJobResponse(refreshed, resolvedRequester))
+						filtered = append(filtered, u.employeeJobDTO(r.Context(), refreshed, resolvedRequester))
 					}
 					continue
 				}
 			}
-			filtered = append(filtered, models.NewEmployeeJobResponse(j, resolvedRequester))
+			filtered = append(filtered, u.employeeJobDTO(r.Context(), j, resolvedRequester))
 		}
 		writeJSON(w, http.StatusOK, filtered)
 		return
@@ -1261,14 +1306,14 @@ func (u *UserService) GetJob(w http.ResponseWriter, r *http.Request) {
 		claims, err := u.resolveClaims(r.Context(), requesterToken)
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
 			return
 		}
 		if claims.Role != "owner" && claims.Role != "employee" && claims.Role != "user" && claims.Role != "customer" {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": fmt.Sprintf("role mismatch: claim role %q not in allowed roles [owner employee user customer]", claims.Role)})
+			writeRoleMismatch(w, r, fmt.Errorf("role mismatch: claim role %q not in allowed roles [owner employee user customer]", claims.Role))
 			return
 		}
 		resolvedRequester = claims.UserID
@@ -1315,7 +1360,7 @@ func (u *UserService) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if requesterRole == "employee" && ((job.EmployeeID != "" && resolvedRequester == job.EmployeeID) || isOfferedCourier) {
-		writeJSON(w, http.StatusOK, models.NewEmployeeJobResponse(job, resolvedRequester))
+		writeJSON(w, http.StatusOK, u.employeeJobDTO(ctx, job, resolvedRequester))
 		return
 	}
 
@@ -1329,7 +1374,7 @@ func (u *UserService) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (job.EmployeeID != "" && resolvedRequester == job.EmployeeID) || isOfferedCourier {
-		writeJSON(w, http.StatusOK, models.NewEmployeeJobResponse(job, resolvedRequester))
+		writeJSON(w, http.StatusOK, u.employeeJobDTO(ctx, job, resolvedRequester))
 		return
 	}
 }
@@ -1368,7 +1413,7 @@ func (u *UserService) GetOwnerJobs(w http.ResponseWriter, r *http.Request) {
 	claims, err := u.resolveClaims(r.Context(), requesterToken)
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -1465,7 +1510,7 @@ func (u *UserService) GetCustomerJobs(w http.ResponseWriter, r *http.Request) {
 	claims, err := u.resolveClaims(r.Context(), requesterToken)
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -1551,7 +1596,7 @@ func (u *UserService) UpdateJobLocation(w http.ResponseWriter, r *http.Request) 
 	resolvedRequester, err := u.resolveTokenWithRole(r.Context(), req.RequesterID, "employee", "owner")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -1816,7 +1861,7 @@ func (u *UserService) UpdateEmployeeLocation(w http.ResponseWriter, r *http.Requ
 	claims, err := u.resolveClaims(r.Context(), tokenStr)
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -2038,7 +2083,7 @@ func (u *UserService) GetAvailableEmployees(w http.ResponseWriter, r *http.Reque
 		claims, err := u.resolveClaims(r.Context(), tokenStr)
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -2173,7 +2218,7 @@ func (u *UserService) AcceptJobOffer(w http.ResponseWriter, r *http.Request) {
 	callerID, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -2351,7 +2396,7 @@ func (u *UserService) AcceptJobOffer(w http.ResponseWriter, r *http.Request) {
 	// ADR-0028 §2.10: server-side ETA snapshot for the courier -> pickup leg.
 	etaToPickup := models.EstimateDurationMinutes(
 		haversineKm(empLoc.Latitude, empLoc.Longitude, job.Location.Latitude, job.Location.Longitude))
-	if err := u.store.AcceptJobOffer(ctx, job.ID, callerID, nextStatus, dist, tp.DistanceKM, tp.DurationMin, tp.DistanceSource, &assignedLoc, suggestedPrice, escrowToLock, etaToPickup, acceptEntry); err != nil {
+	if err := u.store.AcceptJobOffer(ctx, job.ID, callerID, nextStatus, dist, tp.DistanceKM, tp.DurationMin, tp.DistanceSource, &assignedLoc, finalPrice, suggestedPrice, escrowToLock, etaToPickup, acceptEntry); err != nil {
 		_ = u.store.ReleaseCourierLock(ctx, job.OwnerID, callerID, job.ID)
 		if escrowToLock > 0 {
 			_ = u.performRollbackEscrow(context.Background(), job.OwnerID, escrowToLock)
@@ -2371,6 +2416,7 @@ func (u *UserService) AcceptJobOffer(w http.ResponseWriter, r *http.Request) {
 	job.DistanceKM = &distCopy
 	job.DurationMin = &durCopy
 	job.DistanceSource = tp.DistanceSource
+	job.TripPrice = finalPrice
 	job.AssignedEmployeeLocation = &assignedLoc
 	if suggestedPrice != nil {
 		job.SuggestedPrice = *suggestedPrice
@@ -2437,11 +2483,7 @@ func (u *UserService) PickupJob(w http.ResponseWriter, r *http.Request) {
 	courierID, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{
-				"error":   err.Error(),
-				"code":    "role_mismatch",
-				"message": err.Error(),
-			})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -2546,7 +2588,7 @@ func (u *UserService) PickupJob(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message": "pickup recorded",
-		"job":     models.NewEmployeeJobResponse(refreshed, courierID),
+		"job":     u.employeeJobDTO(ctx, refreshed, courierID),
 	})
 }
 
@@ -2589,7 +2631,7 @@ func (u *UserService) DeclineJobOffer(w http.ResponseWriter, r *http.Request) {
 	callerID, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -3138,21 +3180,34 @@ func (u *UserService) broadcastJobAlert(job *models.Job, svc *models.Service) {
 // cancellation-request accept path map through writeCancellationError,
 // so the owner/customer responses stay byte-identical to the legacy
 // CancelJob behavior while sharing one money-moving implementation.
+// cause is the store error behind the failure, if any: it is only logged,
+// and body never embeds its text.
 type cancelExecError struct {
 	status int
 	body   map[string]string
+	cause  error
 }
 
-func (e *cancelExecError) Error() string { return e.body["error"] }
+func (e *cancelExecError) Error() string {
+	if e.cause != nil {
+		return e.body["error"] + ": " + e.cause.Error()
+	}
+	return e.body["error"]
+}
+
+func (e *cancelExecError) Unwrap() error { return e.cause }
 
 func writeCancellationError(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *cancelExecError
 	if errors.As(err, &ce) {
 		if ce.status == http.StatusInternalServerError {
-			// A3: the pre-built body may embed store/driver text (refund,
-			// cancel, reason persistence). Log it server-side, return a
-			// stable generic. Curated non-5xx bodies pass through below.
-			httpx.WriteSafeError(w, r, ce.status, httpx.ErrCodeInternal, "failed to cancel job", errors.New(ce.body["error"]))
+			// A3: log the failure server-side, return a stable generic.
+			// Curated non-5xx bodies pass through below.
+			httpx.WriteSafeError(w, r, ce.status, httpx.ErrCodeInternal, "failed to cancel job", ce)
+			return
+		}
+		if ce.cause != nil {
+			httpx.WriteSafeError(w, r, ce.status, httpx.ErrCodeConflict, ce.body["error"], ce.cause)
 			return
 		}
 		writeJSON(w, ce.status, ce.body)
@@ -3236,7 +3291,7 @@ func (u *UserService) executeJobCancellation(ctx context.Context, job *models.Jo
 			ActorID:   histActorID,
 			Reason:    "job cancelled; escrow refunded",
 		}); err != nil {
-			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to refund escrow: " + err.Error()}}
+			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to refund escrow"}, cause: err}
 		}
 	}
 
@@ -3251,16 +3306,16 @@ func (u *UserService) executeJobCancellation(ctx context.Context, job *models.Jo
 			Reason:    reason,
 		}); err != nil {
 			if strings.Contains(err.Error(), "not in a cancellable state") {
-				return &cancelExecError{status: http.StatusConflict, body: map[string]string{"error": err.Error()}}
+				return &cancelExecError{status: http.StatusConflict, body: map[string]string{"error": "job is not in a cancellable state"}, cause: err}
 			}
-			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to cancel job: " + err.Error()}}
+			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to cancel job"}, cause: err}
 		}
 	} else {
 		// Non-COD: RefundEscrow above performed the guarded money transition
 		// and flipped the job to cancelled; stamp the caller's reason through
 		// the narrow reason-only operation (QA audit Q5).
 		if err := u.store.SetCancellationReason(ctx, job.ID, reason); err != nil {
-			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to record cancellation reason: " + err.Error()}}
+			return &cancelExecError{status: http.StatusInternalServerError, body: map[string]string{"error": "failed to record cancellation reason"}, cause: err}
 		}
 	}
 
@@ -3365,7 +3420,7 @@ func (u *UserService) CancelJob(w http.ResponseWriter, r *http.Request) {
 		resolvedRequester, err = u.resolveTokenWithRole(r.Context(), requesterToken, "owner", "user", "customer")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -3712,7 +3767,7 @@ func (u *UserService) RequestCancellation(w http.ResponseWriter, r *http.Request
 		resolvedRequester, err = u.resolveTokenWithRole(r.Context(), requesterToken, "employee")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -3895,7 +3950,7 @@ func (u *UserService) RespondCancellation(w http.ResponseWriter, r *http.Request
 		resolvedRequester, err = u.resolveTokenWithRole(r.Context(), requesterToken, "owner")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -4093,7 +4148,7 @@ func (u *UserService) ProposePrice(w http.ResponseWriter, r *http.Request) {
 	resolvedRequester, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee", "user", "customer")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -4273,7 +4328,7 @@ func (u *UserService) RespondPrice(w http.ResponseWriter, r *http.Request) {
 	resolvedRequester, err := u.resolveTokenWithRole(r.Context(), requesterToken, "employee", "user", "customer")
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeRoleMismatch(w, r, err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)

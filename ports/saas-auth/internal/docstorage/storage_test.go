@@ -215,12 +215,12 @@ func TestLocalStorage_RejectsSiblingPrefixEscape(t *testing.T) {
 	}
 }
 
-// TestCreateDocAEAD_EnvironmentRules covers issue #29: an empty, invalid-hex
+// TestCreateDocCipher_EnvironmentRules covers issue #29: an empty, invalid-hex
 // or wrong-length DOCUMENT_ENCRYPTION_KEY is refused outside local/test, so
 // the storage layer never silently falls back to an ephemeral or padded key
 // in staging or a mistyped production environment. local/test keep the
 // fallback.
-func TestCreateDocAEAD_EnvironmentRules(t *testing.T) {
+func TestCreateDocCipher_EnvironmentRules(t *testing.T) {
 	validKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cases := []struct {
 		name    string
@@ -243,18 +243,18 @@ func TestCreateDocAEAD_EnvironmentRules(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := createDocAEAD(tc.key, tc.env)
+			_, err := createDocCipher(tc.key, tc.env)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("createDocAEAD(%q, %q) = nil error, want an error", tc.key, tc.env)
+					t.Fatalf("createDocCipher(%q, %q) = nil error, want an error", tc.key, tc.env)
 				}
 				if !strings.Contains(err.Error(), "DOCUMENT_ENCRYPTION_KEY") {
-					t.Fatalf("createDocAEAD(%q, %q) error = %v, want it to name DOCUMENT_ENCRYPTION_KEY", tc.key, tc.env, err)
+					t.Fatalf("createDocCipher(%q, %q) error = %v, want it to name DOCUMENT_ENCRYPTION_KEY", tc.key, tc.env, err)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("createDocAEAD(%q, %q) failed: %v", tc.key, tc.env, err)
+				t.Fatalf("createDocCipher(%q, %q) failed: %v", tc.key, tc.env, err)
 			}
 		})
 	}

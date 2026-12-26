@@ -120,7 +120,7 @@ func build(s *service.Service, db *gomongo.Database) (*Notifier, *jwt.Manager, e
 		st = ms
 	}
 	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins, Logger: s.Log})
-	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
+	s.OnShutdown(hub.Shutdown)
 	return &Notifier{st: st, hub: hub, svc: s, callers: callers}, jwtm, nil
 }
 

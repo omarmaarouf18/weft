@@ -5,18 +5,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/ports/saas-user/internal/models"
 )
-
-// maxAdminPage bounds the page number of the admin list routes. A larger value
-// is ignored like any other invalid one (page 1), so (page-1)*limit cannot
-// overflow into a negative skip that MongoDB rejects, and the page fits an int
-// on every platform.
-const maxAdminPage = 100000
 
 // AdminListPayouts lists payout requests across all tenants with optional status filter and pagination.
 // GET /users/admin/payouts & GET /admin/payouts
@@ -34,19 +27,7 @@ func (u *UserService) AdminListPayouts(w http.ResponseWriter, r *http.Request) {
 
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 
-	page := int64(1)
-	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
-			page = p
-		}
-	}
-
-	limit := int64(20)
-	if lStr := r.URL.Query().Get("limit"); lStr != "" {
-		if l, err := strconv.ParseInt(lStr, 10, 64); err == nil && l > 0 && l <= 100 {
-			limit = l
-		}
-	}
+	page, limit := adminPage(r)
 
 	ctx := r.Context()
 	payouts, total, err := u.store.AdminListPayoutRequests(ctx, status, page, limit)
@@ -100,8 +81,8 @@ func (u *UserService) AdminRejectPayoutRequest(w http.ResponseWriter, r *http.Re
 	ctx := r.Context()
 	err = u.store.RejectPayoutRequest(ctx, payoutID, reason)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "not in requested state") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		if strings.Contains(err.Error(), "not in requested state") {
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "payout request not found or not in requested state", err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to reject payout", err)

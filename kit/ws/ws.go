@@ -12,6 +12,7 @@
 //	        })
 //	    })))
 //	hub.Broadcast(ctx, "room:42", payload)
+//	s.OnShutdown(hub.Shutdown) // after the dependencies the handler uses
 package ws
 
 import (
@@ -20,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -90,6 +92,9 @@ type Hub struct {
 
 	sub  pubsub.Subscription
 	once sync.Once
+	// wg counts the goroutines of the connections: Serve, which runs the
+	// Handler, and the writer. Added to under mu, and never once closed.
+	wg sync.WaitGroup
 }
 
 // Conn is one WebSocket connection.
@@ -234,6 +239,8 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, id Identity, onMessa
 		_ = wsc.Close()
 		return errors.New("ws: hub closed")
 	}
+	h.wg.Add(2)
+	defer h.wg.Done()
 	h.conns[c] = struct{}{}
 	file(h.users, id.UserID, c)
 	if id.SID != "" {
@@ -391,6 +398,7 @@ func (c *Conn) readPump(onMessage Handler) {
 }
 
 func (c *Conn) writePump() {
+	defer c.hub.wg.Done()
 	ping := time.NewTicker(c.hub.o.PongWait * 9 / 10)
 	defer func() {
 		ping.Stop()
@@ -514,7 +522,8 @@ func (h *Hub) onAccountEvent(payload []byte) {
 }
 
 // Close stops the fan-out subscription and disconnects everyone. Connections
-// that arrive afterwards are refused (see Serve).
+// that arrive afterwards are refused (see Serve). It does not wait for the
+// messages still being handled; Shutdown does.
 func (h *Hub) Close() {
 	h.once.Do(func() {
 		if h.sub != nil {
@@ -531,6 +540,28 @@ func (h *Hub) Close() {
 			c.Close()
 		}
 	})
+}
+
+// Shutdown closes the hub and waits until every connection has sent what was
+// queued for it and every running Handler has returned. An HTTP server's own
+// shutdown does not wait for upgraded connections, so without this a Handler
+// may still use a dependency (the database) that is already closed. When ctx
+// ends first, Shutdown returns its error and the connections go on closing.
+//
+// Do not call it from a Handler, which would wait for itself.
+func (h *Hub) Shutdown(ctx context.Context) error {
+	h.Close()
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("ws: connections still open: %w", ctx.Err())
+	}
 }
 
 func randomID() string {

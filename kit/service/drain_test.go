@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -55,5 +56,39 @@ func TestShutdownWaitsForBusHandlers(t *testing.T) {
 				t.Fatal("Shutdown returned without the handler")
 			}
 		})
+	}
+}
+
+// A response that never ends by itself ends through OnDrain, so it does not
+// hold the shutdown until its timeout; OnShutdown runs after it.
+func TestOnDrainEndsOpenResponses(t *testing.T) {
+	s := newTestService(t, map[string]string{"HTTP_ADDR": "127.0.0.1:0"})
+	drain, returned := make(chan struct{}), make(chan struct{})
+	s.OnDrain(func() { close(drain) })
+	s.OnShutdown(func(context.Context) error {
+		select {
+		case <-returned:
+			return nil
+		default:
+			return errors.New("closed under a running handler")
+		}
+	})
+	s.HandleFunc("GET /events", func(w http.ResponseWriter, _ *http.Request) {
+		defer close(returned)
+		_ = http.NewResponseController(w).Flush()
+		<-drain
+	})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get("http://" + s.Addr() + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown = %v", err)
 	}
 }

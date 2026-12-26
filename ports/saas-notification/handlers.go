@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -23,6 +25,15 @@ const maxStreamsPerTenant = 5
 
 // maxNotificationParams bounds the params map of one notification.
 const maxNotificationParams = 16
+
+const (
+	// maxReplayed caps one Last-Event-ID replay. A client that missed more
+	// gets the newest ones and finds the rest in the history.
+	maxReplayed = 100
+	// replayTimeout bounds how long a slow store can hold back the live
+	// events of a resuming stream.
+	replayTimeout = 3 * time.Second
+)
 
 // heartbeatInterval is how often an open stream re-checks that its token is still
 // valid (revoked or suspended users are disconnected).
@@ -90,6 +101,10 @@ func (n *Notify) authenticate(r *http.Request) (Principal, int, string) {
 // Stream opens a Server-Sent Events stream of the caller's notifications.
 // The token is a query parameter because EventSource cannot set headers; it
 // is never logged (the kit's request log omits the query string).
+//
+// Every notification event carries an SSE id. A client that reconnects with
+// the last one in the Last-Event-ID header first receives what it missed (see
+// replay), then the live events.
 func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" && slices.Contains(n.origins, origin) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -137,16 +152,39 @@ func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no") // reverse proxies must not buffer the stream
 
 	c := &client{userID: p.UserID, tenantID: p.TenantID, role: p.Role, send: make(chan []byte, clientBuffer)}
+	// A stream that does not resume gets its starting cursor with the
+	// connected event, so a client that drops before its first notification
+	// can still resume. A resuming client keeps the cursor it sent until the
+	// replay moves it forward: a connection lost in the middle of the replay
+	// must not skip the rest of the gap.
+	cursor, resuming := parseEventCursor(r.Header.Get("Last-Event-ID"))
+	idLine := ""
+	if !resuming {
+		idLine = "id: " + eventCursor{at: time.Now()}.String() + "\n"
+	}
+	// Registered before the replay reads the store. Senders persist first and
+	// broadcast second, so a notification sent around now is in the store, in
+	// c.send, or in both (the loop below skips the second copy).
 	unregister := n.hub.Register(c)
 	defer unregister()
 
 	// The hub is already subscribed (NewHub returns once the subscription is
 	// active), so nothing published after this point is missed.
-	if _, err := fmt.Fprintf(w, "event: connected\ndata: {\"client_id\":%q,\"role\":%q}\n\n", p.UserID, p.Role); err != nil {
+	if _, err := fmt.Fprintf(w, "event: connected\n%sdata: {\"client_id\":%q,\"role\":%q}\n\n", idLine, p.UserID, p.Role); err != nil {
 		return
 	}
 	if err := rc.Flush(); err != nil {
 		return
+	}
+
+	var replayed map[string]bool
+	if resuming {
+		if replayed, err = n.replay(r.Context(), w, p, cursor); err != nil {
+			return
+		}
+		if err := rc.Flush(); err != nil {
+			return
+		}
 	}
 
 	tick := time.NewTicker(heartbeatInterval)
@@ -164,6 +202,9 @@ func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			if len(replayed) > 0 && replayed[eventNotificationID(msg)] {
+				continue
+			}
 			if _, err := w.Write(msg); err != nil {
 				return
 			}
@@ -172,6 +213,43 @@ func (n *Notify) Stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// replay writes the notifications p missed since cursor, oldest first, and
+// returns the ids it wrote. They come from the history under the same
+// recipient-first scoping, without the ones the user has already read or
+// dismissed (for example on another device).
+//
+// Replay is best effort: when the query fails the stream goes on live and the
+// notifications stay available in the history. The error is only for a failed
+// write, which means the client is gone.
+func (n *Notify) replay(ctx context.Context, w io.Writer, p Principal, cursor eventCursor) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, replayTimeout)
+	defer cancel()
+	items, err := n.store.ListUnreadSince(ctx, p.TenantID, p.UserID, []string{string(p.Role)}, cursor.at, maxReplayed)
+	if err != nil {
+		n.log.Warn("stream resumed without replay", slog.String("error", clean(err.Error())))
+		return nil, nil
+	}
+	replayed := make(map[string]bool, len(items))
+	for _, it := range items {
+		if it.ID == cursor.id {
+			continue
+		}
+		event, err := formatEvent(Notification{
+			ID: it.ID, Type: it.Type, TenantID: it.TenantID, UserID: it.UserID, JobID: it.JobID,
+			Title: it.Title, Body: it.Body, Timestamp: it.Timestamp, Params: it.Params,
+		})
+		if err != nil {
+			n.log.Error("marshal notification", slog.String("error", err.Error()))
+			continue
+		}
+		if _, err := w.Write(event); err != nil {
+			return replayed, err
+		}
+		replayed[it.ID] = true
+	}
+	return replayed, nil
 }
 
 func (n *Notify) acquire(tenant string) bool {

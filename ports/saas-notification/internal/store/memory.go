@@ -102,6 +102,27 @@ func (m *Memory) ListForUser(_ context.Context, tenantID, userID string, roles [
 	return out, nil
 }
 
+// ListUnreadSince lists what a user has not read or dismissed since a time, oldest first (cap 100, the newest).
+func (m *Memory) ListUnreadSince(_ context.Context, tenantID, userID string, roles []string, since time.Time, limit int) ([]Notification, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Notification{}
+	for _, n := range m.visible(tenantID, userID, roles) {
+		if n.Timestamp.Before(since) || slices.Contains(n.ReadBy, userID) {
+			continue
+		}
+		if len(out) == limit {
+			break
+		}
+		out = append(out, clone(n))
+	}
+	slices.Reverse(out)
+	return out, nil
+}
+
 // ListByJobID lists the notifications about a job, oldest first, at most 50.
 func (m *Memory) ListByJobID(_ context.Context, jobID string, limit int) ([]Notification, error) {
 	if jobID == "" {
@@ -196,6 +217,29 @@ func (m *Memory) DeleteAll(_ context.Context, tenantID, userID string, roles []s
 	for _, n := range m.visible(tenantID, userID, roles) {
 		if !slices.Contains(n.DismissedBy, userID) {
 			n.DismissedBy = append(n.DismissedBy, userID)
+		}
+	}
+	return nil
+}
+
+// EraseAccountData implements Store.
+func (m *Memory) EraseAccountData(_ context.Context, userIDs, contacts []string) error {
+	erased := func(id string) bool { return slices.Contains(userIDs, id) }
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, n := range m.notifs {
+		if erased(n.UserID) || (len(n.UserIDs) > 0 && !slices.ContainsFunc(n.UserIDs, func(u string) bool { return !erased(u) })) {
+			delete(m.notifs, id)
+			continue
+		}
+		n.UserIDs = slices.DeleteFunc(n.UserIDs, erased)
+		n.ReadBy = slices.DeleteFunc(n.ReadBy, erased)
+		n.DismissedBy = slices.DeleteFunc(n.DismissedBy, erased)
+	}
+	for _, s := range m.sends {
+		a := &s.Audience
+		if erased(a.UserID) || slices.Contains(contacts, a.Email) || slices.Contains(contacts, a.Phone) {
+			a.Email, a.Phone = "", ""
 		}
 	}
 	return nil

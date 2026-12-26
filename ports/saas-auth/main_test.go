@@ -276,3 +276,27 @@ func TestRoutes(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreKeySettings(t *testing.T) {
+	const origin = "android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for name, tc := range map[string]struct {
+		rpID    string
+		origins []string
+		ok      bool
+	}{
+		"off":              {"", nil, true},
+		"one app":          {"app.example", []string{origin}, true},
+		"no origins":       {"app.example", nil, false},
+		"no domain":        {"", []string{origin}, false},
+		"malformed origin": {"app.example", []string{"AA:BB:CC"}, false},
+		"a URL":            {"https://app.example", []string{origin}, false},
+	} {
+		v, err := restoreKeySettings(tc.rpID, tc.origins)
+		if (err == nil) != tc.ok || (err != nil && !strings.Contains(err.Error(), "RESTORE_KEY_")) {
+			t.Errorf("%s: %+v, %v", name, v, err)
+		}
+		if tc.ok && (v.RPID != tc.rpID || len(v.Origins) != len(tc.origins)) {
+			t.Errorf("%s: %+v", name, v)
+		}
+	}
+}

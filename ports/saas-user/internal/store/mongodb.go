@@ -483,11 +483,13 @@ func (s *MongoDB) ListServices(ctx context.Context, sortBy string, nearBy bool, 
 					"$maxDistance": maxDistKm * 1000, // meters
 				},
 			},
-			"$or": notHidden,
+			"$or":          notHidden,
+			"owner_closed": bson.M{"$ne": true},
 		}
 	} else {
 		filter = bson.M{
-			"$or": notHidden,
+			"$or":          notHidden,
+			"owner_closed": bson.M{"$ne": true},
 		}
 	}
 
@@ -1137,7 +1139,7 @@ func (s *MongoDB) SetJobUnavailable(ctx context.Context, jobID, oldOfferedEmpID 
 }
 
 // AcceptJobOffer atomically claims a pending_dispatch offer using CAS.
-func (s *MongoDB) AcceptJobOffer(ctx context.Context, jobID, employeeID string, nextStatus models.JobStatus, bookedDist, distanceKM float64, durationMin int, distanceSource string, empLoc *models.Location, suggestedPrice *float64, lockedEscrow float64, etaMinutes int, hist ...models.JobStatusHistoryEntry) error {
+func (s *MongoDB) AcceptJobOffer(ctx context.Context, jobID, employeeID string, nextStatus models.JobStatus, bookedDist, distanceKM float64, durationMin int, distanceSource string, empLoc *models.Location, tripPrice float64, suggestedPrice *float64, lockedEscrow float64, etaMinutes int, hist ...models.JobStatusHistoryEntry) error {
 	filter := bson.M{
 		"_id":                         jobID,
 		"status":                      models.JobStatusPendingDispatch,
@@ -1156,6 +1158,9 @@ func (s *MongoDB) AcceptJobOffer(ctx context.Context, jobID, employeeID string, 
 		setDoc["distance_km"] = distanceKM
 		setDoc["duration_min"] = durationMin
 		setDoc["distance_source"] = distanceSource
+	}
+	if tripPrice > 0 {
+		setDoc["trip_price"] = tripPrice
 	}
 	if suggestedPrice != nil {
 		setDoc["suggested_price"] = *suggestedPrice

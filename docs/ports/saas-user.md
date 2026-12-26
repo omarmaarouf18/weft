@@ -33,7 +33,8 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
   rate, location update), `/users/employee/*` (accept, decline, location), `/users/employees/available`,
   `/users/wallet*`, `/users/ledger`, `/users/platform/config`, `/users/subscription*`, `/users/ratings`,
   `/users/geo/*`, the reconciliation routes, `/users/admin/*` and `/admin/*` (overview, jobs, services,
-  subscriptions, payouts, reconciliation, audit), `/users/internal/admin-audit`, `GET /health`, `GET /`.
+  subscriptions, payouts, reconciliation, audit), `/users/internal/admin-audit`,
+  `/users/internal/account/close` and `/users/internal/account/erase`, `GET /health`, `GET /`.
 - Same MongoDB database layout (collections `services`, `jobs`, `wallets`, `transaction_ledger`,
   `platform_config`, `subscriptions`, `ratings`, `payout_requests`, `employee_locations`, `admin_audit`),
   same indexes (the two multi-document transactions are kept).
@@ -54,6 +55,7 @@ drivers) cost more binary than the shared package they replace ([#138](https://g
 | Change | Why |
 |---|---|
 | Callers are identified by their mTLS certificate name, not by `X-Internal-Token` / `X-Gateway-Secret` | ADR 0010 removed the shared secrets. The internal routes (the internal view of `GET /users/jobs/get`, `/users/internal/admin-audit`, the calls other services make on a job) accept the certificates in `INTERNAL_CALLERS` (default `auth-service,chat-service,notification-service,reviewer-console`); the reviewer routes accept `REVIEWER_CALLERS` (default `reviewer-console`) plus the reviewer token, which user-service still checks with auth-service. The original accepted any holder of a certificate **and** the shared token. |
+| `/users/internal/account/*` accept only the certificate of `auth-service`, whatever `INTERNAL_CALLERS` says | They close and erase accounts, and only auth-service calls them. |
 | The gateway certificate never counts as an internal caller | Public traffic carries it. It is also the only certificate believed about `X-Forwarded-For` / `X-Real-IP` (`GATEWAY_IDENTITY`); the original believed them whenever the shared secret matched. |
 | Tokens are verified with Ed25519 public keys only (`JWT_PUBLIC_KEYS` or `JWT_JWKS_URL`); HS256 and `JWT_SECRET` are not supported | The kit refuses `JWT_SECRET` (ADR 0010). The auth port signs Ed25519 only. |
 | `PHOTO_SIGNING_SECRET` (required) signs the photo links instead of `JWT_SECRET` | `JWT_SECRET` must be unset. Copy the old value to keep existing links valid. |

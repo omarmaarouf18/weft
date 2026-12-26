@@ -96,8 +96,13 @@ func (id *Identity) user(ctx context.Context, userID string) (authUser, error) {
 // Reviewer is a reviewer-console operator.
 type Reviewer struct{ ID, Name string }
 
-// reviewer verifies a reviewer token at auth-service.
-func (id *Identity) reviewer(ctx context.Context, token string) (Reviewer, error) {
+// consoleClientIPHeader carries the reviewer's browser address, set by the
+// console. auth-service keys its per-address reviewer rate limit on it.
+const consoleClientIPHeader = "X-Console-Client-IP"
+
+// reviewer verifies a reviewer token at auth-service. clientIP is the
+// reviewer's address as the console reported it, "" when it did not.
+func (id *Identity) reviewer(ctx context.Context, token, clientIP string) (Reviewer, error) {
 	if token == "" {
 		return Reviewer{}, errUnauthenticated
 	}
@@ -106,6 +111,9 @@ func (id *Identity) reviewer(ctx context.Context, token string) (Reviewer, error
 		return Reviewer{}, errUnavailable
 	}
 	req.Header.Set("X-Reviewer-Token", token)
+	if clientIP != "" {
+		req.Header.Set(consoleClientIPHeader, clientIP)
+	}
 	resp, err := id.auth.Send(req)
 	if err != nil {
 		return Reviewer{}, errUnavailable

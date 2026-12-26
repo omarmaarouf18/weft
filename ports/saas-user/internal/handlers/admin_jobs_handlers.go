@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -119,11 +118,11 @@ func (u *UserService) lookupUserByPhone(ctx context.Context, phone string) strin
 	if phone == "" || u.authServiceURL == "" {
 		return ""
 	}
-	url := fmt.Sprintf("%s/auth/internal/user-by-phone?phone=%s", strings.TrimSuffix(u.authServiceURL, "/"), url.QueryEscape(phone))
+	url := fmt.Sprintf("%s/auth/internal/user-by-phone?%s", strings.TrimSuffix(u.authServiceURL, "/"), url.Values{"phone": {phone}}.Encode())
 	reqCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
 	defer cancel()
 
-	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config and phone is url.QueryEscape'd
+	// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config and phone is encoded with url.Values
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return ""
@@ -159,11 +158,11 @@ func (u *UserService) fetchJobNotifications(ctx context.Context, jobID string) [
 	if jobID == "" || u.notificationServiceURL == "" {
 		return []AdminJobNotificationItem{}
 	}
-	url := fmt.Sprintf("%s/notifications/internal/by-job?job_id=%s", strings.TrimSuffix(u.notificationServiceURL, "/"), url.QueryEscape(jobID))
+	url := fmt.Sprintf("%s/notifications/internal/by-job?%s", strings.TrimSuffix(u.notificationServiceURL, "/"), url.Values{"job_id": {jobID}}.Encode())
 	reqCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
 	defer cancel()
 
-	// #nosec G704 //nolint:gosec -- notificationServiceURL is trusted internal config and jobID is url.QueryEscape'd
+	// #nosec G704 //nolint:gosec -- notificationServiceURL is trusted internal config and jobID is encoded with url.Values
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return []AdminJobNotificationItem{}
@@ -262,19 +261,7 @@ func (u *UserService) AdminListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	page := int64(1)
-	if pStr := q.Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 {
-			page = p
-		}
-	}
-
-	limit := int64(20)
-	if lStr := q.Get("limit"); lStr != "" {
-		if l, err := strconv.ParseInt(lStr, 10, 64); err == nil && l > 0 && l <= 100 {
-			limit = l
-		}
-	}
+	page, limit := adminPage(r)
 
 	filter := store.AdminJobFilter{
 		JobID:                   jobID,
@@ -532,7 +519,7 @@ func (u *UserService) AdminCancelJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, store.ErrJobAlreadyTerminal) || errors.Is(err, store.ErrJobStateConflict) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job is already in a terminal state or changed during the update", err)
 			return
 		}
 		// The store error is logged server-side (with a request id); the
@@ -616,7 +603,7 @@ func (u *UserService) AdminCompleteStuckCODJob(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if errors.Is(err, store.ErrNotStuckCODJob) || errors.Is(err, store.ErrJobStateConflict) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job is not a stuck COD reconciliation job or changed during the update", err)
 			return
 		}
 		// The store error is logged server-side (with a request id); the

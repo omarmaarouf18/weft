@@ -3851,7 +3851,10 @@ func TestReviewKYBKYESubmissions_ConcurrencyRace(t *testing.T) {
 	}
 
 	// 4. Assert audit logs count is exactly 1 (not 2 contradictory audit log entries)
-	logs := s.GetAuditLog(ctx, "")
+	logs, _, err := s.GetAuditLog(ctx, "", 100, "")
+	if err != nil {
+		t.Fatalf("GetAuditLog failed: %v", err)
+	}
 	var kycReviewedCount int
 	for _, l := range logs {
 		if l.Action == "KYC_REVIEWED" && l.TenantID == owner.ID {

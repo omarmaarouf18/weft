@@ -8,7 +8,6 @@ import (
 	"github.com/omarmaarouf18/weft/ports/saas-user/internal/logsafe"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,10 +44,6 @@ func (u *UserService) GetReconciliationQueue(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "access denied: owner role required"})
-			return
-		}
-		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -147,10 +142,6 @@ func (u *UserService) ResolveReconciliation(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if strings.Contains(err.Error(), "role mismatch") {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "access denied: owner role required"})
-			return
-		}
-		if strings.Contains(err.Error(), "role mismatch") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -376,19 +367,7 @@ func (u *UserService) AdminGetReconciliationQueue(w http.ResponseWriter, r *http
 		return
 	}
 
-	page := int64(1)
-	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
-			page = p
-		}
-	}
-
-	limit := int64(20)
-	if lStr := r.URL.Query().Get("limit"); lStr != "" {
-		if l, err := strconv.ParseInt(lStr, 10, 64); err == nil && l > 0 && l <= 100 {
-			limit = l
-		}
-	}
+	page, limit := adminPage(r)
 
 	ctx := r.Context()
 	jobs, total, err := u.store.GetGlobalReconciliationQueue(ctx, page, limit)
@@ -499,11 +478,11 @@ func (u *UserService) AdminResolveReconciliation(w http.ResponseWriter, r *http.
 	updatedJob, err := u.store.AdminResolveReconciliation(ctx, req.JobID, req.Decision, reason, reviewer.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusNotFound, errCodeNotFound, "job not found", err)
 			return
 		}
 		if strings.Contains(err.Error(), "no longer pending") || strings.Contains(err.Error(), "not pending escrow reconciliation") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "job is not pending escrow reconciliation or was concurrently modified", err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", err)
