@@ -227,6 +227,7 @@ func (t *Tickets) Accept(w http.ResponseWriter, r *http.Request) {
 }
 
 // Resolve serves POST /chat/admin/tickets/resolve {"ticket_id","resolution_note"}.
+// Support can resolve only a ticket assigned to them (saas-core ADR-0033).
 func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 	rev, ok := t.reviewer(w, r)
 	if !ok {
@@ -249,7 +250,15 @@ func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "resolution_note is required (1-1000 characters)")
 		return
 	}
-	tk, err := t.chat.store.ResolveTicket(r.Context(), id, note, rev.ID)
+	tk, err := t.chat.store.ResolveTicket(r.Context(), id, note, rev.ID, !rev.managesTickets())
+	if errors.Is(err, errNotOwn) {
+		t.chat.audit.Emit(r.Context(), "REVIEWER_ACTION_DENIED", rev.ID, "", "resolve needs manager for ticket "+id, httpx.GetIP(r))
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "insufficient_role", "code": "insufficient_role", "required_role": levelManager,
+			"message": "this action needs the manager level",
+		})
+		return
+	}
 	if err != nil {
 		transitionError(w, r, err, "ticket is already resolved or concurrently modified")
 		return
@@ -326,9 +335,15 @@ func (t *Tickets) Overview(w http.ResponseWriter, r *http.Request) {
 }
 
 // AuditList serves GET /chat/internal/admin-audit?actor_id=&action=&target_id=&from=&to=&limit=.
+// actor_id may repeat: records of any of those reviewers match.
 func (t *Tickets) AuditList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := AuditFilter{ActorID: strings.TrimSpace(q.Get("actor_id")), Action: strings.TrimSpace(q.Get("action")), TargetID: strings.TrimSpace(q.Get("target_id"))}
+	f := AuditFilter{Action: strings.TrimSpace(q.Get("action")), TargetID: strings.TrimSpace(q.Get("target_id"))}
+	for _, id := range q["actor_id"] {
+		if id = strings.TrimSpace(id); id != "" {
+			f.ActorIDs = append(f.ActorIDs, id)
+		}
+	}
 	bad := false
 	for key, dst := range map[string]**time.Time{"from": &f.From, "to": &f.To} {
 		if v := strings.TrimSpace(q.Get(key)); v != "" {

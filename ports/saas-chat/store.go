@@ -20,6 +20,7 @@ var (
 	errNotFound    = errors.New("not found")
 	errAlreadyDone = errors.New("ticket already in a final or taken state")
 	errNotPending  = errors.New("ticket is not pending")
+	errNotOwn      = errors.New("ticket is not assigned to this reviewer")
 )
 
 // Store is the persistence the handlers need. Collections and field names
@@ -34,7 +35,9 @@ type Store interface {
 	ListTickets(ctx context.Context, status, search string, p Page) ([]Ticket, int64, error)
 	CustomerTickets(ctx context.Context, customerID string, p Page) ([]Ticket, int64, error)
 	AcceptTicket(ctx context.Context, id, reviewerID string) (*Ticket, error)
-	ResolveTicket(ctx context.Context, id, note, reviewerID string) (*Ticket, error)
+	// ResolveTicket resolves a ticket. With ownOnly it answers errNotOwn for
+	// one that is not assigned to reviewerID.
+	ResolveTicket(ctx context.Context, id, note, reviewerID string, ownOnly bool) (*Ticket, error)
 	TicketCounts(ctx context.Context) (open, assigned int64, err error)
 	AppendAudit(ctx context.Context, r *AuditRecord) error
 	ListAudit(ctx context.Context, f AuditFilter, limit int64) ([]AuditRecord, int64, error)
@@ -281,11 +284,21 @@ func (s *MongoStore) AcceptTicket(ctx context.Context, id, reviewerID string) (*
 		errNotPending)
 }
 
-func (s *MongoStore) ResolveTicket(ctx context.Context, id, note, reviewerID string) (*Ticket, error) {
+func (s *MongoStore) ResolveTicket(ctx context.Context, id, note, reviewerID string, ownOnly bool) (*Ticket, error) {
 	now := time.Now().UTC()
-	t, err := s.transition(ctx, id, bson.M{"status": bson.M{"$ne": StatusResolved}},
+	cond := bson.M{"status": bson.M{"$ne": StatusResolved}}
+	if ownOnly {
+		cond["assigned_reviewer"] = reviewerID
+	}
+	t, err := s.transition(ctx, id, cond,
 		bson.M{"$set": bson.M{"status": StatusResolved, "resolution_note": note, "resolved_by": reviewerID, "resolved_at": now, "updated_at": now}},
 		errAlreadyDone)
+	if ownOnly && errors.Is(err, errAlreadyDone) {
+		// The miss has two causes: resolved, or someone else's ticket.
+		if cur, gerr := s.Ticket(ctx, id); gerr == nil && cur.Status != StatusResolved {
+			return nil, errNotOwn
+		}
+	}
 	if err == nil && t.AssignedAgentID != "" {
 		_, _ = s.agents.UpdateOne(ctx, bson.M{"_id": t.AssignedAgentID, "current_ticket_id": id},
 			bson.M{"$set": bson.M{"status": "available", "current_ticket_id": ""}})
@@ -309,7 +322,10 @@ func (s *MongoStore) AppendAudit(ctx context.Context, r *AuditRecord) error {
 
 func (s *MongoStore) ListAudit(ctx context.Context, f AuditFilter, limit int64) ([]AuditRecord, int64, error) {
 	filter := bson.M{}
-	for k, v := range map[string]string{"actor_id": f.ActorID, "action": f.Action, "target_id": f.TargetID} {
+	if len(f.ActorIDs) > 0 {
+		filter["actor_id"] = bson.M{"$in": f.ActorIDs}
+	}
+	for k, v := range map[string]string{"action": f.Action, "target_id": f.TargetID} {
 		if v != "" {
 			filter[k] = v
 		}
