@@ -98,12 +98,30 @@ func TestStoreContract(t *testing.T) {
 			if _, err := s.ResolveTicket(ctx, tk.ID, "mine now", "rev2", true); !errors.Is(err, errNotOwn) {
 				t.Fatalf("resolve of another reviewer's ticket: %v", err)
 			}
+			if _, _, err := s.TransferTicket(ctx, "tkt-missing", "rev2"); !errors.Is(err, errNotFound) {
+				t.Fatalf("transfer missing: %v", err)
+			}
+			if _, _, err := s.TransferTicket(ctx, tk.ID, "rev"); !errors.Is(err, errSameOwner) {
+				t.Fatalf("transfer to its assignee: %v", err)
+			}
+			for _, step := range [][2]string{{"rev", "rev2"}, {"rev2", "rev"}} {
+				moved, previous, err := s.TransferTicket(ctx, tk.ID, step[1])
+				if err != nil || previous != step[0] || moved.AssignedReviewer != step[1] || moved.Status != StatusAssigned {
+					t.Fatalf("transfer %v: %+v from %q, %v", step, moved, previous, err)
+				}
+				if stored, err := s.Ticket(ctx, tk.ID); err != nil || stored.AssignedReviewer != step[1] || stored.AssignedAgentID != step[1] {
+					t.Fatalf("stored after transfer %v: %+v %v", step, stored, err)
+				}
+			}
 			res, err := s.ResolveTicket(ctx, tk.ID, "done", "rev", true)
 			if err != nil || res.Status != StatusResolved || res.ResolutionNote != "done" || res.ResolvedAt == nil {
 				t.Fatalf("resolve: %+v %v", res, err)
 			}
 			if _, err := s.ResolveTicket(ctx, tk.ID, "again", "rev", true); !errors.Is(err, errAlreadyDone) {
 				t.Fatalf("second resolve: %v", err)
+			}
+			if _, _, err := s.TransferTicket(ctx, tk.ID, "rev2"); !errors.Is(err, errAlreadyDone) {
+				t.Fatalf("transfer after resolve: %v", err)
 			}
 
 			for i := 0; i < 3; i++ {

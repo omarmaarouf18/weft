@@ -237,7 +237,7 @@ func wire(s *service.Service, cfg settings, d deps) error {
 	}
 	chat := &Chat{store: d.store, identity: identity, access: &Access{store: d.store, identity: identity, users: userSvc},
 		hub: hub, audit: s.Audit, log: s.Log, limits: limits, historyMx: 500}
-	tickets := &Tickets{chat: chat, notify: notifySvc}
+	tickets := &Tickets{chat: chat, notify: notifySvc, events: s.PubSub}
 	att := &Attachments{chat: chat, files: d.files, signer: newURLSigner(cfg.signingSecret),
 		baseURL: cfg.storageURL, ttl: 24 * time.Hour}
 
@@ -268,6 +268,7 @@ func wire(s *service.Service, cfg settings, d deps) error {
 		{"GET /chat/admin/tickets", console(tickets.AdminList), true},
 		{"POST /chat/admin/tickets/accept", console(tickets.Accept), true},
 		{"POST /chat/admin/tickets/resolve", console(tickets.Resolve), true},
+		{"POST /chat/admin/tickets/transfer", console(tickets.Transfer), true},
 		{"POST /chat/internal/broadcast-location", fromUsers(chat.BroadcastLocation), false},
 		{"GET /chat/internal/overview-stats", fromUsers(tickets.Overview), false},
 		{"GET /chat/internal/admin-audit", fromAuth(tickets.AuditList), false},

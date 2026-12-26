@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
+	"github.com/omarmaarouf18/weft/kit/pubsub"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
 )
 
@@ -22,6 +23,8 @@ import (
 type Tickets struct {
 	chat   *Chat
 	notify *svcclient.Client
+	// events carries account events to every instance (nil: this one only).
+	events pubsub.Publisher
 }
 
 // maxContextRunes caps a ticket's context_id. The app sends the ticket's
@@ -252,11 +255,7 @@ func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	tk, err := t.chat.store.ResolveTicket(r.Context(), id, note, rev.ID, !rev.managesTickets())
 	if errors.Is(err, errNotOwn) {
-		t.chat.audit.Emit(r.Context(), "REVIEWER_ACTION_DENIED", rev.ID, "", "resolve needs manager for ticket "+id, httpx.GetIP(r))
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "insufficient_role", "code": "insufficient_role", "required_role": levelManager,
-			"message": "this action needs the manager level",
-		})
+		t.needsManager(w, r, rev, "resolve needs manager for ticket "+id)
 		return
 	}
 	if err != nil {
@@ -268,6 +267,106 @@ func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("Your ticket (%s) has been resolved: %s", tk.ID, note), map[string]string{"ticket_id": tk.ID, "note": note})
 	t.record(r, rev.ID, "ticket.resolve", tk.ID, note, fmt.Sprintf("customer=%s notified=%t", tk.CustomerID, notified))
 	t.respond(w, "ticket resolved successfully", tk, notified, notifyErr)
+}
+
+// needsManager refuses a support reviewer.
+func (t *Tickets) needsManager(w http.ResponseWriter, r *http.Request, rev Caller, detail string) {
+	t.chat.audit.Emit(r.Context(), "REVIEWER_ACTION_DENIED", rev.ID, "", detail, httpx.GetIP(r))
+	writeJSON(w, http.StatusForbidden, map[string]string{
+		"error": "insufficient_role", "code": "insufficient_role", "required_role": levelManager,
+		"message": "this action needs the manager level",
+	})
+}
+
+// Transfer serves POST /chat/admin/tickets/transfer
+// {"ticket_id","assignee_id","reason"}: a manager gives an open ticket to a
+// staff member, themselves included (saas-core ADR-0033). The customer is
+// told that someone joined; the reason is only in the audit trail.
+func (t *Tickets) Transfer(w http.ResponseWriter, r *http.Request) {
+	rev, ok := t.reviewer(w, r)
+	if !ok {
+		return
+	}
+	if !rev.managesTickets() {
+		t.needsManager(w, r, rev, "ticket transfer needs manager")
+		return
+	}
+	var in struct {
+		TicketID   string `json:"ticket_id"`
+		AssigneeID string `json:"assignee_id"`
+		Reason     string `json:"reason"`
+	}
+	if err := readTicketBody(r, &in); err != nil {
+		httpx.WriteSafeError(w, r, http.StatusBadRequest, httpx.ErrCodeInvalidJSON, "invalid request body", err)
+		return
+	}
+	id, reason := strings.TrimSpace(in.TicketID), strings.TrimSpace(in.Reason)
+	if id == "" {
+		writeTransferErr(w, http.StatusBadRequest, "invalid_ticket", "ticket_id is required")
+		return
+	}
+	if n := utf8.RuneCountInString(reason); n < 1 || n > 1000 {
+		writeTransferErr(w, http.StatusBadRequest, "invalid_reason", "reason is required (1-1000 characters)")
+		return
+	}
+	to, err := t.chat.identity.Staff(r.Context(), clientIP(r), tokenFrom(r), strings.TrimSpace(in.AssigneeID))
+	if errors.Is(err, errNoSuchStaff) {
+		writeTransferErr(w, http.StatusBadRequest, "invalid_assignee", "assignee_id must be a staff member who can sign in")
+		return
+	}
+	if err != nil {
+		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "Authentication service is temporarily unavailable. Please try again later.", nil)
+		return
+	}
+	tk, previous, err := t.chat.store.TransferTicket(r.Context(), id, to.ID)
+	switch {
+	case errors.Is(err, errAlreadyDone):
+		writeTransferErr(w, http.StatusConflict, "already_resolved", "the ticket is already resolved")
+		return
+	case errors.Is(err, errSameOwner):
+		writeTransferErr(w, http.StatusConflict, "same_assignee", "the ticket is already assigned to this staff member")
+		return
+	case err != nil:
+		transitionError(w, r, err, "")
+		return
+	}
+	joined := "A support agent has joined your ticket"
+	if previous != "" {
+		t.disconnect(r.Context(), previous)
+		joined = "Another support agent is now handling your ticket"
+	}
+	t.systemMessage(r.Context(), tk.ID, "system", joined)
+	notified, notifyErr := t.notifyCustomer(r.Context(), tk, "ticket_assigned", "Support Agent Assigned",
+		fmt.Sprintf("%s has joined your ticket (%s)", to.Name, tk.ID), map[string]string{"ticket_id": tk.ID, "agent_name": to.Name})
+	t.record(r, rev.ID, "ticket.transfer", tk.ID, reason,
+		fmt.Sprintf("to=%s from=%s customer=%s notified=%t", to.ID, previous, tk.CustomerID, notified))
+	out := map[string]any{"message": "ticket transferred successfully", "ticket": tk, "customer_notified": notified,
+		"assignee": staffRecord{ID: to.ID, Name: to.Name, Role: to.Role}}
+	if !notified && notifyErr != "" {
+		out["notify_error"] = notifyErr
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func writeTransferErr(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{"error": code, "code": code, "message": message})
+}
+
+// disconnect closes the open sockets of someone who lost a ticket: a socket
+// keeps receiving a channel it once joined. The console reconnects, and is
+// then refused that ticket. The event is the one saas-core publishes.
+func (t *Tickets) disconnect(ctx context.Context, userID string) {
+	t.chat.hub.DisconnectUser(userID, "")
+	if t.events == nil {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"action": "ACCOUNT_SUSPENDED", "user_id": userID})
+	if err == nil {
+		err = t.events.Publish(ctx, "account:events", payload)
+	}
+	if err != nil {
+		t.chat.log.Error("closing the previous assignee's sockets on other instances failed", slog.String("error", err.Error()))
+	}
 }
 
 func (t *Tickets) respond(w http.ResponseWriter, msg string, tk *Ticket, notified bool, notifyErr string) {

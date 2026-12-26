@@ -47,6 +47,9 @@ func (c Caller) managesTickets() bool {
 	return c.Kind == KindReviewer && (c.Role == levelManager || c.Role == levelAdmin)
 }
 
+// errNoSuchStaff: no staff member with that id can sign in.
+var errNoSuchStaff = errors.New("no such staff member")
+
 var (
 	// errUnauthenticated: the credential is missing, invalid, expired,
 	// revoked, or belongs to an inactive user.
@@ -179,17 +182,9 @@ func (id *Identity) activeUser(ctx context.Context, userID string) (string, erro
 }
 
 func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Caller, error) {
-	req, err := id.auth.NewRequest(ctx, http.MethodGet, "/auth/reviewer/verify", nil)
+	resp, err := id.getAs(ctx, "/auth/reviewer/verify", clientIP, token)
 	if err != nil {
-		return Caller{}, errUnavailable
-	}
-	req.Header.Set("X-Reviewer-Token", token)
-	if clientIP != "" {
-		req.Header.Set(clientIPHeader, clientIP)
-	}
-	resp, err := id.auth.Send(req)
-	if err != nil {
-		return Caller{}, errUnavailable
+		return Caller{}, err
 	}
 	defer resp.Body.Close()
 	switch {
@@ -198,21 +193,68 @@ func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Calle
 	case resp.StatusCode != http.StatusOK:
 		return Caller{}, errUnavailable
 	}
-	var r struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Role string `json:"role"`
-	}
+	var r staffRecord
 	if err := decodeJSON(resp.Body, &r); err != nil || r.ID == "" {
 		return Caller{}, errUnavailable
 	}
+	return r.caller(), nil
+}
+
+// staffRecord is a console staff member as auth-service sends them.
+type staffRecord struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+func (r staffRecord) caller() Caller {
 	if r.Name == "" {
 		r.Name = "Reviewer " + r.ID
 	}
 	if r.Role != levelManager && r.Role != levelAdmin {
 		r.Role = levelSupport
 	}
-	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer, Role: r.Role}, nil
+	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer, Role: r.Role}
+}
+
+// Staff returns the staff member staffID if they can sign in now, else
+// errNoSuchStaff. It asks auth-service with the token of a manager, the only
+// ones it gives the staff list to.
+func (id *Identity) Staff(ctx context.Context, clientIP, managerToken, staffID string) (Caller, error) {
+	resp, err := id.getAs(ctx, "/admin/staff", clientIP, managerToken)
+	if err != nil {
+		return Caller{}, err
+	}
+	defer resp.Body.Close()
+	var list struct {
+		Staff []staffRecord `json:"staff"`
+	}
+	if resp.StatusCode != http.StatusOK || decodeJSON(resp.Body, &list) != nil {
+		return Caller{}, errUnavailable
+	}
+	for _, r := range list.Staff {
+		if staffID != "" && r.ID == staffID {
+			return r.caller(), nil
+		}
+	}
+	return Caller{}, errNoSuchStaff
+}
+
+// getAs calls auth-service on behalf of the reviewer who holds token.
+func (id *Identity) getAs(ctx context.Context, path, clientIP, token string) (*http.Response, error) {
+	req, err := id.auth.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	req.Header.Set("X-Reviewer-Token", token)
+	if clientIP != "" {
+		req.Header.Set(clientIPHeader, clientIP)
+	}
+	resp, err := id.auth.Send(req)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	return resp, nil
 }
 
 // activeCache remembers active users for ttl, bounded to max entries.
