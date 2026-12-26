@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,22 +30,42 @@ type Caller struct {
 	Name string
 	Kind string
 	// Role is a user's role from the token, or a reviewer's staff level:
-	// levelSupport, levelManager or levelAdmin.
+	// levelSupport, levelManager, levelAdmin or levelCustom.
 	Role string
+	// Permissions is what a levelCustom reviewer was given.
+	Permissions []string
 }
 
-// Console staff levels (saas-core ADR-0033). Anything else a verify answer
-// carries, nothing included, counts as support.
+// Console staff levels (saas-core ADR-0033). levelCustom is not a level: the
+// reviewer may do only what is in Caller.Permissions. Anything else a verify
+// answer carries, nothing included, counts as support.
 const (
 	levelSupport = "support"
 	levelManager = "manager"
 	levelAdmin   = "admin"
+	levelCustom  = "custom"
 )
 
-// managesTickets reports whether a reviewer may act on tickets that are not
-// assigned to them.
-func (c Caller) managesTickets() bool {
-	return c.Kind == KindReviewer && (c.Role == levelManager || c.Role == levelAdmin)
+// What a reviewer can do with tickets, under saas-core's names.
+const (
+	ticketsView   = "tickets.view"
+	ticketsReply  = "tickets.reply"  // accept, reply, resolve their own
+	ticketsManage = "tickets.manage" // transfer, resolve any
+)
+
+// can reports whether c is a reviewer with one of the permissions above.
+func (c Caller) can(permission string) bool {
+	if c.Kind != KindReviewer {
+		return false
+	}
+	switch c.Role {
+	case levelManager, levelAdmin:
+		return true
+	case levelCustom:
+		return slices.Contains(c.Permissions, permission)
+	default:
+		return permission != ticketsManage
+	}
 }
 
 // errNoSuchStaff: no staff member with that id can sign in.
@@ -110,7 +131,12 @@ func (id *Identity) Resolve(ctx context.Context, clientIP, token string) (Caller
 	} else if !errors.Is(err, errNotFound) {
 		return Caller{}, errUnavailable
 	}
-	return id.reviewer(ctx, clientIP, token)
+	c, err := id.reviewer(ctx, clientIP, token)
+	if err == nil && !c.can(ticketsReply) {
+		// In the chat a reviewer is the staff side of a ticket.
+		return Caller{}, errUnauthenticated
+	}
+	return c, err
 }
 
 // Reviewer authenticates a reviewer token only (admin ticket routes).
@@ -202,24 +228,27 @@ func (id *Identity) reviewer(ctx context.Context, clientIP, token string) (Calle
 
 // staffRecord is a console staff member as auth-service sends them.
 type staffRecord struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 func (r staffRecord) caller() Caller {
 	if r.Name == "" {
 		r.Name = "Reviewer " + r.ID
 	}
-	if r.Role != levelManager && r.Role != levelAdmin {
+	switch r.Role {
+	case levelManager, levelAdmin, levelCustom:
+	default:
 		r.Role = levelSupport
 	}
-	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer, Role: r.Role}
+	return Caller{ID: r.ID, Name: r.Name, Kind: KindReviewer, Role: r.Role, Permissions: r.Permissions}
 }
 
-// Staff returns the staff member staffID if they can sign in now, else
-// errNoSuchStaff. It asks auth-service with the token of a manager, the only
-// ones it gives the staff list to.
+// Staff returns the staff member staffID if they can sign in now and answer
+// tickets, else errNoSuchStaff. It asks auth-service with the token of someone
+// who manages tickets, the only ones it gives the staff list to.
 func (id *Identity) Staff(ctx context.Context, clientIP, managerToken, staffID string) (Caller, error) {
 	resp, err := id.getAs(ctx, "/admin/staff", clientIP, managerToken)
 	if err != nil {
@@ -233,8 +262,8 @@ func (id *Identity) Staff(ctx context.Context, clientIP, managerToken, staffID s
 		return Caller{}, errUnavailable
 	}
 	for _, r := range list.Staff {
-		if staffID != "" && r.ID == staffID {
-			return r.caller(), nil
+		if c := r.caller(); staffID != "" && r.ID == staffID && c.can(ticketsReply) {
+			return c, nil
 		}
 	}
 	return Caller{}, errNoSuchStaff

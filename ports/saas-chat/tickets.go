@@ -155,8 +155,9 @@ func (t *Tickets) Mine(w http.ResponseWriter, r *http.Request) {
 }
 
 // reviewer authenticates the console's reviewer token (the console's
-// certificate is checked by middleware first).
-func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request) (Caller, bool) {
+// certificate is checked by middleware first) and refuses someone without
+// permission.
+func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request, permission string) (Caller, bool) {
 	c, err := t.chat.identity.Reviewer(r.Context(), clientIP(r), tokenFrom(r))
 	if errors.Is(err, errUnavailable) {
 		httpx.WriteSafeError(w, r, http.StatusServiceUnavailable, httpx.ErrCodeUnavailable, "Authentication service is temporarily unavailable. Please try again later.", nil)
@@ -166,12 +167,16 @@ func (t *Tickets) reviewer(w http.ResponseWriter, r *http.Request) (Caller, bool
 		httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "unauthorized", nil)
 		return Caller{}, false
 	}
+	if !c.can(permission) {
+		t.deny(w, r, c, permission, r.Method+" "+r.URL.Path)
+		return Caller{}, false
+	}
 	return c, true
 }
 
 // AdminList serves GET /chat/admin/tickets?status=&search=&page=&limit=.
 func (t *Tickets) AdminList(w http.ResponseWriter, r *http.Request) {
-	rev, ok := t.reviewer(w, r)
+	rev, ok := t.reviewer(w, r, ticketsView)
 	if !ok {
 		return
 	}
@@ -204,7 +209,7 @@ func transitionError(w http.ResponseWriter, r *http.Request, err error, conflict
 
 // Accept serves POST /chat/admin/tickets/accept {"ticket_id"}.
 func (t *Tickets) Accept(w http.ResponseWriter, r *http.Request) {
-	rev, ok := t.reviewer(w, r)
+	rev, ok := t.reviewer(w, r, ticketsReply)
 	if !ok {
 		return
 	}
@@ -232,7 +237,7 @@ func (t *Tickets) Accept(w http.ResponseWriter, r *http.Request) {
 // Resolve serves POST /chat/admin/tickets/resolve {"ticket_id","resolution_note"}.
 // Support can resolve only a ticket assigned to them (saas-core ADR-0033).
 func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
-	rev, ok := t.reviewer(w, r)
+	rev, ok := t.reviewer(w, r, ticketsReply)
 	if !ok {
 		return
 	}
@@ -253,9 +258,9 @@ func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "resolution_note is required (1-1000 characters)")
 		return
 	}
-	tk, err := t.chat.store.ResolveTicket(r.Context(), id, note, rev.ID, !rev.managesTickets())
+	tk, err := t.chat.store.ResolveTicket(r.Context(), id, note, rev.ID, !rev.can(ticketsManage))
 	if errors.Is(err, errNotOwn) {
-		t.needsManager(w, r, rev, "resolve needs manager for ticket "+id)
+		t.deny(w, r, rev, ticketsManage, "resolve ticket "+id)
 		return
 	}
 	if err != nil {
@@ -269,12 +274,21 @@ func (t *Tickets) Resolve(w http.ResponseWriter, r *http.Request) {
 	t.respond(w, "ticket resolved successfully", tk, notified, notifyErr)
 }
 
-// needsManager refuses a support reviewer.
-func (t *Tickets) needsManager(w http.ResponseWriter, r *http.Request, rev Caller, detail string) {
-	t.chat.audit.Emit(r.Context(), "REVIEWER_ACTION_DENIED", rev.ID, "", detail, httpx.GetIP(r))
+// deny refuses a reviewer who lacks permission, with the answer saas-core
+// gives.
+func (t *Tickets) deny(w http.ResponseWriter, r *http.Request, rev Caller, permission, detail string) {
+	t.chat.audit.Emit(r.Context(), "REVIEWER_ACTION_DENIED", rev.ID, "", detail+" needs "+permission+", reviewer is "+rev.Role, httpx.GetIP(r))
+	level := levelSupport
+	if permission == ticketsManage {
+		level = levelManager
+	}
+	message := "this action needs the " + level + " level"
+	if rev.Role == levelCustom {
+		message = "your role does not include this"
+	}
 	writeJSON(w, http.StatusForbidden, map[string]string{
-		"error": "insufficient_role", "code": "insufficient_role", "required_role": levelManager,
-		"message": "this action needs the manager level",
+		"error": "insufficient_role", "code": "insufficient_role", "required_role": level, "required_permission": permission,
+		"message": message,
 	})
 }
 
@@ -283,12 +297,8 @@ func (t *Tickets) needsManager(w http.ResponseWriter, r *http.Request, rev Calle
 // staff member, themselves included (saas-core ADR-0033). The customer is
 // told that someone joined; the reason is only in the audit trail.
 func (t *Tickets) Transfer(w http.ResponseWriter, r *http.Request) {
-	rev, ok := t.reviewer(w, r)
+	rev, ok := t.reviewer(w, r, ticketsManage)
 	if !ok {
-		return
-	}
-	if !rev.managesTickets() {
-		t.needsManager(w, r, rev, "ticket transfer needs manager")
 		return
 	}
 	var in struct {

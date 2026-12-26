@@ -33,6 +33,7 @@ const (
 	testSecret   = "0123456789abcdef0123456789abcdef"
 	reviewerTok  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	managerTok   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	customTok    = "tok-custom"
 	agentTok     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	pngSignature = "\x89PNG\r\n\x1a\n"
 )
@@ -46,6 +47,7 @@ type fakes struct {
 	jobs          map[string]map[string]string
 	authDown      atomic.Bool
 	notifyStatus  atomic.Int32
+	custom        []string // permissions of the custom role
 	reviewerCalls atomic.Int32
 	reviewerIP    atomic.Value // string: the client address sent with the last reviewer check
 	notifications []map[string]any
@@ -79,6 +81,11 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "rev-1", "name": "Rana"})
 		case managerTok:
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "mgr-1", "name": "Mona", "role": "manager"})
+		case customTok:
+			f.mu.Lock()
+			permissions := f.custom
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "tmp-1", "name": "Nour", "role": "custom", "permissions": permissions})
 		default:
 			w.WriteHeader(401)
 		}
@@ -87,7 +94,7 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		_, _ = w.Write([]byte(`{"staff":[{"id":"mgr-1","name":"Mona","role":"manager"},{"id":"rev-1","name":"Rana","role":"support"}]}`))
+		_, _ = w.Write([]byte(`{"staff":[{"id":"mgr-1","name":"Mona","role":"manager"},{"id":"rev-1","name":"Rana","role":"support"},{"id":"tmp-1","name":"Nour","role":"custom","permissions":["jobs.view"]}]}`))
 	}
 }
 
@@ -562,6 +569,7 @@ func TestTicketTransfer(t *testing.T) {
 	transfer(managerTok, id, "rev-1", " ", 400, "invalid_reason")
 	transfer(managerTok, id, "gone", "r", 400, "invalid_assignee")
 	transfer(managerTok, id, "", "r", 400, "invalid_assignee")
+	transfer(managerTok, id, "tmp-1", "r", 400, "invalid_assignee") // their role does not answer tickets
 	transfer(managerTok, "tkt-nope", "rev-1", "r", 404, "not_found")
 
 	// A waiting ticket goes to rev-1, who opens its chat.
@@ -613,6 +621,55 @@ func TestTicketTransfer(t *testing.T) {
 	transfer(managerTok, id, "rev-1", "r", 409, "already_resolved")
 	if st, audit, _ := e.do("GET", "/chat/internal/admin-audit?action=ticket.transfer", nil); st != 200 || audit["total"].(float64) != 2 {
 		t.Fatalf("audit: %d %v", st, audit)
+	}
+}
+
+// A custom console role does with tickets just what is in it.
+func TestTicketsByCustomRole(t *testing.T) {
+	e := newEnv(t)
+	as := []string{"X-Reviewer-Token", customTok}
+	st, tk, _ := e.do("POST", "/chat/tickets", map[string]string{}, "Authorization", "Bearer "+e.token("cust"))
+	if st != 201 {
+		t.Fatalf("create: %d %v", st, tk)
+	}
+	id := tk["ticket_id"].(string)
+	// check gives the role permissions and calls everything it may not do.
+	check := func(permissions []string, refused ...string) {
+		t.Helper()
+		e.f.mu.Lock()
+		e.f.custom = permissions
+		e.f.mu.Unlock()
+		for _, route := range refused {
+			method, path, _ := strings.Cut(route, " ")
+			st, body, _ := e.do(method, path, map[string]string{"ticket_id": id, "resolution_note": "n", "assignee_id": "rev-1", "reason": "r"}, as...)
+			if st != 403 || body["code"] != "insufficient_role" {
+				t.Errorf("%s with %v: %d %v", route, permissions, st, body)
+			}
+		}
+	}
+	const list, accept, resolve, transfer = "GET /chat/admin/tickets", "POST /chat/admin/tickets/accept", "POST /chat/admin/tickets/resolve", "POST /admin/tickets/transfer"
+
+	check([]string{"jobs.view"}, list, accept, resolve, transfer)
+	check([]string{"tickets.view"}, accept, resolve, transfer)
+	if st, body, _ := e.do("GET", "/chat/admin/tickets", nil, as...); st != 200 {
+		t.Errorf("list with tickets.view: %d %v", st, body)
+	}
+	if c, _, err := e.dial(http.Header{"X-Reviewer-Token": {customTok}}); err == nil {
+		c.Close()
+		t.Error("joined the chat without tickets.reply")
+	}
+
+	check([]string{"tickets.view", "tickets.reply"}, transfer, resolve) // not theirs yet
+	if st, body, _ := e.do("POST", "/chat/admin/tickets/accept", map[string]string{"ticket_id": id}, as...); st != 200 {
+		t.Errorf("accept with tickets.reply: %d %v", st, body)
+	}
+	c, _, err := e.dial(http.Header{"X-Reviewer-Token": {customTok}})
+	if err != nil {
+		t.Fatalf("join the chat with tickets.reply: %v", err)
+	}
+	c.Close()
+	if st, body, _ := e.do("POST", "/chat/admin/tickets/resolve", map[string]string{"ticket_id": id, "resolution_note": "n"}, as...); st != 200 {
+		t.Errorf("resolve their own with tickets.reply: %d %v", st, body)
 	}
 }
 
