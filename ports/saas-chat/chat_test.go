@@ -466,6 +466,17 @@ func TestTicketLifecycle(t *testing.T) {
 	if st, stats, _ := e.do("GET", "/chat/internal/overview-stats", nil); st != 200 || stats["open_tickets"].(float64) != 0 {
 		t.Fatalf("stats: %d %v", st, stats)
 	}
+	if _, stats, _ := e.do("GET", "/chat/internal/overview-stats", nil); stats["tickets_7d"].(float64) != 1 {
+		t.Fatalf("overview without the trends: %v", stats)
+	}
+	// The counts do not depend on the trends.
+	e.store.mu.Lock()
+	e.store.trendsErr = errors.New("slow database")
+	e.store.mu.Unlock()
+	st, stats, _ := e.do("GET", "/chat/internal/overview-stats", nil)
+	if _, found := stats["tickets_7d"]; st != 200 || found || stats["open_tickets"].(float64) != 0 {
+		t.Fatalf("overview with failing trends: %d %v", st, stats)
+	}
 }
 
 func upload(e *env, path, token, filename string, content []byte) (int, map[string]any) {
