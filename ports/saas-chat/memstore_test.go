@@ -150,6 +150,25 @@ func (m *memStore) ResolveTicket(_ context.Context, id, note, reviewerID string,
 	return &cp, nil
 }
 
+func (m *memStore) TransferTicket(_ context.Context, id, reviewerID string) (*Ticket, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tickets[id]
+	if !ok {
+		return nil, "", errNotFound
+	}
+	if t.Status == StatusResolved {
+		return nil, "", errAlreadyDone
+	}
+	if t.AssignedReviewer == reviewerID {
+		return nil, "", errSameOwner
+	}
+	previous := t.AssignedAgentID
+	t.Status, t.AssignedAgentID, t.AssignedReviewer = StatusAssigned, reviewerID, reviewerID
+	cp := *t
+	return &cp, previous, nil
+}
+
 func (m *memStore) TicketCounts(context.Context) (int64, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

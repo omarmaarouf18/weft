@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,6 +82,12 @@ func (f *fakes) auth(w http.ResponseWriter, r *http.Request) {
 		default:
 			w.WriteHeader(401)
 		}
+	case "/admin/staff":
+		if r.Header.Get("X-Reviewer-Token") != managerTok {
+			w.WriteHeader(403)
+			return
+		}
+		_, _ = w.Write([]byte(`{"staff":[{"id":"mgr-1","name":"Mona","role":"manager"},{"id":"rev-1","name":"Rana","role":"support"}]}`))
 	}
 }
 
@@ -529,6 +536,83 @@ func TestTicketResolveByStaffLevel(t *testing.T) {
 		if st, audit, _ := e.do("GET", "/chat/internal/admin-audit?"+query, nil); st != 200 || audit["total"].(float64) != want {
 			t.Fatalf("audit %s: %d %v, want %v records", query, st, audit["total"], want)
 		}
+	}
+}
+
+// A manager moves a ticket to a colleague: the previous assignee's socket
+// closes and cannot join the ticket again, and only managers may do it.
+func TestTicketTransfer(t *testing.T) {
+	e := newEnv(t)
+	st, tk, _ := e.do("POST", "/chat/tickets", map[string]string{}, "Authorization", "Bearer "+e.token("cust"))
+	if st != 201 {
+		t.Fatalf("create: %d %v", st, tk)
+	}
+	id := tk["ticket_id"].(string)
+	transfer := func(token, ticketID, to, reason string, wantStatus int, wantCode string) map[string]any {
+		t.Helper()
+		st, body, _ := e.do("POST", "/admin/tickets/transfer",
+			map[string]string{"ticket_id": ticketID, "assignee_id": to, "reason": reason}, "X-Reviewer-Token", token)
+		if code, _ := body["code"].(string); st != wantStatus || code != wantCode {
+			t.Fatalf("transfer %s to %q: %d %v, want %d %s", ticketID, to, st, body, wantStatus, wantCode)
+		}
+		return body
+	}
+	transfer(reviewerTok, id, "rev-1", "r", 403, "insufficient_role")
+	transfer(managerTok, "", "rev-1", "r", 400, "invalid_ticket")
+	transfer(managerTok, id, "rev-1", " ", 400, "invalid_reason")
+	transfer(managerTok, id, "gone", "r", 400, "invalid_assignee")
+	transfer(managerTok, id, "", "r", 400, "invalid_assignee")
+	transfer(managerTok, "tkt-nope", "rev-1", "r", 404, "not_found")
+
+	// A waiting ticket goes to rev-1, who opens its chat.
+	transfer(managerTok, id, "rev-1", "knows the client", 200, "")
+	transfer(managerTok, id, "rev-1", "again", 409, "same_assignee")
+	subscribe := map[string]string{"action": "subscribe", "channel": "ticket:" + id}
+	old, _, err := e.dial(http.Header{"X-Reviewer-Token": {reviewerTok}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	sendFrame(t, old, subscribe)
+	if f := readFrame(t, old); f["type"] == "error" {
+		t.Fatalf("the assignee joins: %v", f)
+	}
+
+	body := transfer(managerTok, id, "mgr-1", "rev-1 is off", 200, "")
+	if to, _ := body["assignee"].(map[string]any); to["name"] != "Mona" {
+		t.Fatalf("assignee: %v", body)
+	}
+	_ = old.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		if _, _, err := old.ReadMessage(); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Fatal("the previous assignee's socket is still open")
+			}
+			break
+		}
+	}
+	again, _, err := e.dial(http.Header{"X-Reviewer-Token": {reviewerTok}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	sendFrame(t, again, subscribe)
+	if f := readFrame(t, again); f["type"] != "error" {
+		t.Fatalf("the previous assignee joins again: %v", f)
+	}
+
+	e.f.authDown.Store(true)
+	if st, _, _ := e.do("POST", "/admin/tickets/transfer", map[string]string{"ticket_id": id, "assignee_id": "rev-1", "reason": "r"}, "X-Reviewer-Token", managerTok); st != 503 {
+		t.Fatalf("auth-service down: %d", st)
+	}
+	e.f.authDown.Store(false)
+
+	if st, body, _ := e.do("POST", "/admin/tickets/resolve", map[string]string{"ticket_id": id, "resolution_note": "done"}, "X-Reviewer-Token", managerTok); st != 200 {
+		t.Fatalf("resolve: %d %v", st, body)
+	}
+	transfer(managerTok, id, "rev-1", "r", 409, "already_resolved")
+	if st, audit, _ := e.do("GET", "/chat/internal/admin-audit?action=ticket.transfer", nil); st != 200 || audit["total"].(float64) != 2 {
+		t.Fatalf("audit: %d %v", st, audit)
 	}
 }
 

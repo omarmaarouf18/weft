@@ -21,6 +21,7 @@ var (
 	errAlreadyDone = errors.New("ticket already in a final or taken state")
 	errNotPending  = errors.New("ticket is not pending")
 	errNotOwn      = errors.New("ticket is not assigned to this reviewer")
+	errSameOwner   = errors.New("ticket is already assigned to this reviewer")
 )
 
 // Store is the persistence the handlers need. Collections and field names
@@ -38,6 +39,9 @@ type Store interface {
 	// ResolveTicket resolves a ticket. With ownOnly it answers errNotOwn for
 	// one that is not assigned to reviewerID.
 	ResolveTicket(ctx context.Context, id, note, reviewerID string, ownOnly bool) (*Ticket, error)
+	// TransferTicket assigns an unresolved ticket, accepted or not, to
+	// reviewerID. It also returns who had it before, "" when nobody did.
+	TransferTicket(ctx context.Context, id, reviewerID string) (t *Ticket, previous string, err error)
 	TicketCounts(ctx context.Context) (open, assigned int64, err error)
 	AppendAudit(ctx context.Context, r *AuditRecord) error
 	ListAudit(ctx context.Context, f AuditFilter, limit int64) ([]AuditRecord, int64, error)
@@ -262,9 +266,15 @@ func (s *MongoStore) CustomerTickets(ctx context.Context, customerID string, p P
 // transition applies update to a ticket matching cond (compare-and-swap) and
 // explains a miss: not found, or the state that blocked it.
 func (s *MongoStore) transition(ctx context.Context, id string, cond, update bson.M, blocked error) (*Ticket, error) {
+	return s.updateTicket(ctx, id, cond, update, options.After, blocked)
+}
+
+// updateTicket applies update if ticket id meets cond, and returns the ticket
+// as it was before or after. A ticket that does not meet cond gives blocked.
+func (s *MongoStore) updateTicket(ctx context.Context, id string, cond, update bson.M, returned options.ReturnDocument, blocked error) (*Ticket, error) {
 	cond["_id"] = id
 	var t Ticket
-	err := s.tickets.FindOneAndUpdate(ctx, cond, update, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&t)
+	err := s.tickets.FindOneAndUpdate(ctx, cond, update, options.FindOneAndUpdate().SetReturnDocument(returned)).Decode(&t)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		if _, gerr := s.Ticket(ctx, id); gerr != nil {
 			return nil, gerr
@@ -299,11 +309,41 @@ func (s *MongoStore) ResolveTicket(ctx context.Context, id, note, reviewerID str
 			return nil, errNotOwn
 		}
 	}
-	if err == nil && t.AssignedAgentID != "" {
-		_, _ = s.agents.UpdateOne(ctx, bson.M{"_id": t.AssignedAgentID, "current_ticket_id": id},
-			bson.M{"$set": bson.M{"status": "available", "current_ticket_id": ""}})
+	if err == nil {
+		s.releaseAgent(ctx, t.AssignedAgentID, id)
 	}
 	return t, err
+}
+
+func (s *MongoStore) TransferTicket(ctx context.Context, id, reviewerID string) (*Ticket, string, error) {
+	now := time.Now().UTC()
+	t, err := s.updateTicket(ctx, id,
+		bson.M{"status": bson.M{"$ne": StatusResolved}, "assigned_reviewer": bson.M{"$ne": reviewerID}},
+		bson.M{"$set": bson.M{"status": StatusAssigned, "assigned_agent_id": reviewerID, "assigned_reviewer": reviewerID, "updated_at": now}},
+		options.Before, errSameOwner)
+	if errors.Is(err, errSameOwner) {
+		// The miss has two causes: already theirs, or resolved.
+		if cur, gerr := s.Ticket(ctx, id); gerr == nil && cur.Status == StatusResolved {
+			return nil, "", errAlreadyDone
+		}
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	previous := t.AssignedAgentID
+	s.releaseAgent(ctx, previous, t.ID)
+	t.Status, t.AssignedAgentID, t.AssignedReviewer, t.UpdatedAt = StatusAssigned, reviewerID, reviewerID, now
+	return t, previous, nil
+}
+
+// releaseAgent frees a support agent who was busy with ticketID. A reviewer
+// has no agent record, so for them it does nothing.
+func (s *MongoStore) releaseAgent(ctx context.Context, agentID, ticketID string) {
+	if agentID == "" {
+		return
+	}
+	_, _ = s.agents.UpdateOne(ctx, bson.M{"_id": agentID, "current_ticket_id": ticketID},
+		bson.M{"$set": bson.M{"status": "available", "current_ticket_id": ""}})
 }
 
 func (s *MongoStore) TicketCounts(ctx context.Context) (int64, int64, error) {
