@@ -16,6 +16,8 @@ type memStore struct {
 	agents   map[string]Agent // by token digest
 	tickets  map[string]*Ticket
 	audit    []AuditRecord
+
+	trendsErr error // what TicketTrends fails with
 }
 
 func newMemStore() *memStore {
@@ -182,6 +184,15 @@ func (m *memStore) TicketCounts(context.Context) (int64, int64, error) {
 		}
 	}
 	return open, assigned, nil
+}
+
+func (m *memStore) TicketTrends(context.Context, time.Time) (map[string]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.trendsErr != nil {
+		return nil, m.trendsErr
+	}
+	return map[string]int64{"tickets_7d": int64(len(m.tickets))}, nil
 }
 
 func (m *memStore) AppendAudit(_ context.Context, r *AuditRecord) error {

@@ -423,14 +423,21 @@ func (t *Tickets) record(r *http.Request, actor, action, target, reason, details
 	}
 }
 
-// Overview serves GET /chat/internal/overview-stats.
+// Overview serves GET /chat/internal/overview-stats. The trends are extra: a
+// failure there is logged and the counts are still served.
 func (t *Tickets) Overview(w http.ResponseWriter, r *http.Request) {
 	open, assigned, err := t.chat.store.TicketCounts(r.Context())
 	if err != nil {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to get ticket overview stats", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int64{"open_tickets": open, "assigned_tickets": assigned})
+	stats, err := t.chat.store.TicketTrends(r.Context(), time.Now().UTC())
+	if err != nil {
+		t.chat.log.Error("ticket trends failed", slog.String("error", err.Error()))
+		stats = map[string]int64{}
+	}
+	stats["open_tickets"], stats["assigned_tickets"] = open, assigned
+	writeJSON(w, http.StatusOK, stats)
 }
 
 // AuditList serves GET /chat/internal/admin-audit?actor_id=&action=&target_id=&from=&to=&limit=.
