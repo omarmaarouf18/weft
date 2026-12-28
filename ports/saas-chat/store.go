@@ -43,6 +43,8 @@ type Store interface {
 	// reviewerID. It also returns who had it before, "" when nobody did.
 	TransferTicket(ctx context.Context, id, reviewerID string) (t *Ticket, previous string, err error)
 	TicketCounts(ctx context.Context) (open, assigned int64, err error)
+	// TicketTrends compares the last seven days with the seven before them.
+	TicketTrends(ctx context.Context, now time.Time) (map[string]int64, error)
 	AppendAudit(ctx context.Context, r *AuditRecord) error
 	ListAudit(ctx context.Context, f AuditFilter, limit int64) ([]AuditRecord, int64, error)
 	// AccountAttachmentKeys returns the storage keys EraseAccountData is about
@@ -353,6 +355,50 @@ func (s *MongoStore) TicketCounts(ctx context.Context) (int64, int64, error) {
 	}
 	assigned, err := s.tickets.CountDocuments(ctx, bson.M{"status": StatusAssigned})
 	return open, assigned, err
+}
+
+// TicketTrends counts the tickets opened and resolved in the last seven days
+// and in the seven before, with the average minutes until they were resolved,
+// and says how long the oldest ticket has waited for someone to take it. A
+// time that does not exist, such as the average of no tickets, is left out.
+func (s *MongoStore) TicketTrends(ctx context.Context, now time.Time) (map[string]int64, error) {
+	stats := map[string]int64{}
+	for name, end := range map[string]time.Time{"7d": now, "prev_7d": now.AddDate(0, 0, -7)} {
+		period := bson.M{"$gte": end.AddDate(0, 0, -7), "$lt": end}
+		opened, err := s.tickets.CountDocuments(ctx, bson.M{"created_at": period})
+		if err != nil {
+			return nil, err
+		}
+		cur, err := s.tickets.Aggregate(ctx, bson.A{
+			bson.M{"$match": bson.M{"status": StatusResolved, "resolved_at": period}},
+			bson.M{"$group": bson.M{"_id": nil, "n": bson.M{"$sum": 1}, "ms": bson.M{"$avg": bson.M{"$subtract": bson.A{"$resolved_at", "$created_at"}}}}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		var rows []struct {
+			N  int64   `bson:"n"`
+			Ms float64 `bson:"ms"`
+		}
+		if err := cur.All(ctx, &rows); err != nil {
+			return nil, err
+		}
+		stats["tickets_"+name], stats["resolved_"+name] = opened, 0
+		if len(rows) > 0 {
+			stats["resolved_"+name], stats["resolve_minutes_"+name] = rows[0].N, int64(rows[0].Ms/60000)
+		}
+	}
+	var oldest Ticket
+	err := s.tickets.FindOne(ctx, bson.M{"status": bson.M{"$in": bson.A{StatusPending, "open"}}},
+		options.FindOne().SetSort(bson.M{"created_at": 1})).Decode(&oldest)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return stats, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	stats["oldest_waiting_minutes"] = int64(now.Sub(oldest.CreatedAt).Minutes())
+	return stats, nil
 }
 
 func (s *MongoStore) AppendAudit(ctx context.Context, r *AuditRecord) error {
