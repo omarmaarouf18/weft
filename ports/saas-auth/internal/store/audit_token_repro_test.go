@@ -92,7 +92,10 @@ func TestAppendAudit_CryptoIDAndError(t *testing.T) {
 		t.Fatalf("AppendAudit returned error: %v", err)
 	}
 
-	logs := s.GetAuditLog(ctx, "owner-1")
+	logs, _, err := s.GetAuditLog(ctx, "owner-1", 100, "")
+	if err != nil {
+		t.Fatalf("GetAuditLog failed: %v", err)
+	}
 	if len(logs) != 1 {
 		t.Fatalf("expected 1 audit log entry, got %d", len(logs))
 	}

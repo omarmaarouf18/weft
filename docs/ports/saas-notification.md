@@ -31,7 +31,8 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
   request and response JSON, error bodies and status codes, except the changes below.
 - Same SSE protocol: `event: connected` with `{"client_id","role"}`, then
   `event: notification` with the client-safe JSON (`event_type`, `texts`, `params`), no routing
-  metadata.
+  metadata. Each notification carries an `id`; a client that reconnects with `Last-Event-ID` first gets
+  the unread notifications it missed, up to 100.
 - Same MongoDB collections and indexes (`notifications` with the 30-day TTL, `admin_notification_sends`
   with the partial unique idempotency key, `admin_audit`), so it runs on the existing database.
 - Same Redis channels (`notify:global`, `notify:tenant:<id>`, `account:events`) and the same envelope
@@ -40,7 +41,8 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
   300/min per IP, `notification:stream` 30/min per tenant, `notification:admin:send` 5/hour per
   reviewer) and the same 5 concurrent streams per tenant.
 - Same upstream calls to auth-service: `GET /auth/user?id=`, `GET /auth/reviewer/verify`,
-  `POST /auth/internal/audience-lookup`, `POST /auth/internal/device-token/unregister`.
+  `POST /auth/internal/audience-lookup`, `POST /auth/internal/device-token/unregister`. The reviewer
+  check carries the reviewer's address in `X-Console-Client-IP`.
 - Same push behaviour: device tokens with their locale, template text per language, the data
   payload allow-list (`variant`, `ticket_id`, `deep_link`), stale token cleanup, FCM key from
   `FCM_SERVICE_ACCOUNT_JSON`, `FCM_CREDENTIALS_JSON` or `FCM_SERVICE_ACCOUNT_JSON_B64`, relay mode
@@ -50,7 +52,7 @@ Redis plumbing, security-event shipping, probes, metrics and graceful shutdown.
 
 | Change | Why |
 |---|---|
-| Internal and admin routes check the caller's certificate, not `X-Internal-Token` | ADR 0010 removed `INTERNAL_SERVICE_TOKEN`. Each route allows only its saas-core callers (first DNS SAN): `POST /notifications/send` ← `auth-service`, `user-service`, `chat-service`; `broadcast/job-alert` and `internal/by-job` ← `user-service`; `internal/admin-audit` ← `auth-service`; `/admin/notifications/*` and `/notifications/admin/*` ← `reviewer-console` (plus the reviewer token). Any other certificate, `api-gateway` included, gets 403, and a request without one 401. |
+| Internal and admin routes check the caller's certificate, not `X-Internal-Token` | ADR 0010 removed `INTERNAL_SERVICE_TOKEN`. Each route allows only its saas-core callers (first DNS SAN): `POST /notifications/send` ← `auth-service`, `user-service`, `chat-service`; `broadcast/job-alert` and `internal/by-job` ← `user-service`; `internal/admin-audit` and `internal/account/erase` ← `auth-service`; `/admin/notifications/*` and `/notifications/admin/*` ← `reviewer-console` (plus the reviewer token). Any other certificate, `api-gateway` included, gets 403, and a request without one 401. |
 | MongoDB and Redis are required | The original started without them ("running without notification persistence", "single-instance local hub mode"). A production service that silently loses history or fan-out is worse than one that does not start, so the port refuses to start outside dev, like every kit service. The `storeUsable` reflection guard for a typed-nil store is gone with the optional store. |
 | Auth-service outage or a 5xx answers 503 | The original turned a non-200 from auth-service into 403 "invalid or inactive token" (stream) or 401 (history), so clients saw "log in again" during an outage. A 404, 401 or 403 from auth-service still means an unknown or inactive user. |
 | Admin routes answer 503 when auth-service cannot verify the reviewer | The original answered 401 for every failure, an outage included. An invalid reviewer token is still 401. |

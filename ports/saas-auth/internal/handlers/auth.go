@@ -25,6 +25,7 @@ import (
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
 	"github.com/omarmaarouf18/weft/kit/httpx"
+	"github.com/omarmaarouf18/weft/kit/kv"
 	"github.com/omarmaarouf18/weft/kit/passwordpolicy"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/svcclient"
@@ -33,6 +34,7 @@ import (
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/logsafe"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/models"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/otp"
+	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/restorekey"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -104,10 +106,28 @@ type Config struct {
 	Notification *svcclient.Client
 	Chat         *svcclient.Client
 	Gateway      *svcclient.Client
+	// Erase are the clients of the account close and erase calls. A nil one
+	// makes those calls fail: skipping a service would report data as deleted
+	// that is not.
+	Erase EraseClients
 	// LegacyInternalToken is sent as X-Internal-Token to peers that are still
 	// the original services, which require it next to the certificate. It is
 	// also what lets a gateway verify a reviewer at /auth/reviewer/verify.
 	LegacyInternalToken string
+
+	// RestoreKeys turns on the Android restore keys, and RestoreChallenges
+	// holds their single-use challenges (Service.KV). Without an RPID or a
+	// store the endpoints answer 503.
+	RestoreKeys       restorekey.Verifier
+	RestoreChallenges kv.Store
+}
+
+// EraseClients call the account endpoints of the other services. They are
+// apart from the other clients because an erase may take longer
+// (AccountEraseCallTimeout), and so that a failing one does not open the
+// circuit breaker of the everyday calls.
+type EraseClients struct {
+	User, Notification, Chat *svcclient.Client
 }
 
 // Auth holds runtime dependencies for the authentication handlers.
@@ -129,12 +149,17 @@ type Auth struct {
 	notificationSvc *svcclient.Client
 	chatSvc         *svcclient.Client
 	gatewaySvc      *svcclient.Client
+	erase           EraseClients
 
 	// deviceTokenStore is the narrow store capability used by the internal
 	// device-token endpoint. It stays nil when the Mongo store is not
 	// available, so the endpoint can answer "unavailable" instead of
 	// dereferencing a nil store.
 	deviceTokenStore DeviceTokenUnregisterStore
+	// restoreKeys checks Android restore keys; an empty RPID means off. Their
+	// single-use challenges live in restoreChallenges.
+	restoreKeys       restorekey.Verifier
+	restoreChallenges kv.Store
 }
 
 // NewAuth creates a new Auth handler group.
@@ -170,7 +195,11 @@ func NewAuth(c Config) *Auth {
 		notificationSvc:  c.Notification,
 		chatSvc:          c.Chat,
 		gatewaySvc:       c.Gateway,
+		erase:            c.Erase,
 		deviceTokenStore: deviceTokenStore,
+
+		restoreKeys:       c.RestoreKeys,
+		restoreChallenges: c.RestoreChallenges,
 	}
 }
 
@@ -231,8 +260,20 @@ func (a *Auth) validateToken(ctx context.Context, token string) (*jwt.Claims, er
 	return a.tokens.Verify(ctx, token)
 }
 
+// revokeAll ends every session of the user and deletes the restore keys, so
+// that none of the user's devices can get back in without a sign-in.
+//
+// The keys are deleted on both sides of the revocation: before it, so that no
+// LoginWithRestoreKey makes a token the revocation misses, and after it for a
+// key that RegisterRestoreKey stored in between with a session still valid.
 func (a *Auth) revokeAll(ctx context.Context, userID string) error {
-	return a.tokens.RevokeAllUserTokens(ctx, userID)
+	if err := a.store.DeleteRestoreKeys(ctx, userID); err != nil {
+		return err
+	}
+	if err := a.tokens.RevokeAllUserTokens(ctx, userID); err != nil {
+		return err
+	}
+	return a.store.DeleteRestoreKeys(ctx, userID)
 }
 
 func (a *Auth) revokeToken(ctx context.Context, token string) error {
@@ -271,6 +312,10 @@ func (a *Auth) RegisterRoutes(mux Router) {
 	mux.Handle("/auth/reset-password/verify-code", http.HandlerFunc(a.VerifyResetCode))
 	mux.Handle("/auth/reset-password", http.HandlerFunc(a.ResetPassword))
 	mux.Handle("/auth/refresh", http.HandlerFunc(a.Refresh))
+	mux.Handle("/auth/restore-key/register/options", http.HandlerFunc(a.RestoreKeyRegisterOptions))
+	mux.Handle("/auth/restore-key/register", http.HandlerFunc(a.RegisterRestoreKey))
+	mux.Handle("/auth/restore-key/login/options", http.HandlerFunc(a.RestoreKeyLoginOptions))
+	mux.Handle("/auth/restore-key/login", http.HandlerFunc(a.LoginWithRestoreKey))
 	mux.Handle("/auth/employee/toggle", http.HandlerFunc(a.ToggleEmployee))
 	mux.Handle("/auth/employee/action", http.HandlerFunc(a.SimulateEmployeeAction))
 	mux.Handle("/auth/audit-log", http.HandlerFunc(a.GetAuditLog))
@@ -281,6 +326,8 @@ func (a *Auth) RegisterRoutes(mux Router) {
 			a.GetUser(w, r)
 		case http.MethodPatch, http.MethodPut:
 			a.UpdateProfile(w, r)
+		case http.MethodDelete:
+			a.DeleteAccount(w, r)
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		}
@@ -677,6 +724,10 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	case models.RoleOwner, models.RoleUser:
 		if !user.Is2FAEnabled() {
 			// 2FA disabled by user preference: issue JWT token directly.
+			restored, ok := a.reopenClosedAccount(w, r, user)
+			if !ok {
+				return
+			}
 			token, err := a.generateToken(user.ID, string(user.Role), user.TenantID, user.Email, []string{"pwd"})
 			if err != nil {
 				httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to generate token", err)
@@ -693,6 +744,9 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 			}
 			if user.Role == models.RoleOwner {
 				response["kyc_status"] = user.KYCStatus
+			}
+			if restored {
+				response["account_restored"] = true
 			}
 			writeJSON(w, http.StatusOK, response)
 			return
@@ -737,12 +791,16 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 
 	case models.RoleEmployee:
 		// Employees bypass 2FA.
+		restored, ok := a.reopenClosedAccount(w, r, user)
+		if !ok {
+			return
+		}
 		token, err := a.generateToken(user.ID, string(user.Role), user.TenantID, user.Email, []string{"pwd"})
 		if err != nil {
 			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to generate token", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		response := map[string]any{
 			"status":             "success",
 			"message":            "authenticated",
 			"user_id":            user.ID,
@@ -750,7 +808,11 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 			"username":           user.Username,
 			"token":              token,
 			"two_factor_enabled": user.Is2FAEnabled(),
-		})
+		}
+		if restored {
+			response["account_restored"] = true
+		}
+		writeJSON(w, http.StatusOK, response)
 	}
 }
 
@@ -826,6 +888,10 @@ func (a *Auth) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 
 		logsafe.Printf("[AUTH] 2FA Login OTP verified: email=%s role=%s", user.Email, user.Role)
 
+		restored, ok := a.reopenClosedAccount(w, r, user)
+		if !ok {
+			return
+		}
 		token, err := a.generateToken(user.ID, string(user.Role), user.TenantID, user.Email, []string{"pwd", "otp"})
 		if err != nil {
 			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to generate token", err)
@@ -844,6 +910,9 @@ func (a *Auth) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if user.Role == models.RoleOwner {
 			response["kyc_status"] = user.KYCStatus
+		}
+		if restored {
+			response["account_restored"] = true
 		}
 
 		writeJSON(w, http.StatusOK, response)
@@ -1481,7 +1550,7 @@ func (a *Auth) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		var parsed []models.SavedAddress
 		if err := json.Unmarshal(bytesArr, &parsed); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid saved_addresses structure: " + err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusBadRequest, httpx.ErrCodeInvalidJSON, "invalid saved_addresses structure", err)
 			return
 		}
 
@@ -1625,10 +1694,33 @@ func (a *Auth) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// GET /auth/audit-log?tenant_id=<tenant_id>
+// GET /auth/audit-log?tenant_id=<tenant_id>&limit=<n>&cursor=<next_cursor>
 // ---------------------------------------------------------------------------
 
-// GetAuditLog returns the action server audit log, optionally filtered by tenant.
+const (
+	auditLogDefaultLimit = 50
+	auditLogMaxLimit     = 200
+	// auditLogUnpagedLimit caps a request with neither limit nor cursor.
+	// Installed apps send neither and cannot ask for a second page, so they
+	// get a much larger one.
+	auditLogUnpagedLimit = 1000
+)
+
+// auditLogLimit reads the page size of a GET /auth/audit-log request.
+func auditLogLimit(q url.Values) int {
+	raw := q.Get("limit")
+	if raw == "" && q.Get("cursor") == "" {
+		return auditLogUnpagedLimit
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return auditLogDefaultLimit
+	}
+	return min(n, auditLogMaxLimit)
+}
+
+// GetAuditLog returns one page of a tenant's action server audit log, newest
+// first. has_more tells whether older entries exist; next_cursor fetches them.
 func (a *Auth) GetAuditLog(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
@@ -1679,7 +1771,17 @@ func (a *Auth) GetAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	entries := a.store.GetAuditLog(ctx, tenantID)
+	q := r.URL.Query()
+	entries, nextCursor, err := a.store.GetAuditLog(ctx, tenantID, auditLogLimit(q), q.Get("cursor"))
+	if errors.Is(err, store.ErrInvalidAuditCursor) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid cursor"})
+		return
+	}
+	if err != nil {
+		logsafe.Printf("[AUTH] Failed to load audit log: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load audit log"})
+		return
+	}
 
 	// A1: project to the client-safe DTO — the owner UI must never
 	// receive employee device IPs (no client_ip key in the response).
@@ -1689,8 +1791,10 @@ func (a *Auth) GetAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"count":   len(resp),
-		"entries": resp,
+		"count":       len(resp),
+		"entries":     resp,
+		"has_more":    nextCursor != "",
+		"next_cursor": nextCursor,
 	})
 }
 
@@ -1747,6 +1851,11 @@ func (a *Auth) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	if !user.IsActive {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "user account is frozen/inactive"})
+		return
+	}
+	if user.DeleteAfter != nil {
+		// Only a new sign-in reopens an account that is waiting for deletion.
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "please sign in again"})
 		return
 	}
 
@@ -2571,21 +2680,9 @@ func (a *Auth) GetAccounts(w http.ResponseWriter, r *http.Request) {
 	role := r.URL.Query().Get("role")
 	status := r.URL.Query().Get("status")
 
-	page := 1
-	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.Atoi(pStr); err == nil && p > 0 {
-			page = p
-		}
-	}
-	limit := 20
-	if lStr := r.URL.Query().Get("limit"); lStr != "" {
-		if l, err := strconv.Atoi(lStr); err == nil && l > 0 {
-			limit = l
-			if limit > 100 {
-				limit = 100
-			}
-		}
-	}
+	// A limit above 100 means 100 here, not the default: the console relies on it.
+	p := httpx.PageFrom(r, 20, 0)
+	page, limit := p.Page, min(p.Limit, 100)
 
 	ctx := r.Context()
 	users, total, err := a.store.ListAccounts(ctx, search, role, status, page, limit)
@@ -2933,8 +3030,11 @@ const ConsoleClientIPHeader = "X-Console-Client-IP"
 // on a request from a service of the internal network, identified by its
 // verified certificate (the console, or the gateway's reviewer version
 // handler), and whose value parses as an IP. Everything else keys on RemoteAddr.
-func (a *Auth) getReviewerClientIP(r *http.Request) string {
-	if a.peerIs(r, a.reviewerProxies()...) {
+//
+// certCallers, the services an endpoint names besides those, are trusted the
+// same way.
+func (a *Auth) getReviewerClientIP(r *http.Request, certCallers ...string) string {
+	if a.peerIs(r, append(a.reviewerProxies(), certCallers...)...) {
 		if ip := cleanIP(strings.TrimSpace(r.Header.Get(ConsoleClientIPHeader))); ip != "" && net.ParseIP(ip) != nil {
 			return ip
 		}
@@ -3035,6 +3135,11 @@ func (a *Auth) authenticateReviewer(r *http.Request) (*models.Reviewer, error) {
 // as the internal network context. Only GET /auth/reviewer/verify passes a
 // name (the weft chat service, which holds no internal token), so the
 // reviewer write endpoints still require the token.
+//
+// The chat service relays tokens from public routes, where anyone can send
+// made-up ones. Its failures are therefore counted per end client, apart from
+// the console's keys, and never toward the global ceiling. The user and
+// notification services take a reviewer only from the console's certificate.
 func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) (*models.Reviewer, error) {
 	// FLAGGED: Operationally, KYB/KYE reviews could be performed by internal staff via an internal network
 	// or remote staff over HTTPS. As it is unclear whether remote access is required without the internal token,
@@ -3053,7 +3158,23 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	}
 
 	// 3. Extract forwarded client IP (trusted because the caller is a verified service)
-	clientIP := a.getReviewerClientIP(r)
+	clientIP := a.getReviewerClientIP(r, certCallers...)
+	relayed := a.peerIs(r, CallerChat)
+	if relayed {
+		clientIP = "chat:" + clientIP
+	}
+	// recordFailure counts a refused attempt against keys and returns the
+	// denial it caused, nil when none.
+	recordFailure := func(keys ...string) error {
+		var ds []ratelimit.Decision
+		for _, key := range keys {
+			ds = append(ds, a.limiter.RecordReviewerFailure(key))
+		}
+		if !relayed {
+			ds = append(ds, a.limiter.RecordReviewerGlobalFailure())
+		}
+		return reviewerDenial(ds...)
+	}
 
 	// Check if client IP is currently locked out
 	if err := reviewerDenial(a.limiter.CheckReviewer(clientIP)); err != nil {
@@ -3063,7 +3184,7 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	// 4. Verify X-Reviewer-Token header
 	reviewerToken := r.Header.Get("X-Reviewer-Token")
 	if reviewerToken == "" {
-		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerGlobalFailure()); err != nil {
+		if err := recordFailure(clientIP); err != nil {
 			return nil, err
 		}
 		return nil, errors.New("missing reviewer token")
@@ -3078,8 +3199,7 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	ctx := r.Context()
 	rev, err := a.store.GetReviewerByToken(ctx, reviewerToken)
 	if err != nil {
-		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerFailure(tokenPrefixKey),
-			a.limiter.RecordReviewerGlobalFailure()); err != nil {
+		if err := recordFailure(clientIP, tokenPrefixKey); err != nil {
 			return nil, err
 		}
 		return nil, errors.New("invalid reviewer token")
@@ -3090,8 +3210,7 @@ func (a *Auth) authenticateReviewerFrom(r *http.Request, certCallers ...string) 
 	// at-rest hashing migration, so the presented RAW token must be hashed
 	// before comparison; legacy plaintext rows compare directly.
 	if !store.MatchesStoredReviewerCredential(rev.Token, reviewerToken) {
-		if err := reviewerDenial(a.limiter.RecordReviewerFailure(clientIP), a.limiter.RecordReviewerFailure(tokenPrefixKey),
-			a.limiter.RecordReviewerGlobalFailure()); err != nil {
+		if err := recordFailure(clientIP, tokenPrefixKey); err != nil {
 			return nil, err
 		}
 		return nil, errors.New("invalid reviewer token")
@@ -3151,7 +3270,12 @@ func (a *Auth) VerifyReviewerFromGateway(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"id": reviewer.ID, "name": reviewer.Name})
 }
 
+// Logout ends the session of the token.
+//
 // POST /auth/logout
+// Accepts, optionally: { "restore_credential_id": "..." }, the restore key of
+// this device, which is deleted too. When that fails nothing is revoked, so
+// the app can call again.
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
@@ -3164,6 +3288,27 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxRestoreKeyBodyBytes)
+	var req struct {
+		RestoreCredentialID string `json:"restore_credential_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteSafeError(w, r, http.StatusBadRequest, httpx.ErrCodeInvalidJSON, "invalid request body", err)
+		return
+	}
+	if req.RestoreCredentialID != "" {
+		// An expired token may still log out, as in RevokeToken.
+		claims, err := a.validateToken(r.Context(), tokenStr)
+		if err != nil && !errors.Is(err, jwt.ErrExpiredToken) {
+			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeUnauthorized, "logout failed", err)
+			return
+		}
+		if err := a.store.DeleteRestoreKey(r.Context(), claims.UserID, req.RestoreCredentialID); err != nil {
+			writeRestoreUnavailable(w, r, err)
+			return
+		}
+	}
 
 	err := a.revokeToken(r.Context(), tokenStr)
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 
 	"github.com/omarmaarouf18/weft/kit/httpx"
@@ -30,19 +30,7 @@ func (u *UserService) AdminListSubscriptions(w http.ResponseWriter, r *http.Requ
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
 
-	page := int64(1)
-	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
-			page = p
-		}
-	}
-
-	limit := int64(20)
-	if lStr := r.URL.Query().Get("limit"); lStr != "" {
-		if l, err := strconv.ParseInt(lStr, 10, 64); err == nil && l > 0 && l <= 100 {
-			limit = l
-		}
-	}
+	page, limit := adminPage(r)
 
 	subs, total, err := u.store.ListSubscriptions(ctx, status, search, page, limit)
 	if err != nil {
@@ -75,19 +63,7 @@ func (u *UserService) AdminSubscriptionQueue(w http.ResponseWriter, r *http.Requ
 	}
 
 	ctx := r.Context()
-	page := int64(1)
-	if pStr := r.URL.Query().Get("page"); pStr != "" {
-		if p, err := strconv.ParseInt(pStr, 10, 64); err == nil && p > 0 && p <= maxAdminPage {
-			page = p
-		}
-	}
-
-	limit := int64(20)
-	if lStr := r.URL.Query().Get("limit"); lStr != "" {
-		if l, err := strconv.ParseInt(lStr, 10, 64); err == nil && l > 0 && l <= 100 {
-			limit = l
-		}
-	}
+	page, limit := adminPage(r)
 
 	subs, total, err := u.store.ListSubscriptionQueue(ctx, page, limit)
 	if err != nil {
@@ -114,7 +90,7 @@ func (u *UserService) AdminSubscriptionQueue(w http.ResponseWriter, r *http.Requ
 		}
 
 		if u.authServiceURL != "" && sub.TenantID != "" {
-			authURL := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, sub.TenantID)
+			authURL := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {sub.TenantID}}.Encode())
 			// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
 			authReq, err := http.NewRequestWithContext(ctx, http.MethodGet, authURL, nil)
 			if err == nil {
@@ -204,7 +180,7 @@ func (u *UserService) AdminActivateSubscription(w http.ResponseWriter, r *http.R
 	}
 
 	if targetTenantID != "" {
-		authURL := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, targetTenantID)
+		authURL := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {targetTenantID}}.Encode())
 		// #nosec G704 //nolint:gosec -- authServiceURL is trusted internal config
 		authReq, err := http.NewRequestWithContext(ctx, "GET", authURL, nil)
 		if err == nil {
@@ -233,11 +209,11 @@ func (u *UserService) AdminActivateSubscription(w http.ResponseWriter, r *http.R
 	sub, err := u.store.AdminActivateSubscription(ctx, tenantID, subID, req.DurationDays, reviewer.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "already active") || strings.Contains(err.Error(), "concurrently modified") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "subscription not found, already active, or concurrently modified", err)
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusNotFound, errCodeNotFound, "subscription not found", err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", err)
@@ -290,7 +266,7 @@ func (u *UserService) AdminRevokeSubscription(w http.ResponseWriter, r *http.Req
 	sub, err := u.store.AdminRevokeSubscription(ctx, tenantID, subID, reason, reviewer.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "not active") || strings.Contains(err.Error(), "concurrently modified") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			httpx.WriteSafeError(w, r, http.StatusConflict, httpx.ErrCodeConflict, "subscription not found, not active, or concurrently modified", err)
 			return
 		}
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", err)

@@ -4,13 +4,16 @@
 // suspension, device tokens and the merged admin audit view.
 //
 // The HTTP contract, the MongoDB collections (users, audit_log, reviewers,
-// pending_signups, pending_email_changes, admin_audit), the token claims, the
+// pending_signups, pending_email_changes, admin_audit,
+// restore_keys), the token claims, the
 // Redis revocation keys and the encrypted document format are those of the
 // original service, so it can replace it in place. Differences are listed in
 // docs/ports/saas-auth.md.
 //
 //	POST /auth/signup, /auth/login, /auth/verify-otp, /auth/resend-otp, /auth/refresh, /auth/logout, ...
 //	GET  /auth/user, PATCH|PUT /auth/user, GET /auth/user/public-profile
+//	DELETE /auth/user                                                closes the account; it is erased 30 days later
+//	POST /auth/restore-key/register[/options], /auth/restore-key/login[/options]   (503 unless RESTORE_KEY_RP_ID is set)
 //	POST /auth/forgot-password, /auth/reset-password/verify-code, /auth/reset-password
 //	POST /auth/email-change/request, /auth/email-change/confirm
 //	POST /auth/kyb/upload, /auth/kye/upload; GET /auth/documents/view
@@ -34,6 +37,8 @@
 //	USER_SERVICE_URL, NOTIFICATION_SERVICE_URL, CHAT_SERVICE_URL, GATEWAY_INTERNAL_URL   peers
 //	INTERNAL_CALLERS           certificate names allowed on /auth/internal (default user-service,notification-service,chat-service,reviewer-console)
 //	REVIEWER_CALLERS           certificate names allowed to relay reviewer requests (default reviewer-console)
+//	RESTORE_KEY_RP_ID          domain of the Android restore keys (optional; empty turns them off). Never change it: existing keys stop working
+//	RESTORE_KEY_ORIGINS        app signing certificates, android:apk-key-hash:<unpadded base64url SHA-256>,... (required with RESTORE_KEY_RP_ID)
 //	LEGACY_INTERNAL_TOKEN      optional: sent as X-Internal-Token to peers that are still the original services
 package main
 
@@ -41,6 +46,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -59,6 +65,7 @@ import (
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/handlers"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/otp"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/otpcrypto"
+	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/restorekey"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/store"
 )
 
@@ -99,6 +106,7 @@ type settings struct {
 	internalCallers, reviewCallers []string
 	legacy                         string
 	accessTTL                      time.Duration
+	restoreKeys                    restorekey.Verifier
 	local                          bool // APP_ENV=local
 	keys                           jwt.Keys
 	signing                        *jwt.SigningKeys
@@ -144,10 +152,31 @@ func loadSettings(env *config.Env, cfg service.Config, log *slog.Logger) setting
 		env.Check(err)
 	}
 	var err error
+	st.restoreKeys, err = restoreKeySettings(env.String("RESTORE_KEY_RP_ID", ""), env.List("RESTORE_KEY_ORIGINS"))
+	env.Check(err)
 	st.cipher, err = otpcrypto.NewCipher(st.otpKey, cfg.AppEnv)
 	env.Check(err)
 	st.keys, st.signing = jwt.SigningKeysFromEnv(env, jwt.EnvOptions{Logger: log})
 	return st
+}
+
+// restoreKeySettings checks RESTORE_KEY_RP_ID (a domain we own, which can never
+// change: existing keys are tied to it) and RESTORE_KEY_ORIGINS (the signing
+// certificates of our apps). Both empty leaves the restore keys off.
+func restoreKeySettings(rpID string, origins []string) (restorekey.Verifier, error) {
+	rpID = strings.TrimSpace(rpID)
+	for _, o := range origins {
+		if err := restorekey.ParseOrigin(o); err != nil {
+			return restorekey.Verifier{}, fmt.Errorf("config: RESTORE_KEY_ORIGINS: %q: %w", o, err)
+		}
+	}
+	if (rpID == "") != (len(origins) == 0) {
+		return restorekey.Verifier{}, errors.New("config: RESTORE_KEY_RP_ID and RESTORE_KEY_ORIGINS must be set together")
+	}
+	if strings.ContainsAny(rpID, ":/ ") {
+		return restorekey.Verifier{}, errors.New("config: RESTORE_KEY_RP_ID must be a bare domain, without scheme or port")
+	}
+	return restorekey.Verifier{RPID: rpID, Origins: origins}, nil
 }
 
 // checkDocumentKey is the rule for DOCUMENT_ENCRYPTION_KEY outside dev: 64 hex
@@ -204,14 +233,35 @@ func setup(s *service.Service, db *gomongo.Database) error {
 		peers[name] = c
 	}
 
+	var erase handlers.EraseClients
+	for name, c := range map[string]**svcclient.Client{"user-service": &erase.User, "notification-service": &erase.Notification, "chat-service": &erase.Chat} {
+		*c, err = svcclient.New(svcclient.Options{Name: name, BaseURL: st.peerURLs[name], TLS: s.ClientTLS, AttemptTimeout: handlers.AccountEraseCallTimeout})
+		if err != nil {
+			return err
+		}
+	}
+
 	a := handlers.NewAuth(handlers.Config{
 		Store: users, Dispatcher: otp.NewResendDispatcher(st.resendKey, st.resendFrom, s.Log), Storage: docs,
 		Tokens: tokens, Limits: s.Limits, Log: s.Log, Audit: s.Audit, Local: st.local,
 		GatewayIdentity: s.Config.GatewayIdentity, InternalCallers: st.internalCallers, ReviewerCallers: st.reviewCallers,
 		User: peers["user-service"], Notification: peers["notification-service"], Chat: peers["chat-service"], Gateway: peers["api-gateway"],
+		Erase:       erase,
+		RestoreKeys: st.restoreKeys, RestoreChallenges: s.KV,
 		LegacyInternalToken: st.legacy,
 	})
 	a.RegisterRoutes(s)
+	purge := a.StartAccountPurge(s.Context(), time.Hour)
+	// The purge uses the database: let the run that is being cancelled end
+	// before the database closes.
+	s.OnShutdown(func(ctx context.Context) error {
+		select {
+		case <-purge:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 
 	// Minimal status only: no environment details for unauthenticated callers.
 	s.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {

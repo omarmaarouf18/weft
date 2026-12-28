@@ -1,10 +1,13 @@
 package ws
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +67,45 @@ func TestJoinDuringCloseLeavesNoRoom(t *testing.T) {
 		wg.Go(func() { c.Join("room") })
 		wg.Go(c.Close)
 		wg.Wait()
+	}
+	waitEmpty(t, h)
+}
+
+// Shutdown waits for a Handler that is still running and for what is queued to
+// be sent, and gives up when its context ends.
+func TestShutdownWaitsForHandlers(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var finished atomic.Bool
+	h := NewHub(Options{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = h.Serve(w, r, Identity{UserID: r.URL.Query().Get("u")}, func(c *Conn, _ []byte) {
+			c.Send([]byte("queued"))
+			close(started)
+			<-release
+			finished.Store(true)
+		})
+	}))
+	defer srv.Close()
+	c := dial(t, srv, "alice", nil)
+	if err := c.WriteMessage(websocket.TextMessage, []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := h.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown with a running handler = %v, want the deadline", err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+	if err := h.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !finished.Load() {
+		t.Error("Shutdown returned before the handler")
+	}
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "queued" {
+		t.Errorf("queued message: %q, %v", msg, err)
 	}
 	waitEmpty(t, h)
 }

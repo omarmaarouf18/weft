@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"github.com/omarmaarouf18/weft/ports/saas-auth/internal/logsafe"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type MongoDB struct {
 	reviewers           *mongo.Collection
 	pendingSignups      *mongo.Collection
 	pendingEmailChanges *mongo.Collection
+	restoreKeys         *mongo.Collection
 	cipher              *otpcrypto.Cipher // AES-256-GCM for OTP encryption at rest
 }
 
@@ -47,6 +49,7 @@ func NewMongoDB(ctx context.Context, db *mongo.Database, otpCipher *otpcrypto.Ci
 		reviewers:           db.Collection("reviewers"),
 		pendingSignups:      db.Collection("pending_signups"),
 		pendingEmailChanges: db.Collection("pending_email_changes"),
+		restoreKeys:         db.Collection("restore_keys"),
 		cipher:              otpCipher,
 	}
 
@@ -54,6 +57,9 @@ func NewMongoDB(ctx context.Context, db *mongo.Database, otpCipher *otpcrypto.Ci
 		return nil, fmt.Errorf("store: failed to create indexes: %w", err)
 	}
 	if err := s.ensureAdminAuditIndexes(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.ensureRestoreKeyIndexes(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -335,12 +341,29 @@ func (s *MongoDB) ensureIndexes(ctx context.Context) error {
 		return fmt.Errorf("users phone index: %w", err)
 	}
 
+	// Users: closed accounts waiting to be erased.
+	_, err = s.users.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "delete_after", Value: 1}},
+		Options: options.Index().SetSparse(true),
+	})
+	if err != nil {
+		return fmt.Errorf("users delete_after index: %w", err)
+	}
+
 	// Audit log: tenant_id index for filtered queries.
 	_, err = s.auditLog.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "tenant_id", Value: 1}},
 	})
 	if err != nil {
 		return fmt.Errorf("audit_log tenant_id index: %w", err)
+	}
+
+	// Audit log: one tenant's entries, newest first (GetAuditLog pages).
+	_, err = s.auditLog.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "timestamp", Value: -1}, {Key: "_id", Value: -1}},
+	})
+	if err != nil {
+		return fmt.Errorf("audit_log tenant_id+timestamp index: %w", err)
 	}
 
 	// Audit log: timestamp index for chronological ordering.
@@ -398,6 +421,61 @@ func (s *MongoDB) DeleteUser(ctx context.Context, id string) error {
 	_, err := s.users.DeleteOne(ctx, bson.M{"_id": id})
 	if err != nil {
 		return fmt.Errorf("store: delete user: %w", err)
+	}
+	return nil
+}
+
+// ScheduleDeletion closes the account until deleteAfter and forgets its
+// devices, so that nothing is pushed to them meanwhile.
+func (s *MongoDB) ScheduleDeletion(ctx context.Context, id string, deleteAfter time.Time) error {
+	res, err := s.users.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{
+		"delete_after":  deleteAfter,
+		"device_tokens": []models.DeviceToken{},
+	}})
+	if err != nil {
+		return fmt.Errorf("store: schedule deletion: %w", err)
+	}
+	if res.MatchedCount == 0 {
+		return errors.New("store: schedule deletion: user not found")
+	}
+	return nil
+}
+
+// CancelDeletion reopens an account whose waiting time is not over at now. It
+// reports false when it is over: AccountsDueForDeletion may already have
+// returned the account, and an erase must not run on a reopened one.
+func (s *MongoDB) CancelDeletion(ctx context.Context, id string, now time.Time) (bool, error) {
+	res, err := s.users.UpdateOne(ctx,
+		bson.M{"_id": id, "delete_after": bson.M{"$gt": now}},
+		bson.M{"$unset": bson.M{"delete_after": ""}})
+	if err != nil {
+		return false, fmt.Errorf("store: cancel deletion: %w", err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// AccountsDueForDeletion returns the closed accounts whose waiting time is
+// over at now, longest due first.
+func (s *MongoDB) AccountsDueForDeletion(ctx context.Context, now time.Time) ([]*models.User, error) {
+	cur, err := s.users.Find(ctx, bson.M{"delete_after": bson.M{"$lte": now}}, options.Find().SetSort(bson.D{{Key: "delete_after", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("store: accounts due for deletion: %w", err)
+	}
+	var due []*models.User
+	if err := cur.All(ctx, &due); err != nil {
+		return nil, fmt.Errorf("store: accounts due for deletion: %w", err)
+	}
+	return due, nil
+}
+
+// DeleteAccounts removes the user records and what hangs off them. The user
+// records go last: while they exist, a failed account deletion can be retried.
+func (s *MongoDB) DeleteAccounts(ctx context.Context, ids []string) error {
+	if _, err := s.pendingEmailChanges.DeleteMany(ctx, bson.M{"user_id": bson.M{"$in": ids}}); err != nil {
+		return fmt.Errorf("store: delete pending email changes: %w", err)
+	}
+	if _, err := s.users.DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+		return fmt.Errorf("store: delete accounts: %w", err)
 	}
 	return nil
 }
@@ -870,28 +948,72 @@ func (s *MongoDB) AppendAudit(ctx context.Context, entry models.AuditEntry) erro
 	return nil
 }
 
-// GetAuditLog returns audit entries, optionally filtered by tenant (owner) ID.
-// If tenantID is empty, all entries are returned.
-func (s *MongoDB) GetAuditLog(ctx context.Context, tenantID string) []models.AuditEntry {
+// ErrInvalidAuditCursor is returned by GetAuditLog for a cursor it did not issue.
+var ErrInvalidAuditCursor = errors.New("store: invalid audit log cursor")
+
+// encodeAuditCursor builds the opaque cursor that resumes after entry e.
+// MongoDB stores timestamps in milliseconds, so nothing is lost here.
+func encodeAuditCursor(e models.AuditEntry) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(e.Timestamp.UnixMilli(), 10) + "|" + e.ID))
+}
+
+func decodeAuditCursor(cursor string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", ErrInvalidAuditCursor
+	}
+	millis, id, ok := strings.Cut(string(raw), "|")
+	if !ok || id == "" {
+		return time.Time{}, "", ErrInvalidAuditCursor
+	}
+	ms, err := strconv.ParseInt(millis, 10, 64)
+	if err != nil {
+		return time.Time{}, "", ErrInvalidAuditCursor
+	}
+	return time.UnixMilli(ms).UTC(), id, nil
+}
+
+// GetAuditLog returns up to limit audit entries, newest first, optionally
+// filtered by tenant (owner) ID; an empty tenantID matches every tenant.
+// cursor is empty for the first page, otherwise the nextCursor of the previous
+// one. nextCursor is empty on the last page.
+func (s *MongoDB) GetAuditLog(ctx context.Context, tenantID string, limit int, cursor string) (entries []models.AuditEntry, nextCursor string, err error) {
+	if limit <= 0 {
+		return nil, "", fmt.Errorf("store: audit log limit must be positive, got %d", limit)
+	}
 	filter := bson.M{}
 	if tenantID != "" {
 		filter["tenant_id"] = tenantID
 	}
+	if cursor != "" {
+		ts, id, err := decodeAuditCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		// The top-level $lte bounds the index scan; the $or breaks ties.
+		filter["timestamp"] = bson.M{"$lte": ts}
+		filter["$or"] = []bson.M{
+			{"timestamp": bson.M{"$lt": ts}},
+			{"_id": bson.M{"$lt": id}},
+		}
+	}
 
-	opts := options.Find().SetSort(bson.D{{Key: "timestamp", Value: -1}})
-	cursor, err := s.auditLog.Find(ctx, filter, opts)
+	// One extra entry tells whether there is another page.
+	opts := options.Find().
+		SetSort(bson.D{{Key: "timestamp", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(int64(limit) + 1)
+	cur, err := s.auditLog.Find(ctx, filter, opts)
 	if err != nil {
-		logsafe.Printf("[AUTH-STORE] GetAuditLog error: %v", err)
-		return nil
+		return nil, "", fmt.Errorf("store: find audit entries: %w", err)
 	}
-	defer cursor.Close(ctx)
-
-	var entries []models.AuditEntry
-	if err := cursor.All(ctx, &entries); err != nil {
-		logsafe.Printf("[AUTH-STORE] GetAuditLog decode error: %v", err)
-		return nil
+	if err := cur.All(ctx, &entries); err != nil {
+		return nil, "", fmt.Errorf("store: decode audit entries: %w", err)
 	}
-	return entries
+	if len(entries) > limit {
+		entries = entries[:limit]
+		nextCursor = encodeAuditCursor(entries[limit-1])
+	}
+	return entries, nextCursor, nil
 }
 
 // AuditCount returns the total number of audit entries.

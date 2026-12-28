@@ -85,11 +85,21 @@ type AdminNotificationSend struct {
 type Store interface {
 	InsertNotification(ctx context.Context, notif *Notification) error
 	ListForUser(ctx context.Context, tenantID, userID string, roles []string, limit int, before *time.Time) ([]Notification, error)
+	// ListUnreadSince returns what a reconnecting stream replays: the
+	// notifications the user can see, not read or dismissed, with a timestamp
+	// at or after since, oldest first. When more than limit match, the newest
+	// limit are returned.
+	ListUnreadSince(ctx context.Context, tenantID, userID string, roles []string, since time.Time, limit int) ([]Notification, error)
 	ListByJobID(ctx context.Context, jobID string, limit int) ([]Notification, error)
 	MarkRead(ctx context.Context, tenantID, userID string, roles []string, notificationID string) error
 	MarkAllRead(ctx context.Context, tenantID, userID string, roles []string) error
 	Delete(ctx context.Context, tenantID, userID string, roles []string, notificationID string) error
 	DeleteAll(ctx context.Context, tenantID, userID string, roles []string) error
+	// EraseAccountData deletes the notifications addressed to the users, and
+	// takes them out of the ones they share with others. contacts are their
+	// email addresses and phone numbers: an announcement to one person may be
+	// recorded under the address only. It can be repeated.
+	EraseAccountData(ctx context.Context, userIDs, contacts []string) error
 	CreateAdminNotificationSend(ctx context.Context, send *AdminNotificationSend) error
 	GetAdminNotificationSendByID(ctx context.Context, id string) (*AdminNotificationSend, error)
 	GetAdminNotificationSendByIdempotencyKey(ctx context.Context, key string) (*AdminNotificationSend, error)
@@ -286,6 +296,34 @@ func (s *MongoDB) ListForUser(ctx context.Context, tenantID, userID string, role
 		finalResults = append(finalResults, notif)
 	}
 	return finalResults, nil
+}
+
+// ListUnreadSince implements Store. since is inclusive because stored
+// timestamps have millisecond precision: another notification may share the
+// millisecond of the one the caller has.
+func (s *MongoDB) ListUnreadSince(ctx context.Context, tenantID, userID string, roles []string, since time.Time, limit int) ([]Notification, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	filter := bson.M{"$and": []bson.M{
+		UserNotificationFilter(tenantID, userID, roles),
+		{"timestamp": bson.M{"$gte": since}},
+		{"read_by": bson.M{"$ne": userID}},
+		{"dismissed_by": bson.M{"$ne": userID}},
+	}}
+	cursor, err := s.notifications.Find(ctx, filter, options.Find().
+		SetSort(bson.D{{Key: "timestamp", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(int64(limit)))
+	if err != nil {
+		return nil, fmt.Errorf("list notifications since: %w", err)
+	}
+	defer cursor.Close(ctx)
+	items := []Notification{}
+	if err := cursor.All(ctx, &items); err != nil {
+		return nil, fmt.Errorf("decode notifications: %w", err)
+	}
+	slices.Reverse(items)
+	return items, nil
 }
 
 // UserNotificationFilter constructs the single canonical MongoDB filter for notifications

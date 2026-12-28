@@ -108,6 +108,15 @@ func TestSavedAddresses_StructuredDetails_OverCapRejected(t *testing.T) {
 		return rec
 	}
 
+	// 0. A wrong type is refused without the decoder's text (issue #10)
+	rec0 := sendUpdate(map[string]any{
+		"saved_addresses": []map[string]any{{"label": "Home", "address": "123 Street", "lat": "north"}},
+	})
+	if rec0.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a wrong type, got %d: %s", rec0.Code, rec0.Body.String())
+	}
+	assertAuthSanitized(t, rec0.Body.String(), []string{"json:", "cannot unmarshal", "Go struct", "SavedAddress"}, "invalid_json")
+
 	// 1. Building over 50 runes
 	rec1 := sendUpdate(map[string]any{
 		"saved_addresses": []map[string]any{

@@ -208,6 +208,10 @@ type User struct {
 	CreatedAt           time.Time     `json:"created_at"                bson:"created_at"`
 	DeviceTokens        []DeviceToken `json:"device_tokens,omitempty"  bson:"device_tokens,omitempty"`
 	TwoFactorEnabled    *bool         `json:"two_factor_enabled,omitempty" bson:"two_factor_enabled,omitempty"`
+	// DeleteAfter is set while the account is closed at the user's request:
+	// the account is erased after this time, and signing in before it brings
+	// the account back.
+	DeleteAfter *time.Time `json:"-" bson:"delete_after,omitempty"`
 }
 
 // Is2FAEnabled returns whether two-factor authentication is enabled for this user.
@@ -316,6 +320,11 @@ type ResetPasswordRequest struct {
 // EmailChangeRequest is the expected JSON body for POST /auth/email-change/request.
 type EmailChangeRequest struct {
 	NewEmail string `json:"new_email"`
+	Password string `json:"password"` // current password, required
+}
+
+// DeleteAccountRequest is the expected JSON body for DELETE /auth/user.
+type DeleteAccountRequest struct {
 	Password string `json:"password"` // current password, required
 }
 
@@ -439,4 +448,15 @@ type SuspendAccountRequest struct {
 type ReactivateAccountRequest struct {
 	UserID string `json:"user_id,omitempty"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// RestoreKey is the public half of an Android restore key: the device, or a
+// new device set up from its backup, signs in with the private half (saas-core issue
+// #63). It is not a passkey, because it works without verifying the user.
+type RestoreKey struct {
+	CredentialID string     `bson:"_id"` // base64url
+	UserID       string     `bson:"user_id"`
+	PublicKey    []byte     `bson:"public_key"` // uncompressed P-256 point
+	CreatedAt    time.Time  `bson:"created_at"`
+	LastUsedAt   *time.Time `bson:"last_used_at,omitempty"`
 }

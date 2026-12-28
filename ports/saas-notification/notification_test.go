@@ -40,6 +40,8 @@ type fakeAuth struct {
 	audience   []string
 	down       atomic.Bool
 	unregister []string
+	// reviewerIPs is the X-Console-Client-IP of each reviewer check.
+	reviewerIPs []string
 	// internalTokens is the X-Internal-Token of each call, "" when absent.
 	internalTokens []string
 }
@@ -66,6 +68,7 @@ func (f *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	case "/auth/reviewer/verify":
+		f.reviewerIPs = append(f.reviewerIPs, r.Header.Get("X-Console-Client-IP"))
 		if r.Header.Get("X-Reviewer-Token") != reviewerTok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -95,7 +98,7 @@ type env struct {
 	t      *testing.T
 	srv    *httptest.Server
 	auth   *fakeAuth
-	store  *store.Memory
+	store  store.Store
 	jwt    *jwt.Manager
 	svc    *service.Service
 	authTS *httptest.Server
@@ -108,6 +111,12 @@ func newEnvWith(t *testing.T, extra map[string]string) *env { return newEnvLimit
 
 // newEnvLimits is newEnvWith with another limiter store (nil keeps the default).
 func newEnvLimits(t *testing.T, extra map[string]string, limits ratelimit.Store) *env {
+	t.Helper()
+	return newEnvStore(t, extra, limits, store.NewMemory())
+}
+
+// newEnvStore is newEnvLimits with another store.
+func newEnvStore(t *testing.T, extra map[string]string, limits ratelimit.Store, st store.Store) *env {
 	t.Helper()
 	fa := &fakeAuth{users: map[string]authUser{}, devices: map[string][]map[string]string{}}
 	authTS := httptest.NewServer(fa)
@@ -129,7 +138,6 @@ func newEnvLimits(t *testing.T, extra map[string]string, limits ratelimit.Store)
 	if limits != nil {
 		s.Limits = limits
 	}
-	st := store.NewMemory()
 	if err := wire(s, st); err != nil {
 		t.Fatal(err)
 	}
@@ -184,11 +192,22 @@ func bearer(tok string) []string { return []string{"Authorization", "Bearer " + 
 type sse struct {
 	resp   *http.Response
 	events chan [2]string // event name, data
+	ids    chan string    // the id field of each event, "" when it has none
 }
 
-func (e *env) stream(tok string) *sse {
+func (e *env) stream(tok string) *sse { return e.streamFrom(e.srv.URL, tok, "") }
+
+// streamFrom opens a stream at base, resuming after lastEventID when set.
+func (e *env) streamFrom(base, tok, lastEventID string) *sse {
 	e.t.Helper()
-	resp, err := http.Get(e.srv.URL + "/notifications/stream?token=" + url.QueryEscape(tok))
+	req, err := http.NewRequest("GET", base+"/notifications/stream?token="+url.QueryEscape(tok), nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -196,18 +215,21 @@ func (e *env) stream(tok string) *sse {
 		b, _ := io.ReadAll(resp.Body)
 		e.t.Fatalf("stream: %d %s", resp.StatusCode, b)
 	}
-	s := &sse{resp: resp, events: make(chan [2]string, 64)}
+	s := &sse{resp: resp, events: make(chan [2]string, 256), ids: make(chan string, 256)}
 	e.t.Cleanup(func() { resp.Body.Close() })
 	go func() {
 		defer close(s.events)
 		sc := bufio.NewScanner(resp.Body)
-		var name string
+		var name, id string
 		for sc.Scan() {
 			line := sc.Text()
 			switch {
 			case strings.HasPrefix(line, "event: "):
-				name = strings.TrimPrefix(line, "event: ")
+				name, id = strings.TrimPrefix(line, "event: "), ""
+			case strings.HasPrefix(line, "id: "):
+				id = strings.TrimPrefix(line, "id: ")
 			case strings.HasPrefix(line, "data: "):
+				s.ids <- id
 				s.events <- [2]string{name, strings.TrimPrefix(line, "data: ")}
 			}
 		}
@@ -864,6 +886,7 @@ func TestCallerCertificates(t *testing.T) {
 		{"POST", "/notifications/broadcast/job-alert", []string{"user-service"}},
 		{"GET", "/notifications/internal/by-job", []string{"user-service"}},
 		{"GET", "/notifications/internal/admin-audit", []string{"auth-service"}},
+		{"POST", "/notifications/internal/account/erase", []string{"auth-service"}},
 		{"POST", "/admin/notifications/send", []string{"reviewer-console"}},
 		{"POST", "/notifications/admin/send", []string{"reviewer-console"}},
 		{"GET", "/admin/notifications/sends", []string{"reviewer-console"}},

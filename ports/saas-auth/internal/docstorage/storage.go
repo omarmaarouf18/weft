@@ -3,8 +3,6 @@ package docstorage
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -44,7 +42,7 @@ type LocalStorage struct {
 	baseURL         string
 	defaultViewPath string
 	jwtSecret       []byte
-	aead            cipher.AEAD
+	docCipher       *DocCipher
 }
 
 // DocClaims holds JWT claims for securing document and attachment viewing access.
@@ -68,7 +66,7 @@ func isLocalOrTestEnv(appEnv string) bool {
 	}
 }
 
-func createDocAEAD(hexKey, appEnv string) (cipher.AEAD, error) {
+func createDocCipher(hexKey, appEnv string) (*DocCipher, error) {
 	var keyBytes []byte
 	var err error
 
@@ -107,17 +105,7 @@ func createDocAEAD(hexKey, appEnv string) (cipher.AEAD, error) {
 		keyBytes = keyBytes[:32]
 	}
 
-	block, err := aes.NewCipher(keyBytes)
-	if err != nil {
-		return nil, fmt.Errorf("storage: new cipher: %w", err)
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("storage: new GCM: %w", err)
-	}
-
-	return gcm, nil
+	return newDocCipher(keyBytes)
 }
 
 // NewLocalStorage initializes a new LocalStorage defaulting view path to /auth/documents/view.
@@ -131,7 +119,7 @@ func NewLocalStorageWithPath(baseDir, baseURL, defaultViewPath, secret, encKey, 
 		return nil, fmt.Errorf("storage: failed to create base directory: %w", err)
 	}
 
-	aead, err := createDocAEAD(encKey, appEnv)
+	docCipher, err := createDocCipher(encKey, appEnv)
 	if err != nil {
 		return nil, fmt.Errorf("storage: failed to create encryption cipher: %w", err)
 	}
@@ -149,7 +137,7 @@ func NewLocalStorageWithPath(baseDir, baseURL, defaultViewPath, secret, encKey, 
 		baseURL:         strings.TrimSuffix(baseURL, "/"),
 		defaultViewPath: cleanViewPath,
 		jwtSecret:       []byte(secret),
-		aead:            aead,
+		docCipher:       docCipher,
 	}, nil
 }
 
@@ -185,12 +173,10 @@ func (l *LocalStorage) Upload(ctx context.Context, key string, reader io.Reader,
 		return fmt.Errorf("storage: failed to read file content: %w", err)
 	}
 
-	nonce := make([]byte, l.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return fmt.Errorf("storage: failed to generate nonce: %w", err)
+	ciphertext, err := l.docCipher.Seal(plaintext)
+	if err != nil {
+		return err
 	}
-
-	ciphertext := l.aead.Seal(nonce, nonce, plaintext, nil)
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0700); err != nil {
 		return fmt.Errorf("storage: failed to create subdirectories: %w", err)
@@ -292,13 +278,7 @@ func (l *LocalStorage) OpenFile(key string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("storage: failed to open file %s: %w", key, err)
 	}
 
-	nonceSize := l.aead.NonceSize()
-	if len(data) < nonceSize {
-		return nil, fmt.Errorf("storage: file %s is too short to contain valid ciphertext", key)
-	}
-
-	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
-	plaintext, err := l.aead.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := l.docCipher.Open(data)
 	if err != nil {
 		return nil, fmt.Errorf("storage: failed to decrypt file %s: %w", key, err)
 	}

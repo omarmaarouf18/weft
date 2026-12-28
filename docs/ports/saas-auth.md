@@ -29,17 +29,22 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
 
 - All routes of the original, with the same paths, methods, status codes, error bodies and
   validation: `/auth/signup`, `/auth/login`, `/auth/verify-otp`, `/auth/resend-otp`, `/auth/refresh`,
-  `/auth/logout`, `/auth/user` (GET, PATCH, PUT), `/auth/user/public-profile`, password reset and
+  `/auth/logout`, `/auth/user` (GET, PATCH, PUT, DELETE), `/auth/restore-key/*`, `/auth/user/public-profile`, password reset and
   e-mail change flows, `/auth/kyb/upload`, `/auth/kye/upload`, `/auth/documents/view`, the reviewer
   and KYB/KYE review routes, `/auth/accounts*`, the saved-address routes, `/auth/internal/*`,
   `/admin/audit` and `/auth/admin/audit`, `GET /health`, `GET /`.
 - Same MongoDB database layout (collections `users`, `audit_log`, `reviewers`, `pending_signups`,
-  `pending_email_changes`, `admin_audit`), same indexes, same OTP encryption at rest.
+  `pending_email_changes`, `admin_audit`, `restore_keys`), same indexes, same OTP encryption at rest.
 - Same token claims and Redis revocation keys (`jwt:denylist:`, `jwt:sid:`, `jwt:invalidated_before:`),
   so a token issued before a swap is still checked against the same revocations. Same signing key
   format (`JWT_SIGNING_KEYS`, `kid:base64(seed)`), so the same keys work.
 - Same encrypted document format on disk and the same signed view URLs (`internal/docstorage` is the
   original `shared/infra/storage`), so documents stored by the original are readable.
+- Same account deletion: `DELETE /auth/user` closes the account at once and ends its sessions; a sign-in
+  within 30 days reopens it; after that an hourly task erases it in user-, notification- and chat-service
+  first and in auth-service last, so a failed erase is repeated as a whole.
+- Same Android restore keys (sign-in on a new device without typing). They are off, and the endpoints
+  answer 503 `restore_keys_disabled`, until `RESTORE_KEY_RP_ID` and `RESTORE_KEY_ORIGINS` are both set.
 - Body limits: 1 MiB, 10 MiB for `/auth/kyb/upload` and `/auth/kye/upload`.
 - Same limiter behaviour: 4 attempts then 30 s growing to 5 min per IP and per e-mail; reviewer
   sign-in locks a client for five minutes on its third failure and restarts the count; a global
@@ -96,6 +101,10 @@ client is also smaller: it speaks to Resend over `net/http` instead of the vendo
   500. The overlay does this, and gives a fresh volume to the same user. A rollback needs no `chown`.
 - Documents: mount the same volume. `STORAGE_BASE_DIR` is where the encrypted files are, `STORAGE_BASE_URL`
   the prefix of the signed links (default `/api/v1`, as before).
+- `RESTORE_KEY_RP_ID` and `RESTORE_KEY_ORIGINS` have the original's names and values. The domain can
+  never change: the keys on users' devices are tied to it.
+- Account deletion needs the account-erase routes of the user, notification and chat ports (or of the
+  original services). While one is missing the account stays closed and the erase is tried every hour.
 - Image: release builds publish `ghcr.io/omarmaarouf18/weft-saas-auth`
   (`.github/workflows/images.yml`).
 - Memory in production: the port's runtime memory has not been measured (no Docker in the session that

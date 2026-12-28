@@ -42,11 +42,13 @@ type envelope struct {
 }
 
 // Hub keeps the open streams of this instance and fans notifications out to
-// the others through pub/sub. Delivery is at most once, as before: a
-// notification is also persisted, and clients read history on reconnect.
+// the others through pub/sub. Delivery is at most once: a notification is
+// also persisted, and a client that reconnects with Last-Event-ID gets what it
+// missed from there (Notify.Stream).
 type Hub struct {
 	mu      sync.RWMutex
 	clients map[*client]struct{}
+	closed  bool
 	id      string
 	ps      pubsub.PubSub
 	sub     pubsub.Subscription
@@ -74,13 +76,15 @@ func NewHub(ctx context.Context, ps pubsub.PubSub, push func(Notification), log 
 	return h, nil
 }
 
-// Close stops the subscription and ends every stream.
+// Close stops the subscription and ends every stream, the ones that arrive
+// afterwards included. Broadcast still reaches the other instances.
 func (h *Hub) Close() {
 	h.once.Do(func() {
 		if h.sub != nil {
 			_ = h.sub.Close()
 		}
 		h.mu.Lock()
+		h.closed = true
 		for c := range h.clients {
 			close(c.send)
 			delete(h.clients, c)
@@ -92,6 +96,11 @@ func (h *Hub) Close() {
 // Register adds a stream. The returned func removes it; call it once.
 func (h *Hub) Register(c *client) (unregister func()) {
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		close(c.send)
+		return func() {}
+	}
 	h.clients[c] = struct{}{}
 	h.mu.Unlock()
 	return func() {
@@ -180,12 +189,11 @@ func (h *Hub) onMessage(channel string, msg []byte) {
 }
 
 func (h *Hub) deliverLocal(n Notification) {
-	data, err := json.Marshal(n.ToClient())
+	event, err := formatEvent(n)
 	if err != nil {
 		h.log.Error("marshal notification", slog.String("error", err.Error()))
 		return
 	}
-	event := fmt.Appendf(nil, "event: notification\ndata: %s\n\n", data)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for c := range h.clients {

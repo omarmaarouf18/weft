@@ -211,6 +211,10 @@ func TestAdminAudit_MergesSourcesWithPaginationAndUnavailable(t *testing.T) {
 	if code, _ := call("limit=100&page=11"); code != http.StatusBadRequest {
 		t.Fatalf("deep page: expected 400, got %d", code)
 	}
+	// page*limit would overflow int64 here and slip under the window check.
+	if code, _ := call("limit=100&page=9223372036854775807"); code != http.StatusBadRequest {
+		t.Fatalf("overflowing page: expected 400, got %d", code)
+	}
 }
 
 // TestAdminAudit_SuspendWritesRecordShownInViewer checks that a reviewer

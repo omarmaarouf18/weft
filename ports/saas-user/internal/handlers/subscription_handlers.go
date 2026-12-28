@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 		resolvedTenantID, err := u.resolveTokenWithRole(r.Context(), tenantID, "owner")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -81,7 +82,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 		resolvedTenantID, err := u.resolveTokenWithRole(r.Context(), req.TenantID, "owner")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -92,7 +93,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 		resolvedRequesterID, err := u.resolveTokenWithRole(r.Context(), req.RequesterID, "owner")
 		if err != nil {
 			if strings.Contains(err.Error(), "role mismatch") {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				writeRoleMismatch(w, r, err)
 				return
 			}
 			httpx.WriteSafeError(w, r, http.StatusUnauthorized, httpx.ErrCodeInvalidToken, "invalid or expired token", err)
@@ -115,7 +116,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Verify requester_id resolves to a real user via auth-service (internal call)
-		authURL := fmt.Sprintf("%s/auth/user?id=%s", u.authServiceURL, req.RequesterID)
+		authURL := fmt.Sprintf("%s/auth/user?%s", u.authServiceURL, url.Values{"id": {req.RequesterID}}.Encode())
 		authReq, err := http.NewRequest("GET", authURL, nil)
 		if err != nil {
 			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "auth service request error", err)
@@ -136,7 +137,7 @@ func (u *UserService) Subscription(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("unexpected auth service status: %d", resp.StatusCode)})
+			httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal server error", fmt.Errorf("unexpected auth service status: %d", resp.StatusCode))
 			return
 		}
 

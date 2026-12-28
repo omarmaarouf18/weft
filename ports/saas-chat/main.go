@@ -225,7 +225,7 @@ func wire(s *service.Service, cfg settings, d deps) error {
 	identity := &Identity{jwt: jwtm, store: d.store, auth: authSvc, active: newActiveCache(5*time.Second, 10000)}
 	hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: cfg.origins, Subprotocols: []string{consoleSubprotocol},
 		ChannelPrefix: "chat:ws:", Logger: s.Log})
-	s.OnShutdown(func(context.Context) error { hub.Close(); return nil })
+	s.OnShutdown(hub.Shutdown)
 
 	// A nil s.Limits (driver missing outside dev) makes every limiter deny:
 	// fail closed.

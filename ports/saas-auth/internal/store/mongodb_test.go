@@ -259,7 +259,10 @@ func TestMongoDB_EmployeesAndAudit(t *testing.T) {
 		t.Fatalf("AppendAudit failed: %v", err)
 	}
 
-	logs := s.GetAuditLog(ctx, ownerID)
+	logs, _, err := s.GetAuditLog(ctx, ownerID, 100, "")
+	if err != nil {
+		t.Fatalf("GetAuditLog failed: %v", err)
+	}
 	if len(logs) != 1 || logs[0].Action != "check_in" {
 		t.Errorf("GetAuditLog returned unexpected logs: %v", logs)
 	}

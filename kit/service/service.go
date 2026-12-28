@@ -88,6 +88,7 @@ type Service struct {
 	adminLn    net.Listener
 	ctx        context.Context
 	cancel     context.CancelFunc
+	drainers   []func()
 	closers    []func(context.Context) error
 	wg         sync.WaitGroup
 	serveErr   chan error
@@ -380,6 +381,14 @@ func (s *Service) Publish(ctx context.Context, topic string, v any, opts ...bus.
 	return bus.PublishJSON(ctx, s.Bus, topic, v, opts...)
 }
 
+// OnDrain registers fn to run when the HTTP listener stops accepting, while
+// Shutdown waits for the responses still being written. A service with
+// responses that never end by themselves (Server-Sent Events) ends them here;
+// otherwise each of them holds the shutdown until its timeout. fn must not
+// block and may run at the same time as other drain functions. Register it
+// before Start; close what the requests in flight still use in OnShutdown.
+func (s *Service) OnDrain(fn func()) { s.drainers = append(s.drainers, fn) }
+
 // OnShutdown registers fn to run during shutdown, after listeners stop, in
 // reverse registration order.
 func (s *Service) OnShutdown(fn func(ctx context.Context) error) {
@@ -453,6 +462,9 @@ func (s *Service) Start() error {
 	ln = guard(ln, s.Config.WriteTimeout, s.Config.MaxConnections)
 	s.httpLn = ln
 	s.httpSrv = s.newHTTPServer(s.Handler(), s.ServerTLS)
+	for _, fn := range s.drainers {
+		s.httpSrv.RegisterOnShutdown(fn)
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

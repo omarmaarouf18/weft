@@ -99,9 +99,11 @@ func (a *Admin) lookupAudience(ctx context.Context, aud store.AdminAudience, pag
 	return &res, nil
 }
 
-// reviewer authenticates the reviewer token of r, answering 401 itself.
+// reviewer authenticates the reviewer token of r, answering 401 itself. It
+// passes on the browser address the console reports, which the route's
+// certificate guard vouches for, and never X-Forwarded-For or X-Real-IP.
 func (a *Admin) reviewer(w http.ResponseWriter, r *http.Request) (Reviewer, bool) {
-	rv, err := a.identity.reviewer(r.Context(), strings.TrimSpace(r.Header.Get("X-Reviewer-Token")))
+	rv, err := a.identity.reviewer(r.Context(), strings.TrimSpace(r.Header.Get("X-Reviewer-Token")), r.Header.Get(consoleClientIPHeader))
 	switch {
 	case err == nil:
 		return rv, true
@@ -320,13 +322,9 @@ func (a *Admin) List(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, limit := 1, 20
-	if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && p > 0 {
-		page = p
-	}
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
-		limit = min(l, 100)
-	}
+	// A limit above 100 means 100 here, not the default: the console relies on it.
+	p := httpx.PageFrom(r, 20, 0)
+	page, limit := p.Page, min(p.Limit, 100)
 	sends, total, err := a.store.ListAdminNotificationSends(r.Context(), page, limit)
 	if err != nil {
 		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "failed to list send jobs", err)

@@ -500,7 +500,7 @@ func TestMongoDB_AcceptJobOffer_PersistsRoadDistanceAndSingleWinner(t *testing.T
 	}
 
 	// First accept wins and persists distance_km, duration_min, distance_source.
-	if err := s.AcceptJobOffer(ctx, jobID, "emp-1", models.JobStatusActive, 12.4, 12.4, 25, models.DistanceSourceRoad, empLoc, nil, 0, 7, hist); err != nil {
+	if err := s.AcceptJobOffer(ctx, jobID, "emp-1", models.JobStatusActive, 12.4, 12.4, 25, models.DistanceSourceRoad, empLoc, 44.8, nil, 0, 7, hist); err != nil {
 		t.Fatalf("first AcceptJobOffer failed: %v", err)
 	}
 
@@ -522,7 +522,7 @@ func TestMongoDB_AcceptJobOffer_PersistsRoadDistanceAndSingleWinner(t *testing.T
 	}
 
 	// Second concurrent/duplicate accept loses with job_state_changed (ADR-0009 CAS unchanged).
-	err := s.AcceptJobOffer(ctx, jobID, "emp-1", models.JobStatusActive, 99.0, 99.0, 99, models.DistanceSourceEstimate, empLoc, nil, 0, 7, hist)
+	err := s.AcceptJobOffer(ctx, jobID, "emp-1", models.JobStatusActive, 99.0, 99.0, 99, models.DistanceSourceEstimate, empLoc, 99.0, nil, 0, 7, hist)
 	if err == nil {
 		t.Fatalf("expected second AcceptJobOffer to fail, got nil")
 	}

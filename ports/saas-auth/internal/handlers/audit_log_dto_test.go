@@ -150,7 +150,10 @@ func TestSimulateEmployeeAction_NoClientIPLeak(t *testing.T) {
 	}
 
 	// And the persisted entry carries no IP either (nothing reads it).
-	logs := s.GetAuditLog(ctx, owner.ID)
+	logs, _, err := s.GetAuditLog(ctx, owner.ID, 100, "")
+	if err != nil {
+		t.Fatalf("GetAuditLog failed: %v", err)
+	}
 	if len(logs) != 1 {
 		t.Fatalf("expected 1 stored entry, got %d", len(logs))
 	}
