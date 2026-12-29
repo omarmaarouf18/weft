@@ -979,7 +979,7 @@ func TestStartupConfigErrors(t *testing.T) {
 // The proxy variables are read once per process, so the test checks the
 // setting itself rather than a lookup.
 func TestTransportIgnoresProxyEnvironment(t *testing.T) {
-	if tr := internalTransport(&tls.Config{MinVersion: tls.VersionTLS12}); tr.Proxy != nil {
+	if tr := internalTransport(); tr.Proxy != nil {
 		t.Error("the gateway would send internal traffic through an HTTP(S)_PROXY found in its environment")
 	}
 }

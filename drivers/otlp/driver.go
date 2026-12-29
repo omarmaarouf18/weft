@@ -1,8 +1,12 @@
 // Package otlp exports a service's traces to an OpenTelemetry collector or
 // any backend that speaks OTLP/HTTP (JSON encoding). Tracing is opt-in: the
-// kit links no tracing library, and this driver is what adds spans for HTTP,
-// service clients and the bus (through obs.UseTracing), W3C trace-context
-// propagation, and the exporter that sends them somewhere.
+// kit links no tracing library, and this driver is what adds spans for HTTP
+// and service clients (through obs.UseTracing), W3C trace-context propagation,
+// also through bus messages, and the exporter that sends them somewhere.
+//
+// Spans are sent in the background. While the collector is down they are lost
+// and requests are not slowed; the service logs a warning at most once a
+// minute.
 //
 //	service.Main("orders", setup, service.With(redis.New(), otlp.New()))
 //
@@ -116,7 +120,8 @@ func (d *Driver) Configure(env *config.Env, cfg service.Config) {
 }
 
 // Open implements service.Driver: it installs the global TracerProvider
-// (OpenTelemetry's API is global) and flushes it at shutdown.
+// (OpenTelemetry's API is global) and flushes it at shutdown. OpenTelemetry's
+// global error handler becomes one that logs to the service's logger.
 func (d *Driver) Open(_ context.Context, s *service.Service) error {
 	if d.url == "" {
 		s.Log.Info("otlp: not configured (OTEL_EXPORTER_OTLP_ENDPOINT unset); traces are not exported")
@@ -135,6 +140,7 @@ func (d *Driver) Open(_ context.Context, s *service.Service) error {
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(d.ratio))),
 	)
+	otel.SetErrorHandler(&warner{log: s.Log, now: time.Now})
 	otel.SetTracerProvider(d.tp)
 	s.OnShutdown(d.tp.Shutdown)
 	s.Log.Info("otlp: exporting traces", slog.Float64("sample_ratio", d.ratio))
