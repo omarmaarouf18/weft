@@ -103,6 +103,7 @@ read as "not revoked" and signed-out users would be signed in again.
 - The store holds a generation marker, `jwt:store_generation`, with no lifetime. When it is missing,
   `jwt` assumes the store lost its data: it records the current second as a floor, and every token
   issued at or before that second is refused with 401 (`ErrTokenRevoked` wrapping `ErrStoreReset`).
+  The auth service applies the same floor to refresh tokens, also when their record survived.
   Users sign in again; tokens issued afterwards work and can be revoked as usual. The new marker is
   written after the second has ended, and the request that noticed waits for it (up to one second), so
   nothing is accepted in between. It is logged at WARN.
