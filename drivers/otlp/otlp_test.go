@@ -214,3 +214,42 @@ func TestSpansNeverCarryTheQuery(t *testing.T) {
 		t.Errorf("span names %q, want the route pattern last", names)
 	}
 }
+
+// TestCallFromABusHandlerHasASpan: the context of a bus handler holds only the
+// publisher's span context, read from the message headers. A call made there
+// must still get a client span, as a child of the publisher's span.
+func TestCallFromABusHandlerHasASpan(t *testing.T) {
+	weftotlp.New()
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer srv.Close()
+
+	ctx, publisher := otel.Tracer("app").Start(context.Background(), "publish")
+	headers := obs.InjectTrace(ctx, nil)
+	publisher.End()
+	handlerCtx := obs.ExtractTrace(context.Background(), headers)
+
+	req, err := http.NewRequestWithContext(handlerCtx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: obs.Transport(nil)}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	for _, sp := range rec.Ended() {
+		if sp.SpanKind() == trace.SpanKindClient {
+			if sp.Parent().SpanID() != publisher.SpanContext().SpanID() || sp.SpanContext().TraceID() != publisher.SpanContext().TraceID() {
+				t.Fatalf("the client span is not a child of the publisher's span: %v", sp.Parent())
+			}
+			return
+		}
+	}
+	t.Fatalf("no client span among %d spans", len(rec.Ended()))
+}

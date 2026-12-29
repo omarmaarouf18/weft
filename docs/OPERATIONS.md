@@ -128,9 +128,16 @@ letter without replaying it, delete it with `redis-cli XDEL bus:<topic>:dlq <id>
 
 ## Traces
 
-Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC, service calls and
-bus messages go to the collector, linked across services by the propagated trace context. Without the
-driver a service creates no spans and does not propagate trace context (request ids still flow), so add
+Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC and service calls go
+to the collector, linked across services by the propagated trace context. A bus message carries that
+context too, so what its handler calls belongs to the publisher's trace; the message itself has no span.
+
+Spans are sent in the background. A collector that is down or hangs does not slow or fail requests: up to
+2048 spans wait, the rest are dropped, and the service logs `otlp: exporting traces failed` at most once a
+minute. Shutdown tries to send what is left within `SHUTDOWN_TIMEOUT`. `drivers/otlp`
+`TestCollectorOutageDoesNotSlowRequests` checks this; `make otlp-test` checks that spans reach a real collector.
+
+Without the driver a service creates no spans and does not propagate trace context (request ids still flow), so add
 it to every service on a path you want to trace.
 
 ## Logs

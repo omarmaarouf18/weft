@@ -125,6 +125,26 @@ jobs:
       - name: MongoDB tests
         run: bash scripts/mongo-test.sh
 
+  # The trace exporter against a real OpenTelemetry collector (the version is
+  # pinned in the script): the spans of HTTP, gRPC and a bus handler must arrive
+  # as one trace. The gate runs the test for a collector that is down.
+  otlp:
+    name: OpenTelemetry collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Send traces to the collector and read them back
+        run: bash scripts/otlp-test.sh
+
   # The v1 promise for Go consumers: a pull request must not break the exported
   # API of kit or a driver (docs/COMPATIBILITY.md). apidiff compares the merge
   # result with the pull request's base commit; an intended break is listed,
