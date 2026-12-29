@@ -535,10 +535,17 @@ func (a *Auth) refresh(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// refreshRevoked reports whether the session or the user of rec was revoked.
-// An error means the store could not say.
+// refreshRevoked reports whether the session or the user of rec was revoked,
+// or the token was issued before the revocation store last lost its data: then
+// revocations of it may be lost too, although its record is still there (an
+// old snapshot was restored, or an operator deleted the generation marker to
+// sign everyone out). An error means the store could not say.
 func (a *Auth) refreshRevoked(ctx context.Context, rec refreshRecord) (bool, error) {
-	err := a.jwt.CheckRevocation(ctx, &jwt.Claims{SID: rec.SID})
+	c, err := sessionClaims(rec.SID, time.UnixMilli(rec.IssuedAt))
+	if err != nil {
+		return false, err
+	}
+	err = a.jwt.CheckRevocation(ctx, c)
 	if errors.Is(err, jwt.ErrSessionRevoked) || errors.Is(err, jwt.ErrTokenRevoked) {
 		return true, nil
 	}
@@ -582,18 +589,28 @@ func (a *Auth) usedSession(ctx context.Context, token string) (string, error) {
 	if !time.Now().Before(s.Expires) {
 		return "", nil
 	}
-	var c jwt.Claims
-	b, _ := json.Marshal(map[string]any{"sid": s.SID, "iat": s.IssuedAt.Unix()})
-	if err := json.Unmarshal(b, &c); err != nil {
+	c, err := sessionClaims(s.SID, s.IssuedAt)
+	if err != nil {
 		return "", err
 	}
-	switch err := a.jwt.CheckRevocation(ctx, &c); {
+	switch err := a.jwt.CheckRevocation(ctx, c); {
 	case errors.Is(err, jwt.ErrSessionRevoked), errors.Is(err, jwt.ErrTokenRevoked):
 		return "", nil
 	case err != nil:
 		return "", err
 	}
 	return s.SID, nil
+}
+
+// sessionClaims is what CheckRevocation needs to judge a refresh token: its
+// session and when it was issued.
+func sessionClaims(sid string, issuedAt time.Time) (*jwt.Claims, error) {
+	var c jwt.Claims
+	b, _ := json.Marshal(map[string]any{"sid": sid, "iat": issuedAt.Unix()})
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // revokedAfter reports whether "sign out everywhere" ran for userID at or
