@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/resilience"
 	"github.com/omarmaarouf18/weft/kit/service"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 )
 
 // apiPrefix is removed from every proxied path: /api/v1/auth/login reaches
@@ -88,13 +88,12 @@ const (
 )
 
 func newTransport(s *service.Service) http.RoundTripper {
-	return obs.Transport(internalTransport(s.ClientTLS))
+	return obs.Transport(tlsx.Transport(internalTransport(), s.ClientTLS))
 }
 
-// internalTransport calls the services over mutual TLS.
-func internalTransport(tlsCfg *tls.Config) *http.Transport {
+// internalTransport calls the services; newTransport adds mutual TLS.
+func internalTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSClientConfig = tlsCfg
 	// The services are on the internal network: never through an HTTP(S)_PROXY
 	// that happens to be set in the container's environment.
 	t.Proxy = nil

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/config"
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/kv"
 )
@@ -306,5 +308,49 @@ func TestRoleChangeReportsAFailedSignOut(t *testing.T) {
 	}
 	if code, _ := h.do("GET", "/auth/me", access, nil); code != 401 {
 		t.Fatalf("token with the old role: %d, want 401", code)
+	}
+}
+
+// TestRefreshEndsWithTheStoreGeneration: deleting the generation marker signs
+// everyone out (docs/OPERATIONS.md, "Checking the revocation store"), also a
+// client whose refresh record survived, and it is not reported as theft.
+// Signing in again works, and so does refreshing the new session.
+func TestRefreshEndsWithTheStoreGeneration(t *testing.T) {
+	ctx := context.Background()
+	h, st := newStoreHarness(t)
+	var audit lockedBuffer
+	h.a.svc.Audit = httpx.NewAuditor("auth", httpx.WithAuditOutput(&audit))
+	// The harness runs in dev mode, where the generation is not checked.
+	keys, _ := jwt.SigningKeysFromEnv(config.FromMap(map[string]string{"APP_ENV": "test"}), jwt.EnvOptions{})
+	m, err := jwt.New(jwt.Options{Keys: keys, Store: st, SessionTTL: h.a.cfg.RefreshTTL + refreshMargin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.a.jwt = m
+
+	access, refresh, _ := h.login("email", "alice@example.com")
+	if _, err := m.Verify(ctx, access); err != nil {
+		t.Fatalf("access token before: %v", err)
+	}
+	if err := st.Delete(ctx, "jwt:store_generation"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if code, _ := h.refresh(refresh); code != 401 {
+			t.Fatalf("refresh with a token from before the reset: %d, want 401", code)
+		}
+	}
+	if _, err := m.Verify(ctx, access); !errors.Is(err, jwt.ErrStoreReset) {
+		t.Fatalf("access token after the reset: %v, want ErrStoreReset", err)
+	}
+	for _, e := range audit.events(t) {
+		if e.EventType == "refresh_token_reuse" {
+			t.Fatalf("reported as reuse: %+v", e)
+		}
+	}
+
+	_, refresh, _ = h.login("email", "alice@example.com")
+	if code, _ := h.refresh(refresh); code != 200 {
+		t.Fatalf("refresh of a new session: %d, want 200", code)
 	}
 }

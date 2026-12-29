@@ -85,7 +85,7 @@ func NewServer(o ServerOptions) *Server {
 		grpc.ChainStreamInterceptor(ic.stream),
 	}
 	if o.TLS != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(o.TLS)))
+		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsx.Listening(o.TLS, "h2"))))
 	}
 	opts = append(opts, o.Extra...)
 	s := grpc.NewServer(opts...)
@@ -222,7 +222,7 @@ func Dial(target string, o ClientOptions) (*grpc.ClientConn, error) {
 	}
 	creds := insecure.NewCredentials()
 	if o.TLS != nil {
-		creds = credentials.NewTLS(o.TLS)
+		creds = newClientCreds(o.TLS)
 	}
 	retry := fmt.Sprintf(`{"methodConfig":[{"name":[{}],"retryPolicy":{"maxAttempts":%d,"initialBackoff":"0.1s","maxBackoff":"1s","backoffMultiplier":2,"retryableStatusCodes":["UNAVAILABLE"]}}]}`, o.MaxRetries+1)
 	opts := []grpc.DialOption{

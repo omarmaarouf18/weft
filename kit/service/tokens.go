@@ -7,6 +7,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/auth"
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
 	"github.com/omarmaarouf18/weft/kit/httpx"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 )
 
 // HTTPClient is a plain HTTP client with the service's outbound TLS (mutual
@@ -14,8 +15,7 @@ import (
 // svcclient's retries and breaker (fetching a key set, a health probe).
 func (s *Service) HTTPClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSClientConfig = s.ClientTLS
-	return &http.Client{Transport: t, Timeout: 10 * time.Second}
+	return &http.Client{Transport: tlsx.Transport(t, s.ClientTLS), Timeout: 10 * time.Second}
 }
 
 // TokenVerifier builds the verifier of end-user access tokens for a service

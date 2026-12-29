@@ -51,5 +51,8 @@ store exists to avoid. Option (c) was the behaviour before.
   markers while the generation marker survives: an eviction policy that removes keys under memory
   pressure, or a failover to a replica that lags behind. Operators must run the store with
   persistence and `maxmemory-policy noeviction` (see OPERATIONS.md). This is stated in SECURITY.md.
+- Refresh tokens are not JWTs, so `services/auth` has to pass their issue time to `CheckRevocation`. It
+  first did not, and a refresh token whose record survived the loss of the marker still worked; fixed in
+  WEFT-refresh-generation.
 - New key family `jwt:store_generation` (additive, [COMPATIBILITY 2.6](../COMPATIBILITY.md)); new
   exported `jwt.ErrStoreReset`. Tokens, claims and the other keys are unchanged.

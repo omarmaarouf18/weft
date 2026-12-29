@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/omarmaarouf18/weft/kit/svcclient"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 )
 
 // legacyToken makes the client send X-Internal-Token on every call. It is a
@@ -17,9 +18,8 @@ func legacyToken(token string) func(*svcclient.Options) {
 			return
 		}
 		base := http.DefaultTransport.(*http.Transport).Clone()
-		base.TLSClientConfig = o.TLS
 		base.MaxIdleConnsPerHost = 32
-		o.Transport = tokenTransport{base: base, token: token}
+		o.Transport = tokenTransport{base: tlsx.Transport(base, o.TLS), token: token}
 	}
 }
 
