@@ -216,7 +216,8 @@ Today:
 - Redis keys of the rate-limit store, `ratelimit:count:<key>` and `ratelimit:lockout:<key>`, and the
   values and lifetimes the key-value store holds for revocation markers and one-time codes.
 - The revocation store generation marker `jwt:store_generation` (a unix second, no lifetime): a
-  token issued at or before it is rejected, and a missing marker starts a new generation.
+  token issued at or before it, access or refresh, is rejected, and a missing marker starts a new
+  generation.
 - Pub/sub channel names and payloads that cross instances, for example the revocation messages
   `{"action":"SESSION_REVOKED","sid":...}` and `{"action":"ACCOUNT_SUSPENDED","user_id":...}`.
 - The MongoDB collections and document fields the ready services write (`users` of `auth`,
