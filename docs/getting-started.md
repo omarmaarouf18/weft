@@ -94,6 +94,13 @@ limiter := ratelimit.NewRateLimiter(s.Limits, 30, time.Minute, "billing:ip")
 
 // Push to connected users on any instance.
 hub := ws.NewHub(ws.Options{PubSub: s.PubSub, AllowedOrigins: origins})
+
+// Paginate a list endpoint (?page=1&limit=20, max 100). A missing, non-numeric or
+// out-of-range page or limit falls back to page 1 or the default limit instead of failing.
+// WritePage writes {"items":[...],"total":n,"page":p,"limit":l,"has_next":bool} (items is [] when empty).
+p := httpx.PageFrom(r, 20, 100)
+items, total, err := st.list(r.Context(), tenant, p.Offset(), p.Limit)
+httpx.WritePage(w, items, total, p)
 ```
 
 ## 5. Test it
