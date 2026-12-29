@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/service"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	gomongo "go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/omarmaarouf18/weft/drivers/mongo"
 	"github.com/omarmaarouf18/weft/drivers/redis"
@@ -74,6 +76,7 @@ func setup(s *service.Service, db *gomongo.Database) error {
 
 	user := auth.RequireUser(jwtm, auth.UserOptions{})
 	s.Handle("POST /orders", user(http.HandlerFunc(h.create)))
+	s.Handle("GET /orders", user(http.HandlerFunc(h.list)))
 	s.Handle("GET /orders/{id}", user(http.HandlerFunc(h.get)))
 	// Name the services that may call: with no name, any service of the CA may.
 	s.Handle("GET /internal/orders/{id}", s.ServicesOnly(s.Env.List("INTERNAL_CALLERS", "billing")...)(http.HandlerFunc(h.internalGet)))
@@ -138,6 +141,20 @@ func (h *handlers) create(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, o)
 }
 
+func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
+	t, ok := tenantOf(w, r)
+	if !ok {
+		return
+	}
+	p := httpx.PageFrom(r, 20, 100)
+	orders, total, err := h.st.list(r.Context(), t, auth.ClaimsFrom(r.Context()).UserID, p)
+	if err != nil {
+		httpx.WriteSafeError(w, r, http.StatusInternalServerError, httpx.ErrCodeInternal, "internal error", err)
+		return
+	}
+	httpx.WritePage(w, orders, total, p)
+}
+
 func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 	t, ok := tenantOf(w, r)
 	if !ok {
@@ -177,12 +194,13 @@ func (h *handlers) internalGet(w http.ResponseWriter, r *http.Request) {
 
 var errNotFound = errors.New("not found")
 
-// store is the only way to reach orders. Every method that reads or writes a
-// single order takes the tenant; there is no unscoped get. deleteByUser serves
-// the users.deleted event, whose user ids are unique across tenants.
+// store is the only way to reach orders. Every method that reads or writes
+// orders takes the tenant first; there is no unscoped read. deleteByUser
+// serves the users.deleted event, whose user ids are unique across tenants.
 type store interface {
 	insert(ctx context.Context, t tenantID, o *Order) error
 	get(ctx context.Context, t tenantID, id string) (Order, error)
+	list(ctx context.Context, t tenantID, userID string, p httpx.Page) ([]Order, int64, error)
 	deleteByUser(ctx context.Context, userID string) error
 }
 
@@ -204,6 +222,33 @@ func (m *mongoStore) get(ctx context.Context, t tenantID, id string) (Order, err
 		return o, errNotFound
 	}
 	return o, err
+}
+
+func (m *mongoStore) list(ctx context.Context, t tenantID, userID string, p httpx.Page) ([]Order, int64, error) {
+	// $eq keeps both values literal, never query operators. A real deployment
+	// needs a compound index on {tenant_id: 1, user_id: 1, created_at: -1, _id: -1}
+	// so this query filters and sorts without scanning or sorting in memory.
+	filter := bson.M{"tenant_id": bson.M{"$eq": string(t)}, "user_id": bson.M{"$eq": userID}}
+	total, err := m.c.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if p.Limit < 1 {
+		return []Order{}, total, nil
+	}
+	opts := options.Find().
+		SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}).
+		SetSkip(int64(p.Offset())).
+		SetLimit(int64(p.Limit))
+	cur, err := m.c.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	orders, err := mongo.All[Order](ctx, cur)
+	if err != nil {
+		return nil, 0, err
+	}
+	return orders, total, nil
 }
 
 func (m *mongoStore) deleteByUser(ctx context.Context, userID string) error {
@@ -234,6 +279,33 @@ func (s *memStore) get(_ context.Context, t tenantID, id string) (Order, error) 
 		return o, errNotFound
 	}
 	return o, nil
+}
+
+func (s *memStore) list(_ context.Context, t tenantID, userID string, p httpx.Page) ([]Order, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var mine []Order
+	for _, o := range s.m {
+		if o.TenantID == string(t) && o.UserID == userID {
+			mine = append(mine, o)
+		}
+	}
+	sort.Slice(mine, func(i, j int) bool {
+		if !mine[i].CreatedAt.Equal(mine[j].CreatedAt) {
+			return mine[i].CreatedAt.After(mine[j].CreatedAt)
+		}
+		return mine[i].ID > mine[j].ID
+	})
+	total := int64(len(mine))
+	off := p.Offset()
+	if p.Limit < 1 || off >= len(mine) {
+		return []Order{}, total, nil
+	}
+	end := len(mine)
+	if p.Limit < len(mine)-off {
+		end = off + p.Limit
+	}
+	return mine[off:end], total, nil
 }
 
 func (s *memStore) deleteByUser(_ context.Context, userID string) error {
