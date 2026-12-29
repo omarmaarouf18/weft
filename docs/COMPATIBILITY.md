@@ -279,7 +279,8 @@ migrate files in place on demand.
 **Covered:** the Prometheus metric names, types and label names in [OPERATIONS.md](OPERATIONS.md)
 (`http_requests_total`, `bus_handled_total` and the rest), the label values documented there (for
 example `outcome` of `bus_handled_total`), and the documented JSON log fields: `service`, the
-request id, and `msg=security_event` with its documented fields. The exact list is frozen in #22.
+request id, and `msg=security_event` with its documented fields. The exact list is the tables in OPERATIONS.md; tests compare them with
+the code in both directions (#22).
 
 **Breaking:**
 - Renaming or removing a metric, a label, or a documented label value, or changing a metric's type
@@ -481,7 +482,7 @@ base) to compare a branch with what consumers have.
 | Go version floor for the library modules | 3, 6 | floor 1.26.0 tested in CI ([Supported platforms](#supported-platforms)); when it may be raised is open, **#27** |
 | How capability interfaces grow without breaking drivers | 2.1 | done, [ADR 0009](adr/0009-extensible-driver-contracts.md), [How capabilities grow](drivers.md#how-capabilities-grow) |
 | Tagging of a multi-module repository | 1 | done, [Module versions](WORKFLOW.md#module-versions) |
-| Exact list of metrics and log fields | 2.8 | **#22** |
+| Exact list of metrics and log fields | 2.8 | done (#22), pinned to [OPERATIONS.md](OPERATIONS.md) by tests |
 | Freeze of the env-var, HTTP, gateway, event and format contracts as golden tests | 2.2 to 2.7 | done (#16 to #21); the format fixtures are listed in 2.6 |
 | API-compatibility check in CI | 7 | done, [The Go API check in CI](#the-go-api-check-in-ci) |
 | Upgrade path of generated code | 3 | **#54** |
