@@ -145,6 +145,26 @@ it to every service on a path you want to trace.
 JSON on stdout in production (text in dev), one line per event, tagged with `service`; request ids in
 `X-Request-ID` link a request across services. Security events have `msg=security_event`.
 
+### Security event log fields
+
+`httpx.Auditor` writes every security event as one JSON line with the fields below (the `event_type`
+values `auth` emits are listed in [SECURITY.md](SECURITY.md#data-handling)). These keys and
+`msg="security_event"` are frozen under the v1 compatibility policy, like the metrics above
+([COMPATIBILITY.md](COMPATIBILITY.md#28-metric-names-and-log-fields)).
+
+| Field | Meaning |
+|---|---|
+| `time` | log record timestamp written by `slog` |
+| `level` | log level written by `slog` (`INFO`) |
+| `msg` | fixed event marker (`security_event`) |
+| `timestamp` | event time in UTC, RFC 3339 |
+| `event_type` | kind of security event (for example `login_success`) |
+| `service` | service name that emitted the event |
+| `actor_id` | acting user or caller id (empty when unknown; tokens redacted) |
+| `tenant_id` | tenant id (empty when absent; tokens redacted) |
+| `detail` | extra context such as channel or outcome (tokens redacted) |
+| `client_ip` | client address when the event came from a request |
+
 ## Production checklist
 
 - [ ] `APP_ENV=production` (or anything but local/test)
