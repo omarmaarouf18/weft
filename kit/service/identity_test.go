@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -189,4 +190,69 @@ func (p *pki) peer(name string) *tls.ConnectionState {
 		p.t.Fatal(err)
 	}
 	return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf, p.ca}}}
+}
+
+// A renewed certificate and CA reach a running service's listener and its
+// outbound client (Service.HTTPClient) without a restart. The rules of the
+// reload are tested in kit/tlsx; this checks that the service uses it.
+func TestCertificatesReloadWithoutRestart(t *testing.T) {
+	t.Parallel()
+	start := func(p *pki, name string) (*Service, string) {
+		cert, key := p.issue(name)
+		s, err := New(name, WithGetenv(envOf(map[string]string{
+			"APP_ENV": "production", "PORT": "0", "GRPC_PORT": "0", "DRAIN_DELAY": "0s",
+			"TLS_CERT_PATH": cert, "TLS_KEY_PATH": key, "TLS_CA_PATH": p.caPath,
+		})), WithoutBus(), WithRegistry(obs.NewRegistry()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Handle("GET /internal/who", s.ServicesOnly()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(auth.ServiceFrom(r.Context())))
+		})))
+		if err := s.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+		return s, "https://" + local(s.Addr()) + "/internal/who"
+	}
+	p := newPKI(t)
+	_, url := start(p, "billing")
+	orders, _ := start(p, "orders")
+	client := orders.HTTPClient()
+	// call returns the CA that issued the server's certificate.
+	call := func() (*x509.Certificate, error) {
+		client.CloseIdleConnections()
+		resp, err := client.Get(url)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if string(b) != "orders" {
+			t.Fatalf("billing saw the caller as %q", b)
+		}
+		chain := resp.TLS.VerifiedChains[0]
+		return chain[len(chain)-1], nil
+	}
+	if ca, err := call(); err != nil || !ca.Equal(p.ca) {
+		t.Fatalf("before the change: %v", err)
+	}
+
+	// A new CA with the same file names: everything changes at once.
+	next := newPKI(t)
+	next.dir = p.dir
+	next.write("ca.crt", "CERTIFICATE", next.ca.Raw)
+	next.issue("billing")
+	next.issue("orders")
+	deadline := time.Now().Add(30 * time.Second) // files are looked at every few seconds
+	for {
+		ca, err := call()
+		if err == nil && ca.Equal(next.ca) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the new certificates are not in use: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }

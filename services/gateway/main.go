@@ -38,6 +38,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/ratelimit"
 	"github.com/omarmaarouf18/weft/kit/service"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 
 	"github.com/omarmaarouf18/weft/drivers/redis"
 )
@@ -170,10 +171,9 @@ func describe(rs []Route) []string {
 
 func newTransport(s *service.Service) http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSClientConfig = s.ClientTLS
 	t.MaxIdleConnsPerHost = 64
 	t.ResponseHeaderTimeout = 30 * time.Second
-	return obs.Transport(t)
+	return obs.Transport(tlsx.Transport(t, s.ClientTLS))
 }
 
 // Gateway is the routing handler.
