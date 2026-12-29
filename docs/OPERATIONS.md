@@ -128,15 +128,42 @@ letter without replaying it, delete it with `redis-cli XDEL bus:<topic>:dlq <id>
 
 ## Traces
 
-Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC, service calls and
-bus messages go to the collector, linked across services by the propagated trace context. Without the
-driver a service creates no spans and does not propagate trace context (request ids still flow), so add
+Add the `otlp` driver and set `OTEL_EXPORTER_OTLP_ENDPOINT`: spans of HTTP, gRPC and service calls go
+to the collector, linked across services by the propagated trace context. A bus message carries that
+context too, so what its handler calls belongs to the publisher's trace; the message itself has no span.
+
+Spans are sent in the background. A collector that is down or hangs does not slow or fail requests: up to
+2048 spans wait, the rest are dropped, and the service logs `otlp: exporting traces failed` at most once a
+minute. Shutdown tries to send what is left within `SHUTDOWN_TIMEOUT`. `drivers/otlp`
+`TestCollectorOutageDoesNotSlowRequests` checks this; `make otlp-test` checks that spans reach a real collector.
+
+Without the driver a service creates no spans and does not propagate trace context (request ids still flow), so add
 it to every service on a path you want to trace.
 
 ## Logs
 
 JSON on stdout in production (text in dev), one line per event, tagged with `service`; request ids in
 `X-Request-ID` link a request across services. Security events have `msg=security_event`.
+
+### Security event log fields
+
+`httpx.Auditor` writes every security event as one JSON line with the fields below (the `event_type`
+values `auth` emits are listed in [SECURITY.md](SECURITY.md#data-handling)). These keys and
+`msg="security_event"` are frozen under the v1 compatibility policy, like the metrics above
+([COMPATIBILITY.md](COMPATIBILITY.md#28-metric-names-and-log-fields)).
+
+| Field | Meaning |
+|---|---|
+| `time` | log record timestamp written by `slog` |
+| `level` | log level written by `slog` (`INFO`) |
+| `msg` | fixed event marker (`security_event`) |
+| `timestamp` | event time in UTC, RFC 3339 |
+| `event_type` | kind of security event (for example `login_success`) |
+| `service` | service name that emitted the event |
+| `actor_id` | acting user or caller id (empty when unknown; tokens redacted) |
+| `tenant_id` | tenant id (empty when absent; tokens redacted) |
+| `detail` | extra context such as channel or outcome (tokens redacted) |
+| `client_ip` | client address when the event came from a request |
 
 ## Production checklist
 
@@ -206,7 +233,7 @@ and stores require backups.
 | Token signing (`JWT_SIGNING_KEYS`) | 1. Generate a key (`weft keys`). Add it **second** in auth's `JWT_SIGNING_KEYS` (the old key still signs) and add its public key to every `JWT_PUBLIC_KEYS`; JWKS verifiers need nothing. 2. Move the new key **first** in auth. 3. After the longest access-token lifetime (`ACCESS_TTL`, 15 minutes by default) has passed since step 2, remove the old key from `JWT_SIGNING_KEYS` and `JWT_PUBLIC_KEYS`. |
 | File encryption (`DOCUMENT_ENCRYPTION_KEY`) | Starting from a keyring `k1:<hex>`: 1. Add `k2:<hex>` **second** (k1 still encrypts). 2. Move k2 **first**. 3. Call `Reencrypt` for every stored object (storage has no listing: go through the keys your application recorded). 4. Remove k1. Moving from one key without an id to a keyring cannot be rolled: every keyring writes a format that an instance on the bare key cannot read, so switch all instances at once (stop them, or run one) with `k2:<hex>,<old hex>`, then continue at step 3. |
 | One-time codes (`OTP_KEY`) | Replace and deploy. Codes pending at the switch (issued within `OTP_TTL`, 5 minutes by default), and during the rollout codes requested from one version and entered at the other, are refused as invalid; the person requests a new code. Access tokens stay valid, but refresh tokens issued before the switch are refused (the key also signs refresh tokens and their stored records), so everyone signs in again when their access token expires. |
-| Service certificates | Services read their certificate files at start, so a change takes a restart. Renewing under the same CA: issue new certificates and roll out; old and new mix freely. Changing the CA: 1. put both CAs in every `TLS_CA_PATH`; 2. issue certificates from the new CA and roll out; 3. once no certificate of the old CA is in use, remove it from `TLS_CA_PATH`. |
+| Service certificates | Replace the files in place: a running service uses them for new connections within a few seconds, without a restart ([below](#certificate-files-are-reloaded)). Renewing under the same CA: issue new certificates and put them in place; old and new mix freely. Changing the CA: 1. put both CAs in every `TLS_CA_PATH`; 2. issue certificates from the new CA and put them in place; 3. once no certificate of the old CA is in use, remove it from `TLS_CA_PATH`. |
 
 What the tests showed about each:
 
@@ -225,17 +252,42 @@ What the tests showed about each:
 - **One-time codes.** `services/auth` `TestRunbookOTPKey`.
 - **Service certificates.** Certificates of the new CA before every service trusts it fail in both
   directions; a certificate of the removed CA is refused as client and as server.
-  `kit/tlsx` `TestRunbookServiceCertificates`.
+  `kit/tlsx` `TestRunbookServiceCertificates`; the same steps on running services, `TestReloadWithoutRestart`.
+
+### Certificate files are reloaded
+
+A service looks at `TLS_CERT_PATH`, `TLS_KEY_PATH`, `TLS_CA_PATH` (and `PUBLIC_TLS_CERT_PATH`,
+`PUBLIC_TLS_KEY_PATH`) when it makes or accepts a connection, at most every 5 seconds, and uses changed
+files from then on: HTTP and gRPC, as server and as client. The paths stay the same; changing a path
+or another variable still takes a restart.
+
+- **Success** is the log line `tls files reloaded`, with the new expiry date. Wait for it on every
+  instance before you start the next step of a CA change. It is written at the next connection, which
+  the readiness probe makes soon enough.
+- **Failure keeps the old files.** A missing or half-written file, a certificate that does not match its
+  key, or one that is expired or not yet valid changes nothing; the service logs one warning,
+  `tls files changed but cannot be used`, and tries again. Alert on it: the old certificate still expires.
+  Copying the three files one after the other is therefore safe.
+- **Open connections are not cut.** A connection keeps the certificate and the trust it started with.
+  HTTP clients drop their idle connections after a change, but a busy connection, a WebSocket or a gRPC
+  connection stays until it closes. To end them at once, after a theft for example, restart. A resumed TLS
+  session is checked against the current CA, so it does not outlive a removed one.
+- **Your own servers and clients.** `s.Client`, `s.HTTPClient` and `drivers/grpc` reload. If you use
+  `s.ClientTLS` or `s.ServerTLS` directly, wrap it: `tlsx.Transport(t, s.ClientTLS)` for an
+  `http.Transport`, `tlsx.Listening(s.ServerTLS, "h2", "http/1.1")` for a listener, `tlsx.Current(...)` for
+  one connection. Otherwise that client or listener keeps the files it started with.
+
+Tests: `kit/tlsx` `TestReload...`, `kit/service` and `drivers/grpc/grpcx` `TestCertificatesReloadWithoutRestart`.
 
 ## A stolen certificate or CA key
 
-weft trusts a certificate until it expires: it reads no revocation list (CRL or OCSP), and services read
-their certificate files only at start. So there is no "revoke this one certificate" switch. What to do
-depends on what was stolen. In both cases the CA replacement is the tested runbook
+weft trusts a certificate until it expires: it reads no revocation list (CRL or OCSP). So there is no
+"revoke this one certificate" switch. What to do depends on what was stolen. In both cases the CA
+replacement is the tested runbook
 ([Service certificates](#rotating-keys), `kit/tlsx` `TestRunbookServiceCertificates`).
 
 **Prevent it: short lifetimes.** Issue service certificates that live for days, not years (as short as
-your renewal automation allows; avoid more than 90 days) and renew them with a rollout under the same CA.
+your renewal automation allows; avoid more than 90 days) and renew them in place under the same CA.
 A stolen certificate is then useful to a thief only until it expires, and a stolen file without its private
 key is useless.
 
@@ -244,7 +296,7 @@ service: internal routes name the services allowed to call them, so the damage i
 that name it (and to routes that name no one, which admit any service of the CA).
 1. Contain first: find how the key left and close it; restrict who can reach the services at the network
    (a network policy or firewall) so the thief needs a foothold inside it.
-2. Replace that service's certificate with a new one from the same CA (a restart) so the service
+2. Replace that service's certificate with a new one from the same CA so the service
    itself is on a key the thief does not have.
 3. The stolen certificate still works until it expires. To cut it off before that, replace the CA:
    issue every certificate from a new CA and remove the old one, as below. That is the only complete
@@ -257,7 +309,8 @@ gateway: treat every service as possibly impersonated.
 1. Create a new CA on a machine the thief never touched, and a new key that stays off the service hosts.
 2. Run the "changing the CA" steps from [Rotating keys](#rotating-keys), and do not stop in the middle:
    while both CAs are in `TLS_CA_PATH` the thief's certificates are still accepted, so go from step 1 to
-   step 3 in one maintenance window.
+   step 3 in one maintenance window. Then restart every service: a connection the thief already has open
+   survives the reload.
 3. A forged auth certificate could have served a forged key set to services that fetch keys from `JWT_JWKS_URL`.
    Restart those services after the CA change (they cache the key set for 10 minutes) and rotate
    `JWT_SIGNING_KEYS` as described there, so a token signed with a key the thief supplied stops working.

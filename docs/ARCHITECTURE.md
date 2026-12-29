@@ -81,7 +81,7 @@ Every service exposes `/metrics` (Prometheus text format: HTTP, gRPC and bus met
 (liveness) and `/readyz` (readiness, including each driver's check). On shutdown, readiness fails
 first, then listeners drain, then consumers stop and running bus handlers finish.
 
-Spans are created through the OpenTelemetry API for HTTP, gRPC, service calls and bus messages; the
+Spans are created through the OpenTelemetry API for HTTP, gRPC and service calls (bus messages carry the trace context); the
 `otlp` driver exports them to a collector.
 
 ## After 1.0

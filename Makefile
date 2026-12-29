@@ -1,5 +1,5 @@
 # weft — developer and release commands. See docs/WORKFLOW.md.
-.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test fuzz mongo-test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
+.PHONY: setup check ci commit push release release-dry-run kit-version consumer-test api-check go-floor test fuzz mongo-test otlp-test new-service up up-mtls down tools worktree-new worktree-list worktree-remove
 
 INTEGRATION_BRANCH := dev
 
@@ -91,6 +91,11 @@ outage-test:
 #   TEST_MONGO_URI=mongodb://localhost:27017 make mongo-test
 mongo-test:
 	@bash scripts/mongo-test.sh
+
+# make otlp-test — send a service's traces to a real OpenTelemetry collector (started in
+# Docker by the script) and find them in its output. CI runs it.
+otlp-test:
+	@bash scripts/otlp-test.sh
 
 # make new-service NAME=billing
 new-service:

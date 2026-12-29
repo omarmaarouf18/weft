@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// certValidity is when the certificates of serviceFiles are valid, from now.
+var certValidity = [2]time.Duration{-time.Hour, time.Hour}
+
 type testCA struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
@@ -54,7 +57,7 @@ func serviceFiles(t *testing.T, ca testCA, service string, trust ...testCA) File
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: service},
 		DNSNames:  []string{service},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: time.Now().Add(certValidity[0]), NotAfter: time.Now().Add(certValidity[1]),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
