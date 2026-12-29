@@ -164,10 +164,17 @@ session**, because of how the code checks Redis:
   `jwt:invalidated_before:*`, `auth:revoked:*`) is missing, so logged-out, revoked, or
   role-changed tokens are accepted again until `ACCESS_TTL` expires (and old refresh tokens whose
   `auth:revoked:` marker disappeared can still refresh).
-- **Sign everyone out before opening traffic.** Deleting the generation marker is not enough: it
-  rejects every access token, but `POST /auth/refresh` does not compare the age of a refresh token with
-  the marker, so a restored `auth:refresh:*` record still gives its holder a new, valid access token,
-  also when that user was revoked after the snapshot. With `services/auth` stopped, delete both:
+- **Sign everyone out before opening traffic.** Delete the generation marker: every access token and
+  every refresh token issued before that second is then refused, also when its `auth:refresh:*` record
+  came back with the snapshot.
+
+  ```sh
+  redis-cli DEL jwt:store_generation
+  ```
+
+  An auth build without WEFT-refresh-generation does not compare the age of a refresh token with the
+  marker, so a restored record still gives its holder a new, valid access token, also when that user was
+  revoked after the snapshot. There, stop `services/auth` and delete both:
 
   ```sh
   redis-cli --scan --pattern 'auth:refresh:*' | xargs -r redis-cli DEL

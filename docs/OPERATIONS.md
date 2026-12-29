@@ -186,10 +186,11 @@ it yourself:
 With `noeviction`, a full Redis refuses writes instead of dropping keys; weft then fails closed (503), which
 you will see in the readiness probe and the error rate. If `evicted_keys` is above zero, or a replica that
 was behind was promoted, assume some revoked tokens are valid again. To sign everyone out and close that
-gap at once, delete the generation marker **and** the refresh records, as
-[STATE.md](STATE.md#restoring-a-redis-backup-older-than-the-current-mongodb-state) shows. The marker alone refuses
-every access token issued before that second ([SECURITY.md](SECURITY.md#revocation-store)), but a refresh token
-still gets a new one. Otherwise
+gap at once, delete the generation marker: `redis-cli DEL jwt:store_generation`. Every access and refresh token
+issued before that second is refused ([SECURITY.md](SECURITY.md#revocation-store)). An auth build without
+WEFT-refresh-generation still exchanges old refresh tokens for new access tokens: there, delete the refresh records
+too, as [STATE.md](STATE.md#restoring-a-redis-backup-older-than-the-current-mongodb-state) shows. A service that is not
+built on weft follows the marker only if its own code reads it; until then it keeps accepting its old tokens. Otherwise
 the worst case is a revoked token valid until it expires (`ACCESS_TTL`, 15 minutes by default).
 
 ## Rotating keys

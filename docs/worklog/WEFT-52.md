@@ -23,14 +23,14 @@
 - Did not touch `README.md` (root) because it is outside the allowed paths for this task.
 
 - `docs/OPERATIONS.md` ("Checking the revocation store") said that deleting `jwt:store_generation` signs
-  everyone out. The review showed it does not (below), so that sentence is corrected too.
+  everyone out. That holds only with WEFT-refresh-generation (below); the section now says so, and that services not
+  built on weft follow the marker only if their own code reads it.
 
 ## Questions for the owner
-- **Security gap in `services/auth`, not fixed here:** `refreshRevoked` (`services/auth/auth.go`) calls
-  `CheckRevocation` without an issue time, so the generation marker never refuses a refresh token whose
-  record survived. A scratch test: sign in, delete `jwt:store_generation`: the access token is refused, and
-  `POST /auth/refresh` answers 200 with a valid new one. Passing the record's issue time makes it 401, and
-  the `services/auth` tests still pass. Open an issue for it? (work stopped here? no)
+- The review found that `POST /auth/refresh` ignored the generation marker: after deleting
+  `jwt:store_generation` an old refresh token still got a new access token. It is fixed on the branch
+  `agent/WEFT-refresh-generation`. The guides describe the fixed behaviour and say what a build without the fix
+  needs, so they are right whichever branch is merged first. (work stopped here? no)
 - Should the root `README.md` documentation table also link to `docs/STATE.md` (left untouched to
   stay within allowed paths)? (work stopped here? no)
 - For CHANGELOG: `Added: operator state and backup guide (`docs/STATE.md`) documenting where data lives across Redis, MongoDB, local file storage and the `ports/` services, failure modes, and backup guidance (#52).`
