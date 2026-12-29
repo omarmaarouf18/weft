@@ -182,7 +182,7 @@ values `auth` emits are listed in [SECURITY.md](SECURITY.md#data-handling)). The
 - [ ] The key-value store behind revocation (Redis) has persistence on (AOF), `maxmemory-policy
   noeviction`, and only a caught-up replica is promoted. If it is emptied anyway, everyone is signed
   out and the log shows "revocation store has no generation marker"
-  ([SECURITY.md](SECURITY.md#revocation-store))
+  ([SECURITY.md](SECURITY.md#revocation-store); state and backups: [STATE.md](STATE.md))
 - [ ] Gateway behind a TLS terminator (set `TRUSTED_PROXIES`) or with `PUBLIC_TLS_*`; `ADMIN_PORT` internal
   and reachable only from monitoring: it has no authentication ([above](#admin_port-and-the-network))
 - [ ] The gateway's rate limit is per client address only: if users share addresses, raise
@@ -213,8 +213,11 @@ it yourself:
 With `noeviction`, a full Redis refuses writes instead of dropping keys; weft then fails closed (503), which
 you will see in the readiness probe and the error rate. If `evicted_keys` is above zero, or a replica that
 was behind was promoted, assume some revoked tokens are valid again. To sign everyone out and close that
-gap at once, delete the generation marker: `redis-cli DEL jwt:store_generation`. Every token issued before
-that second is then refused ([SECURITY.md](SECURITY.md#revocation-store)); users sign in again. Otherwise
+gap at once, delete the generation marker: `redis-cli DEL jwt:store_generation`. Every access and refresh token
+issued before that second is refused ([SECURITY.md](SECURITY.md#revocation-store)). An auth build without
+WEFT-refresh-generation still exchanges old refresh tokens for new access tokens: there, delete the refresh records
+too, as [STATE.md](STATE.md#restoring-a-redis-backup-older-than-the-current-mongodb-state) shows. A service that is not
+built on weft follows the marker only if its own code reads it; until then it keeps accepting its old tokens. Otherwise
 the worst case is a revoked token valid until it expires (`ACCESS_TTL`, 15 minutes by default).
 
 ## Rotating keys
@@ -222,7 +225,8 @@ the worst case is a revoked token valid until it expires (`ACCESS_TTL`, 15 minut
 Each step is a configuration change rolled out to every instance of the services it names. **Finish a
 step on every instance before starting the next**: an instance still on the previous step must accept
 what the new one produces. Each runbook is a test that follows these steps with instances rolled one
-at a time (named below).
+at a time (named below). See [STATE.md](STATE.md#secrets-and-keys-that-are-state) for which keys
+and stores require backups.
 
 | Key | Steps |
 |---|---|
@@ -349,7 +353,8 @@ TEST_REDIS_URI=redis://localhost:6379/15 TEST_MONGO_URI=mongodb://localhost:2701
 ```
 
 What these tests do not cover: a server that restarts *empty* (flushed, or failed over to an empty
-replica), which is the revocation store's generation marker ([SECURITY.md](SECURITY.md#revocation-store)),
+replica), which is the revocation store's generation marker ([SECURITY.md](SECURITY.md#revocation-store),
+[STATE.md](STATE.md#what-happens-if-redis-is-lost)),
 and a server that accepts connections but never answers, which `TestRealStalledServerFailsLimitsWithError`
 covers for rate limits. A drill against the full compose stack (`docker compose stop redis`, then
 `start`, with `scripts/smoke.sh`-style requests in between) is still manual.

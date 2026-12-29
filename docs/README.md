@@ -15,6 +15,7 @@
 |---|---|
 | [Configuration](configuration.md) | Every environment variable: core, drivers, ready services |
 | [Operations](OPERATIONS.md) | Ports, probes, metrics, logs, production checklist |
+| [State and backups](STATE.md) | Where data lives (Redis, MongoDB, files), what is safe to lose and what to back up |
 | [Compatibility](COMPATIBILITY.md) | What v1.x promises not to break, deprecation, supported versions |
 | [Gateway behaviour](gateway.md) | What the gateway promises: routing, `/internal/` blocking, headers, rate limit, CORS, streaming |
 | [Auth API](../services/auth/openapi.yaml) | Routes, status codes and error codes of the auth service (OpenAPI), frozen for v1.x |
