@@ -34,6 +34,7 @@ import (
 	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/resilience"
+	"github.com/omarmaarouf18/weft/kit/tlsx"
 )
 
 // Options configures a Client.
@@ -116,9 +117,8 @@ func New(o Options) (*Client, error) {
 	base := o.Transport
 	if base == nil {
 		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.TLSClientConfig = o.TLS
 		t.MaxIdleConnsPerHost = 32
-		base = t
+		base = tlsx.Transport(t, o.TLS)
 	}
 	hc := &http.Client{Transport: obs.Transport(base)}
 	rc := resilience.NewClient(hc, o.Name, o.MaxRetries, o.AttemptTimeout).WithMaxResponseBytes(o.MaxResponseBytes)
