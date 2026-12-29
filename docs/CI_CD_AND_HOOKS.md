@@ -33,6 +33,9 @@ The `mongo` job repeats the MongoDB tests on every supported server version (`ma
 locally, [Supported platforms](COMPATIBILITY.md#supported-platforms)). Its checks are not in the
 required list of the rulesets; a failure still stops the beta publish.
 
+The `otlp` job sends a service's traces to a real OpenTelemetry collector and reads them back (`make otlp-test`
+locally, needs Docker). It is not in the required list either.
+
 CI adds an **API compatibility** check (pull requests only, below) and a **stack smoke test** (the `Stack smoke test` job, a required status check on `dev` and
 `main`). It builds every image, then runs `scripts/smoke.sh` twice against the real compose stack:
 
@@ -62,7 +65,7 @@ gives the gateway a public TLS certificate: a plain public listener next to TLS 
 
 | File | Trigger | What |
 |---|---|---|
-| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, API compatibility (pull requests), Go floor (the oldest supported Go and cross builds, `scripts/go-floor.sh`), stack smoke test, MongoDB version matrix (`scripts/mongo-test.sh` on MongoDB 6.0, 7.0, 8.0 and 9.0), **publish-beta** job (after Gate + Stack + MongoDB on push to dev; pushes tags then dispatches `release.yml`) |
+| `ci.yml` | push to dev/main, pull requests, workflow_dispatch | gate, pushed-range secret scan, API compatibility (pull requests), Go floor (the oldest supported Go and cross builds, `scripts/go-floor.sh`), stack smoke test, MongoDB version matrix (`scripts/mongo-test.sh` on MongoDB 6.0, 7.0, 8.0 and 9.0), OpenTelemetry collector (`scripts/otlp-test.sh`), **publish-beta** job (after Gate + Stack + MongoDB on push to dev; pushes tags then dispatches `release.yml`) |
 | `images.yml` | `workflow_call` (from `release.yml`), workflow_dispatch | build and push `ghcr.io/<owner>/weft-<service>` with provenance; checks out the `tag` input; `flavor: beta`: `:beta`, `:1.0.0-beta.N` (no `v`), `:sha-<short>`; `flavor: prerelease`: `:1.0.0-<pre>`, `:sha-<short>`; `flavor: stable`: `:1.0.0`, `:1.0`, `:latest`; `flavor: main` (manual): `:sha-<short>` only |
 | `release.yml` | `v*` tags, workflow_dispatch (tag input) | determines `beta`/`prerelease`/`stable`, checks out the tag, creates the GitHub release (stable from CHANGELOG; pre-releases from Unreleased + commits, as prereleases), then calls `images.yml` as a job |
 | `release-stable.yml` | workflow_dispatch (version input) | stable release under protection: validates the version, runs the gate in the same job, calls `scripts/release.sh` (fast-forwards `main`, pushes tags with a GitHub App token), then dispatches `release.yml` with the version |

@@ -439,7 +439,7 @@ func (s *Service) newHTTPServer(h http.Handler, tlsCfg *tls.Config) *http.Server
 		ReadTimeout:    s.Config.ReadTimeout,
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 64 << 10,
-		TLSConfig:      tlsCfg,
+		TLSConfig:      tlsx.Listening(tlsCfg, "h2", "http/1.1"),
 		ErrorLog:       slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
 	}
 }

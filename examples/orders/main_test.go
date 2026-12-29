@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/omarmaarouf18/weft/kit/auth/jwt"
+	"github.com/omarmaarouf18/weft/kit/httpx"
 	"github.com/omarmaarouf18/weft/kit/obs"
 	"github.com/omarmaarouf18/weft/kit/service"
 	"github.com/omarmaarouf18/weft/kit/testutil"
@@ -168,5 +172,169 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	if resp, _ := do("GET", "/internal/orders/"+id+"?tenant_id=acme", "", nil, nil); resp.StatusCode != 200 {
 		t.Fatalf("internal, right tenant: %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestListOrders(t *testing.T) {
+	_, srv, token, do := newOrders(t)
+	aliceAcme := token("alice", "acme")
+	bobAcme := token("bob", "acme")
+	aliceGlobex := token("alice", "globex")
+
+	getPage := func(path, tok string) (*http.Response, httpx.PageResult[Order], string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page httpx.PageResult[Order]
+		if resp.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(raw, &page); err != nil {
+				t.Fatalf("unmarshal %q: %v", string(raw), err)
+			}
+		}
+		return resp, page, string(raw)
+	}
+
+	// No token is refused.
+	if resp, _, _ := getPage("/orders", ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous list: %d, want 401", resp.StatusCode)
+	}
+
+	// Seed 5 orders for alice in acme (strictly increasing timestamps so
+	// newest-first order is deterministic), plus orders for another user in
+	// the same tenant and the same user in another tenant.
+	var wantIDs []string
+	for i := 1; i <= 5; i++ {
+		if i > 1 {
+			time.Sleep(time.Millisecond)
+		}
+		resp, order := do("POST", "/orders", aliceAcme, map[string]string{"item": fmt.Sprintf("item-%d", i)}, nil)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create alice order %d: %d %v", i, resp.StatusCode, order)
+		}
+		wantIDs = append(wantIDs, order["id"].(string))
+	}
+	for i := 1; i <= 2; i++ {
+		if resp, order := do("POST", "/orders", bobAcme, map[string]string{"item": fmt.Sprintf("bob-%d", i)}, nil); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create bob order %d: %d %v", i, resp.StatusCode, order)
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		if resp, order := do("POST", "/orders", aliceGlobex, map[string]string{"item": fmt.Sprintf("globex-%d", i)}, nil); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create globex order %d: %d %v", i, resp.StatusCode, order)
+		}
+	}
+
+	// Default page (1) and limit (20): returns only alice's acme orders,
+	// newest first; another user's and another tenant's orders are neither
+	// listed nor counted.
+	resp, page, _ := getPage("/orders", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("default list: %d, want 200", resp.StatusCode)
+	}
+	if page.Page != 1 || page.Limit != 20 || page.Total != 5 || page.HasNext {
+		t.Fatalf("default page = %+v, want page=1 limit=20 total=5 has_next=false", page)
+	}
+	if len(page.Items) != 5 {
+		t.Fatalf("default items len = %d, want 5", len(page.Items))
+	}
+	for i, o := range page.Items {
+		wantID := wantIDs[len(wantIDs)-1-i]
+		if o.ID != wantID {
+			t.Fatalf("item[%d].ID = %q, want %q (newest first)", i, o.ID, wantID)
+		}
+		if o.TenantID != "acme" || o.UserID != "alice" {
+			t.Fatalf("item[%d] leaked order %+v", i, o)
+		}
+	}
+
+	// Second page with has_next true (5 items, limit 2 -> page 2 holds items 3..4, 1 left).
+	resp, page, _ = getPage("/orders?page=2&limit=2", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page 2 (limit 2): %d, want 200", resp.StatusCode)
+	}
+	if page.Page != 2 || page.Limit != 2 || page.Total != 5 || !page.HasNext {
+		t.Fatalf("page 2 (limit 2) = %+v, want page=2 limit=2 total=5 has_next=true", page)
+	}
+	if len(page.Items) != 2 || page.Items[0].ID != wantIDs[2] || page.Items[1].ID != wantIDs[1] {
+		t.Fatalf("page 2 (limit 2) items = %+v, want [%s %s]", page.Items, wantIDs[2], wantIDs[1])
+	}
+
+	// Final page (page 3 with limit 2) and a second page reaching the end
+	// (page 2 with limit 3) both have has_next false.
+	resp, page, _ = getPage("/orders?page=3&limit=2", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page 3 (limit 2): %d, want 200", resp.StatusCode)
+	}
+	if page.Page != 3 || page.Limit != 2 || page.Total != 5 || page.HasNext {
+		t.Fatalf("page 3 (limit 2) = %+v, want page=3 limit=2 total=5 has_next=false", page)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != wantIDs[0] {
+		t.Fatalf("page 3 (limit 2) items = %+v, want [%s]", page.Items, wantIDs[0])
+	}
+
+	resp, page, _ = getPage("/orders?page=2&limit=3", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page 2 (limit 3): %d, want 200", resp.StatusCode)
+	}
+	if page.Page != 2 || page.Limit != 3 || page.Total != 5 || page.HasNext {
+		t.Fatalf("page 2 (limit 3) = %+v, want page=2 limit=3 total=5 has_next=false", page)
+	}
+	if len(page.Items) != 2 || page.Items[0].ID != wantIDs[1] || page.Items[1].ID != wantIDs[0] {
+		t.Fatalf("page 2 (limit 3) items = %+v, want [%s %s]", page.Items, wantIDs[1], wantIDs[0])
+	}
+
+	// Empty page past the end encodes items as [], never null.
+	resp, page, raw := getPage("/orders?page=10&limit=2", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("past end: %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(raw, `"items":[]`) {
+		t.Fatalf("past end body = %q, want empty items array", raw)
+	}
+	if page.Page != 10 || page.Limit != 2 || page.Total != 5 || page.HasNext || len(page.Items) != 0 {
+		t.Fatalf("past end = %+v, want page=10 limit=2 total=5 has_next=false empty items", page)
+	}
+
+	// Limit above 100 falls back to the default (20).
+	resp, page, _ = getPage("/orders?limit=101", aliceAcme)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("limit above max: %d, want 200", resp.StatusCode)
+	}
+	if page.Page != 1 || page.Limit != 20 || page.Total != 5 || page.HasNext || len(page.Items) != 5 {
+		t.Fatalf("limit=101 = %+v, want page=1 limit=20 total=5 has_next=false 5 items", page)
+	}
+
+	// Another user and another tenant each see only their own orders and counts.
+	resp, page, _ = getPage("/orders", bobAcme)
+	if resp.StatusCode != http.StatusOK || page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("bob list: status=%d page=%+v, want 200 with total=2 and 2 items", resp.StatusCode, page)
+	}
+	for _, o := range page.Items {
+		if o.TenantID != "acme" || o.UserID != "bob" {
+			t.Fatalf("bob list leaked order %+v", o)
+		}
+	}
+	resp, page, _ = getPage("/orders", aliceGlobex)
+	if resp.StatusCode != http.StatusOK || page.Total != 3 || len(page.Items) != 3 {
+		t.Fatalf("alice globex list: status=%d page=%+v, want 200 with total=3 and 3 items", resp.StatusCode, page)
+	}
+	for _, o := range page.Items {
+		if o.TenantID != "globex" || o.UserID != "alice" {
+			t.Fatalf("alice globex list leaked order %+v", o)
+		}
 	}
 }

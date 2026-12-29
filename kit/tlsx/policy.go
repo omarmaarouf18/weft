@@ -58,7 +58,8 @@ func (f Files) Mode() (Mode, error) {
 
 // ServerConfig applies the one transport policy every service follows:
 // outside dev only mutual TLS is accepted; in dev any complete mode is.
-// A nil config with a nil error means "serve plain HTTP".
+// A nil config with a nil error means "serve plain HTTP". Give the config to a
+// listener through Listening, so that renewed files are used without a restart.
 func ServerConfig(f Files, dev bool) (*tls.Config, error) {
 	mode, err := f.Mode()
 	if err != nil {
@@ -69,13 +70,17 @@ func ServerConfig(f Files, dev bool) (*tls.Config, error) {
 	}
 	switch mode {
 	case Mutual:
-		return LoadServerTLSConfig(f.Cert, f.Key, f.CA)
+		c, err := LoadServerTLSConfig(f.Cert, f.Key, f.CA)
+		if err != nil {
+			return nil, err
+		}
+		return serverSide(c, f)
 	case ServerOnly:
 		cert, err := tls.LoadX509KeyPair(f.Cert, f.Key)
 		if err != nil {
 			return nil, fmt.Errorf("tlsx: load key pair: %w", err)
 		}
-		return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+		return serverSide(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, f)
 	default:
 		return nil, nil
 	}
@@ -83,7 +88,9 @@ func ServerConfig(f Files, dev bool) (*tls.Config, error) {
 
 // ClientConfig is the outbound side of the same policy: outside dev a client
 // must present a certificate and verify the server against the CA. A nil
-// config with a nil error means "plain HTTP is fine" (dev only).
+// config with a nil error means "plain HTTP is fine" (dev only). Use it through
+// Transport (or Current, for each connection), so that renewed files
+// are used without a restart.
 func ClientConfig(f Files, dev bool) (*tls.Config, error) {
 	mode, err := f.Mode()
 	if err != nil {
@@ -95,5 +102,9 @@ func ClientConfig(f Files, dev bool) (*tls.Config, error) {
 		}
 		return nil, nil
 	}
-	return LoadClientTLSConfig(f.Cert, f.Key, f.CA)
+	c, err := LoadClientTLSConfig(f.Cert, f.Key, f.CA)
+	if err != nil {
+		return nil, err
+	}
+	return clientSide(c, f)
 }
