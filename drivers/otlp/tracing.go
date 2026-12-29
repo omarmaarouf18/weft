@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/embedded"
 )
 
 // installTracing plugs OpenTelemetry into the kit's tracing seam: W3C trace
@@ -102,8 +104,28 @@ func tracedTransport(base http.RoundTripper) http.RoundTripper {
 			r.URL = u
 		}
 		return base.RoundTrip(r)
-	}))
+	}), otelhttp.WithTracerProvider(globalProvider{}))
 	return roundTripper(func(r *http.Request) (*http.Response, error) { return traced.RoundTrip(hideQuery(r)) })
+}
+
+// globalProvider makes the client spans with OpenTelemetry's current global
+// provider. Without it otelhttp asks the span in the request's context, and in
+// a bus handler that is the publisher's span, known only from the message
+// headers: its provider records nothing, so the call would have no span.
+type globalProvider struct{ embedded.TracerProvider }
+
+func (globalProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
+	return globalTracer{name: name, opts: opts}
+}
+
+type globalTracer struct {
+	embedded.Tracer
+	name string
+	opts []trace.TracerOption
+}
+
+func (t globalTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return otel.GetTracerProvider().Tracer(t.name, t.opts...).Start(ctx, name, opts...)
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
