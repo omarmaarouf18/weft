@@ -47,8 +47,9 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   The one-time-code hashes have their own key, `OTP_KEY` (required outside dev).
 - `jwt.Options.Secret` is `jwt.Options.Keys` (`NewSigningKeys`, `NewPublicKeys`, `NewRemoteKeys`,
   `SigningKeysFromEnv`, `VerifierKeysFromEnv`); a service that only verifies calls `s.TokenVerifier()`.
-- **Every access token issued before the switch stops verifying.** Refresh tokens keep working (same
-  keys in the store), so clients recover with one refresh. Pending one-time codes become invalid.
+- **Every access token issued before the switch stops verifying**, and auth refuses the refresh tokens of
+  earlier versions (see "Refresh tokens and internal callers"), so every user signs in once more. Pending
+  one-time codes become invalid.
 
 **Service identity comes from mTLS certificates (ADR 0007, ADR 0010, WEFT-3, WEFT-12)**
 - Removed: `auth.GatewayOnly`, `auth.InternalOnly`, `auth.HeaderGatewaySecret`,
@@ -121,7 +122,42 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   example a CDN before the TLS terminator) must list all of them, or the nearest unlisted proxy is
   seen as the client ([gateway.md, G6](docs/gateway.md)).
 
+**Refresh tokens and internal callers**
+- auth signs the refresh records it stores (key derived from `OTP_KEY`) and refuses unsigned ones: refresh
+  tokens from before this release stop working and users sign in once more. Rotating `OTP_KEY` now also ends
+  refresh tokens. A refresh token is about 180 characters long (was 64); check clients that store it in a
+  column of a fixed size.
+- auth and notification admit on `/internal/users/` and `/internal/notifications` only the services named in
+  the new `INTERNAL_CALLERS` (was: any service of the internal CA). Unset admits none.
+- auth refuses to start with `OTP_TTL` above `15m` or `OTP_MAX_ATTEMPTS` outside 1 to 10.
+- `/auth/refresh` answers 503 and does not consume the token when a store is unreachable (was 401), and
+  `/internal/users/{id}/role` answers 503 when existing tokens cannot be revoked (was 204).
+
+**TLS to Redis and MongoDB**
+- Outside dev a service refuses a Redis or MongoDB connection without TLS. Use `rediss://` and `tls=true`, or
+  set `REDIS_ALLOW_PLAINTEXT=true` / `MONGO_ALLOW_PLAINTEXT=true` for a network you trust.
+- A `REDIS_URI` that cannot be read stops the service at start-up, and with Sentinel the user, the database
+  and TLS of the URI apply, not only the password.
+- Outside dev every route under `/internal/` needs a client certificate, also without `ServicesOnly`.
+
 ### Added
+- **Certificates.** Renewed TLS certificates, keys and CA files are used without a restart; new
+  `tlsx.Current`, `tlsx.Listening` and `tlsx.Transport` (#44).
+- `JWT_ISSUER` (optional) binds access tokens to one environment through the `iss` claim.
+- `HTTP_WRITE_TIMEOUT` (60 s) disconnects a client that accepts no data, and `HTTP_MAX_CONNECTIONS` (off)
+  caps open connections. New `redact.Tokens` and `(*grpc.Driver).AllowServices`.
+- `jwt.Options.SessionTTL`: how long session and user revocations are remembered, for issuers with refresh
+  tokens that live longer than 8 days.
+- `httpx.NewBufferPool` (reusable buffers for `httputil.ReverseProxy`, used by the gateways) and `mongo.All`
+  in `drivers/mongo` (reads a cursor into a slice with far less memory than `cursor.All`).
+- `ports/saas-chat`: console staff levels, moving a ticket to a colleague, custom console roles, two-week
+  ticket figures and the deletion of an account's chat data
+  ([port report](docs/ports/saas-chat.md)).
+- Runnable `Example` tests for `service`, `bus`, `kv`, `auth/jwt`, `auth` and `httpx` (#15), and a paginated
+  `GET /orders` in `examples/orders` (#55).
+- [docs/STATE.md](docs/STATE.md): where data lives, what is safe to lose and what to back up (#52).
+- Tests that pin the metric names, their labels and the security-event log fields to
+  [docs/OPERATIONS.md](docs/OPERATIONS.md) (#22).
 - **Capabilities and drivers (ADR 0005, ADR 0009).** `kv.Store`, `pubsub.PubSub`, `ratelimit.Store`
   next to `bus.Bus`, each with an in-memory implementation and an exported conformance suite
   (`bustest`, `kvtest`, `pubsubtest`, `ratelimittest`). `service.Driver`, `service.With`,
@@ -251,6 +287,29 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
   needs a reachable store, and the first check or sign-in on a new store waits up to one second once.
 
 ### Fixed
+- auth: a revoked session is remembered for longer than `REFRESH_TTL` (was 8 days), and deleting or losing the
+  store's generation marker ends refresh tokens too, not only access tokens.
+- auth: `users.created` is published even when the bus was unreachable at sign-up or the service stopped right
+  after it. It can arrive late or twice; the message key is the user id.
+- auth: `/auth/otp/verify` is also limited per client address, and a refresh no longer leaves a mark of each used
+  token in Redis for 30 days.
+- Rate limits count IPv6 clients by /64. Signed tokens, `Bearer` credentials and query strings stay out of logs
+  and traces.
+- `jwt`: a slow or unreachable issuer no longer delays requests whose key is cached, and a service that starts
+  before its issuer verifies tokens within a second of the issuer answering. Errors about `JWT_SIGNING_KEYS` and
+  `JWT_PUBLIC_KEYS` name the malformed item by position, never its value.
+- `drivers/redis`: bus subscriptions no longer use connections of the pool. A service with more subscriptions
+  than pool connections had every other Redis call wait up to 2 s.
+- `drivers/otlp`: a service call made from a bus handler gets a client span, and a failed export is logged at most
+  once a minute through the service's logger (#33).
+- `ws`: a connection that joined a room while it was being closed stayed in the room forever, and one that arrived
+  after `Hub.Close` was never disconnected (#37). Connecting and disconnecting a user costs the same with any
+  number of open connections.
+- `resilience`: a request that its own caller cancelled no longer counts against the circuit breaker.
+- `ports/saas-user`: negative and non-finite amounts are refused everywhere, and customers see approximate courier
+  positions without identities. `ports/saas-auth`: changing the email address needs the current `password`, and
+  wrong one-time codes are counted on their own and per address. `ports/saas-gateway`: the version gate never waits
+  for MongoDB. `ports/saas-chat`: made-up reviewer tokens no longer lock real reviewers out.
 - Dependencies updated for reachable vulnerabilities in grpc, OpenTelemetry and `gorilla/websocket`.
 - Revoked tokens became valid again after the revocation store lost its data (for example a Redis
   flush). The store now carries a generation marker (`jwt:store_generation`); a store that lost its
@@ -279,6 +338,10 @@ v1 is the first release covered by the [compatibility policy](docs/COMPATIBILITY
 
 ### Build, release and tooling
 
+- CI also runs the MongoDB tests on MongoDB 6.0, 7.0, 8.0 and 9.0 (`make mongo-test`, #32), a real OpenTelemetry
+  collector (`make otlp-test`, #33) and the fuzz targets (`make fuzz`, #37).
+- Published images carry an SBOM, their runtime base is pinned by digest, and a publish started by a person waits
+  for the `release` environment.
 - `make release` and Release Stable cut release candidates (`vX.Y.Z-rc.N`): the tags and the GitHub prerelease are made
   on `dev` as for a stable release, but `main` does not move. `make release-dry-run` checks it. The go/no-go checklist
   for v1.0.0 and the 14-day bake are in [docs/WORKFLOW.md](docs/WORKFLOW.md).

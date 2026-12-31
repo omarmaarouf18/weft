@@ -145,8 +145,9 @@ and refuses control characters.
 ## Production soak (#40)
 
 #40 asks for days of real traffic in a production-like staging. The port went further: it serves
-saas-core's production traffic. Since 2026-12-26 production runs a newer image, `sha-b1088a1`
-(pinned 13:14 UTC, the deploy repository's history). The table is the record of the first one.
+saas-core's production traffic. Production ran `sha-b1088a1` from 2026-12-26 13:14 UTC and runs
+`sha-02299f5` since 2026-12-28 18:09 UTC (the deploy repository's history). The table is the record of the
+first image.
 
 | | |
 |---|---|
@@ -163,8 +164,8 @@ Still open before #40 can close:
   15-minute access tokens with revocation checked in one store request, fail-closed revocation
   (#46), a production start refused without an event bus, the API shrink before the freeze, the
   Go 1.26.12 security bump and the frozen environment contract (#16). The soak does not yet cover
-  the code v1.0.0 will ship; `b1088a1` includes those changes, and its days in production start on
-  2026-12-26.
+  the code v1.0.0 will ship; `b1088a1` and `02299f5` include those changes, and their days in
+  production start on 2026-12-26.
 
 ## Verdict
 

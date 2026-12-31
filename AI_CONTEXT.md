@@ -2,7 +2,7 @@
 
 Current state for an agent starting work today. Keep it short; history goes to CHANGELOG.md.
 
-## State (2026-12-23)
+## State (2026-12-29)
 
 - **Heading for v1.0.0; nothing is tagged yet**, not even a candidate or a beta. The scope is closed
   (`docs/ARCHITECTURE.md`, "After 1.0") and CI fails a Go API break (`make api-check`).
@@ -12,20 +12,24 @@ Current state for an agent starting work today. Keep it short; history goes to C
   Drivers are `redis`, `mongo`, `otlp` and `grpc`. Access tokens are Ed25519 and services identify
   each other by mTLS certificate.
 - **Ready services:** gateway, auth (email + SMS one-time codes, refresh rotation with reuse detection,
-  per-address lockout), notification (inbox, live WebSocket push, bus input).
+  per-address lockout), notification (inbox, live WebSocket push, bus input). Both admit on their internal
+  routes only the services named in `INTERNAL_CALLERS`.
 - **CLI:** `weft new service` (routes, Mongo store, events, a passing test, compose and gateway
   wiring), `weft keys`, `weft secret`, `weft dlq`.
 - **saas-core ports** (`ports/`, reports in `docs/ports/`): chat, notification, gateway, auth and user.
-  All five together pass saas-core's e2e suite on its staging stack. Only saas-chat has a production
-  run recorded, on image `sha-c01e05a`, which is older than several v1 changes.
+  All five together pass saas-core's e2e suite on its staging stack. Only saas-chat runs in
+  production: image `sha-02299f5` (commit `02299f5`, with staff levels, ticket transfer and custom roles)
+  since 2026-12-28. The other four lack the later saas-core changes (PR #194).
 - **Repo plumbing:** gate (`make check`), stamps, `make commit`, hooks; CI (Gate, Stack smoke test,
-  API compatibility, Go floor, CodeQL); clean-room consumer test; `dev` beta and `main` stable release
+  API compatibility, Go floor, MongoDB 6 to 9, OpenTelemetry collector, fuzzing, CodeQL); clean-room consumer test; `dev` beta and `main` stable release
   channels with images on GHCR.
 
 ## Next: the v1.0.0 release
 
 The go/no-go list is in `docs/WORKFLOW.md` ("Go/no-go for v1.0.0") and the tracker is #5. The open
-P0 issues (#5, #26, #30, #40) are the ones only the candidate or the release can close.
+P0 issues (#5, #26, #30, #40) are the ones only the candidate or the release can close. An issue whose work
+is on `dev` can still show as open, because GitHub closes it only when the work reaches `main`: #15, #22, #33,
+#44, #52 and #55 are done on `dev`.
 
 1. Cut `v1.0.0-rc.1` with the Release Stable workflow. Its last run (2026-12-22) stopped at the
    GitHub App credentials check (`docs/CI_CD_AND_HOOKS.md`, "GitHub App").
@@ -40,10 +44,9 @@ P0 issues (#5, #26, #30, #40) are the ones only the candidate or the release can
 
 | Gap | Tracked |
 |---|---|
-| TLS certificates and CA are not reloaded without a restart | #44 |
 | No Kubernetes manifests or drain test | #48 |
 | No Grafana dashboard or Prometheus alert rules | #50 |
-| Distroless base image not pinned by digest | not filed |
+| The bus creates no trace spans of its own, only carries the context | question in `docs/worklog/WEFT-33.md` |
 | No protobuf codegen in weft, no Flutter client package | after 1.0 |
 | No PostgreSQL, NATS or Kafka drivers | after 1.0 |
 

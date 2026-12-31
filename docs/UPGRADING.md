@@ -207,8 +207,8 @@ authenticated routes), or the service stops at start-up on `JWT_SECRET`.
 **What users see at the cutover.**
 
 - Every access token issued before the switch stops verifying (401).
-- Refresh tokens keep working: they live in the key-value store under the same keys, so a client that
-  refreshes on 401 gets a new token without signing in again. A client that does not must sign in.
+- Refresh tokens stop working too: auth signs their stored records now and refuses the unsigned ones of
+  v0.1.0 (step 4). Every user signs in once more.
 - One-time codes sent but not yet entered stop working (their hash key changed); the user asks for a new
   one. They live five minutes by default.
 
